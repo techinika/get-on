@@ -25,23 +25,23 @@ export const AI_TASKS: Record<
   AiTaskId,
   { id: AiTaskId; label: string; purpose: AiPurpose; capCredits: number; timeoutMs: number }
 > = {
-  "agent.chat": { id: "agent.chat", label: "Assistant chat", purpose: "writer", capCredits: 3, timeoutMs: 45000 },
-  "text.write": { id: "text.write", label: "Write text", purpose: "writer", capCredits: 2, timeoutMs: 25000 },
-  "text.improve": { id: "text.improve", label: "Improve text", purpose: "writer", capCredits: 2, timeoutMs: 25000 },
-  "list.expand": { id: "list.expand", label: "Expand list", purpose: "writer", capCredits: 2, timeoutMs: 25000 },
-  "seo.write": { id: "seo.write", label: "Write SEO metadata", purpose: "writer", capCredits: 2, timeoutMs: 20000 },
-  "profile.write": { id: "profile.write", label: "Write business profile", purpose: "writer", capCredits: 2, timeoutMs: 25000 },
-  "design.suggest": { id: "design.suggest", label: "Suggest design tweak", purpose: "brief", capCredits: 1, timeoutMs: 20000 },
-  "page.generate": { id: "page.generate", label: "Generate page", purpose: "writer", capCredits: 5, timeoutMs: 60000 },
-  "design.interpret": { id: "design.interpret", label: "Interpret design brief", purpose: "brief", capCredits: 3, timeoutMs: 30000 },
-  "design.options": { id: "design.options", label: "Generate design options", purpose: "brief", capCredits: 3, timeoutMs: 30000 },
-  "design.restyle": { id: "design.restyle", label: "Restyle website", purpose: "brief", capCredits: 3, timeoutMs: 30000 },
-  "template.fill": { id: "template.fill", label: "Fill template copy", purpose: "writer", capCredits: 6, timeoutMs: 60000 },
-  "site.generate": { id: "site.generate", label: "Generate website copy", purpose: "writer", capCredits: 8, timeoutMs: 75000 },
-  "section.generate": { id: "section.generate", label: "Generate section", purpose: "writer", capCredits: 3, timeoutMs: 35000 },
-  "alt.describe": { id: "alt.describe", label: "Describe image", purpose: "vision", capCredits: 2, timeoutMs: 25000 },
-  "image.generate": { id: "image.generate", label: "Generate image", purpose: "image", capCredits: 5, timeoutMs: 60000 },
-  "moderate": { id: "moderate", label: "Content safety check", purpose: "guard", capCredits: 0, timeoutMs: 15000 },
+  "agent.chat": { id: "agent.chat", label: "Assistant chat", purpose: "writer", capCredits: 3, timeoutMs: 55000 },
+  "text.write": { id: "text.write", label: "Write text", purpose: "writer", capCredits: 2, timeoutMs: 45000 },
+  "text.improve": { id: "text.improve", label: "Improve text", purpose: "writer", capCredits: 2, timeoutMs: 45000 },
+  "list.expand": { id: "list.expand", label: "Expand list", purpose: "writer", capCredits: 2, timeoutMs: 45000 },
+  "seo.write": { id: "seo.write", label: "Write SEO metadata", purpose: "writer", capCredits: 2, timeoutMs: 40000 },
+  "profile.write": { id: "profile.write", label: "Write business profile", purpose: "writer", capCredits: 2, timeoutMs: 45000 },
+  "design.suggest": { id: "design.suggest", label: "Suggest design tweak", purpose: "brief", capCredits: 1, timeoutMs: 40000 },
+  "page.generate": { id: "page.generate", label: "Generate page", purpose: "writer", capCredits: 5, timeoutMs: 90000 },
+  "design.interpret": { id: "design.interpret", label: "Interpret design brief", purpose: "brief", capCredits: 3, timeoutMs: 50000 },
+  "design.options": { id: "design.options", label: "Generate design options", purpose: "brief", capCredits: 3, timeoutMs: 50000 },
+  "design.restyle": { id: "design.restyle", label: "Restyle website", purpose: "brief", capCredits: 3, timeoutMs: 50000 },
+  "template.fill": { id: "template.fill", label: "Fill template copy", purpose: "writer", capCredits: 6, timeoutMs: 90000 },
+  "site.generate": { id: "site.generate", label: "Generate website copy", purpose: "writer", capCredits: 8, timeoutMs: 100000 },
+  "section.generate": { id: "section.generate", label: "Generate section", purpose: "writer", capCredits: 3, timeoutMs: 55000 },
+  "alt.describe": { id: "alt.describe", label: "Describe image", purpose: "vision", capCredits: 2, timeoutMs: 45000 },
+  "image.generate": { id: "image.generate", label: "Generate image", purpose: "image", capCredits: 5, timeoutMs: 90000 },
+  "moderate": { id: "moderate", label: "Content safety check", purpose: "guard", capCredits: 0, timeoutMs: 25000 },
 };
 
 export const AI_ERROR_CODES = [
@@ -116,7 +116,14 @@ export function toAiError(error: unknown): AiError {
       cause: error,
     });
   }
-  if (rec.name === "AbortError" || rec.name === "TimeoutError") {
+  if (
+    rec.name === "AbortError" ||
+    rec.name === "TimeoutError" ||
+    status === 408 ||
+    status === 504 ||
+    status === 524 ||
+    (typeof rec.message === "string" && /timed?\s*out/i.test(rec.message))
+  ) {
     return new AiError("AI_TIMEOUT", {
       message: rec.message,
       status: status || undefined,

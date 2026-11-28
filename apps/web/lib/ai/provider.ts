@@ -275,8 +275,8 @@ export class WorkersAiProvider implements AiProvider {
       return parsed;
     } catch (error) {
       if (error instanceof AiError) throw error;
-      if (error instanceof Error && error.name === "AbortError") {
-        throw new AiError("AI_TIMEOUT");
+      if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) {
+        throw new AiError("AI_TIMEOUT", { cause: error });
       }
       throw toAiError(error);
     } finally {
@@ -356,8 +356,8 @@ export class WorkersAiProvider implements AiProvider {
       return parsed;
     } catch (error) {
       if (error instanceof AiError) throw error;
-      if (error instanceof Error && error.name === "AbortError") {
-        throw new AiError("AI_TIMEOUT");
+      if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) {
+        throw new AiError("AI_TIMEOUT", { cause: error });
       }
       throw toAiError(error);
     } finally {
@@ -377,7 +377,7 @@ export class WorkersAiProvider implements AiProvider {
       schemaName?: string;
     },
   ): Promise<{ content: string; usage: AiUsage; raw: unknown }> {
-    const timeoutMs = options.timeoutMs ?? 45000;
+    const timeoutMs = options.timeoutMs ?? 55000;
     const body: Record<string, unknown> = {
       model: modelId,
       messages,
@@ -494,7 +494,7 @@ export class WorkersAiProvider implements AiProvider {
   }
 
   async generateImage(input: GenerateImageInput): Promise<AiImageResult> {
-    const timeoutMs = input.timeoutMs ?? 60000;
+    const timeoutMs = input.timeoutMs ?? 90000;
     if (!input.modelId) {
       throw new AiError("AI_PROVIDER_ERROR", {
         details: { reason: "image_model_missing" },
@@ -556,7 +556,7 @@ export class WorkersAiProvider implements AiProvider {
   }
 
   async moderate(input: ModerateInput): Promise<AiModerationResult> {
-    const timeoutMs = input.timeoutMs ?? 45000;
+    const timeoutMs = input.timeoutMs ?? 25000;
     if (!input.modelId) {
       throw new AiError("AI_PROVIDER_ERROR", {
         details: { reason: "guard_model_missing" },
@@ -608,7 +608,7 @@ export class WorkersAiProvider implements AiProvider {
   async chatWithTools(
     input: ChatWithToolsInput,
   ): Promise<ChatWithToolsOutput> {
-    const timeoutMs = input.timeoutMs ?? 45000;
+    const timeoutMs = input.timeoutMs ?? 55000;
     const body: Record<string, unknown> = {
       model: input.modelId,
       messages: input.messages,

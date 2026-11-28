@@ -14,6 +14,7 @@ import {
   reserveCredits,
   type AiErrorCode,
   type AiMessage,
+  type AiModel,
   type AiTaskId,
   type AiUsage,
   type SkillBlock,
@@ -425,6 +426,19 @@ async function runTextTaskWithConfig(
         details: { reason: "no_model" },
       });
     }
+    const fallbackCandidate = model.fallbackId
+      ? models.find(
+          (candidate) =>
+            candidate.id === model.fallbackId &&
+            candidate.enabled &&
+            candidate.id !== model.id,
+        ) ?? null
+      : null;
+    const fallbackModel =
+      fallbackCandidate &&
+      (!task.requirement.needsVision || fallbackCandidate.supportsVision)
+        ? fallbackCandidate
+        : null;
     const guard = modelFor("guard", {}, models);
 
     const maxOutputTokens = Math.min(
@@ -578,98 +592,163 @@ async function runTextTaskWithConfig(
       started_at: new Date(startedAt).toISOString(),
     });
 
+    let activeModel = model;
     let outputText: string;
     let outputData: unknown;
     let providerUsage: AiUsage;
-    try {
+
+    const executeWithModel = async (
+      targetModel: AiModel,
+      callTimeoutMs: number,
+    ): Promise<{ text: string; data: unknown; usage: AiUsage }> => {
+      const targetMaxOut = Math.min(
+        task.maxOutputTokens,
+        targetModel.maxOutputTokens > 0
+          ? targetModel.maxOutputTokens
+          : task.maxOutputTokens,
+      );
+
       if (task.kind === "text") {
         const providerResult = await provider.generateText({
-          modelId: model.modelId,
+          modelId: targetModel.modelId,
           messages: composed.messages,
-          maxTokens: maxOutputTokens,
+          maxTokens: targetMaxOut,
           temperature: task.temperature,
-          timeoutMs: AI_TASKS[task.taskId].timeoutMs,
+          timeoutMs: callTimeoutMs,
           metadata,
         });
-        outputText = sanitiseText(providerResult.value, task.maxChars);
-        outputData = undefined;
-        providerUsage = providerResult.usage;
-      } else if (task.kind === "vision") {
+        return {
+          text: sanitiseText(providerResult.value, task.maxChars),
+          data: undefined,
+          usage: providerResult.usage,
+        };
+      }
+
+      if (task.kind === "vision") {
         if (!input.image) {
           throw new AiError("AI_PROVIDER_ERROR", {
             details: { reason: "image_required" },
           });
         }
         const providerResult = await provider.describeImage({
-          modelId: model.modelId,
+          modelId: targetModel.modelId,
           imageBase64: input.image.base64,
           mime: input.image.mime,
           prompt: composed.messages
             .map((message) => message.content)
             .join("\n\n"),
-          maxTokens: maxOutputTokens,
-          timeoutMs: AI_TASKS[task.taskId].timeoutMs,
+          maxTokens: targetMaxOut,
+          timeoutMs: callTimeoutMs,
           metadata,
         });
-        outputText = sanitiseText(providerResult.value, task.maxChars);
-        outputData = undefined;
-        providerUsage = providerResult.usage;
-      } else {
-        const callStructured = async (messages: AiMessage[]) => {
-          if (model.supportsJson) {
+        return {
+          text: sanitiseText(providerResult.value, task.maxChars),
+          data: undefined,
+          usage: providerResult.usage,
+        };
+      }
+
+      const callStructured = async (messages: AiMessage[]) => {
+        if (targetModel.supportsJson) {
+          try {
             const result = await provider.generateStructured({
-              modelId: model.modelId,
+              modelId: targetModel.modelId,
               messages,
-              maxTokens: maxOutputTokens,
+              maxTokens: targetMaxOut,
               temperature: task.temperature,
-              timeoutMs: AI_TASKS[task.taskId].timeoutMs,
+              timeoutMs: callTimeoutMs,
               metadata,
               jsonSchema: task.jsonSchema,
               schemaName: task.schemaName,
             });
             return { value: result.value, usage: result.usage };
+          } catch (structuredError) {
+            const mappedStructured = isAiError(structuredError)
+              ? structuredError
+              : new AiError("AI_PROVIDER_ERROR", { cause: structuredError });
+            if (
+              (mappedStructured.code !== "AI_PROVIDER_ERROR" &&
+                mappedStructured.code !== "AI_BAD_RESULT") ||
+              typeof provider.generateText !== "function"
+            ) {
+              throw structuredError;
+            }
           }
-          const result = await provider.generateText({
-            modelId: model.modelId,
-            messages,
-            maxTokens: maxOutputTokens,
-            temperature: task.temperature,
-            timeoutMs: AI_TASKS[task.taskId].timeoutMs,
-            metadata,
-          });
-          return { value: parseJsonValue(result.value), usage: result.usage };
-        };
-
-        let first: { value: unknown; usage: AiUsage };
-        try {
-          first = await callStructured(composed.messages);
-        } catch (error) {
-          if (!(isAiError(error) && error.code === "AI_BAD_RESULT")) {
-            throw error;
-          }
-          first = { value: null, usage: {} };
         }
+        const result = await provider.generateText({
+          modelId: targetModel.modelId,
+          messages,
+          maxTokens: targetMaxOut,
+          temperature: task.temperature,
+          timeoutMs: callTimeoutMs,
+          metadata,
+        });
+        return { value: parseJsonValue(result.value), usage: result.usage };
+      };
 
-        providerUsage = first.usage;
-        let validation = task.validate(sanitiseDeep(first.value));
+      let first: { value: unknown; usage: AiUsage };
+      try {
+        first = await callStructured(composed.messages);
+      } catch (error) {
+        if (!(isAiError(error) && error.code === "AI_BAD_RESULT")) {
+          throw error;
+        }
+        first = { value: null, usage: {} };
+      }
+
+      let combinedUsage = first.usage;
+      let validation = task.validate(sanitiseDeep(first.value));
+      if (!validation.ok) {
+        const repair = await callStructured([
+          ...composed.messages,
+          {
+            role: "user",
+            content: `The previous answer did not fit the required format. Fix these problems and return only the corrected JSON: ${validation.issues.join("; ")}`,
+          },
+        ]);
+        combinedUsage = addUsage(combinedUsage, repair.usage);
+        validation = task.validate(sanitiseDeep(repair.value));
         if (!validation.ok) {
-          const repair = await callStructured([
-            ...composed.messages,
-            {
-              role: "user",
-              content: `The previous answer did not fit the required format. Fix these problems and return only the corrected JSON: ${validation.issues.join("; ")}`,
-            },
-          ]);
-          providerUsage = addUsage(providerUsage, repair.usage);
-          validation = task.validate(sanitiseDeep(repair.value));
-          if (!validation.ok) {
-            throw new AiError("AI_BAD_RESULT", {
-              details: { reason: "repair_failed" },
-            });
-          }
+          throw new AiError("AI_BAD_RESULT", {
+            details: { reason: "repair_failed" },
+          });
         }
-        outputData = validation.data;
-        outputText = JSON.stringify(outputData);
+      }
+      return {
+        text: JSON.stringify(validation.data),
+        data: validation.data,
+        usage: combinedUsage,
+      };
+    };
+
+    try {
+      const taskTimeoutMs = AI_TASKS[task.taskId].timeoutMs;
+      const primaryTimeoutMs = fallbackModel
+        ? Math.min(taskTimeoutMs, 65000)
+        : taskTimeoutMs;
+      try {
+        const executed = await executeWithModel(model, primaryTimeoutMs);
+        outputText = executed.text;
+        outputData = executed.data;
+        providerUsage = executed.usage;
+      } catch (primaryError) {
+        const mappedPrimary = isAiError(primaryError)
+          ? primaryError
+          : new AiError("AI_PROVIDER_ERROR", { cause: primaryError });
+        const canRetryFallback =
+          Boolean(fallbackModel) &&
+          (mappedPrimary.code === "AI_TIMEOUT" ||
+            mappedPrimary.code === "AI_PROVIDER_ERROR");
+        if (!canRetryFallback || !fallbackModel) {
+          throw primaryError;
+        }
+        const remainingBudget = Math.max(15000, 110000 - (Date.now() - startedAt));
+        const fallbackTimeoutMs = Math.min(taskTimeoutMs, remainingBudget);
+        activeModel = fallbackModel;
+        const executed = await executeWithModel(fallbackModel, fallbackTimeoutMs);
+        outputText = executed.text;
+        outputData = executed.data;
+        providerUsage = executed.usage;
       }
     } catch (error) {
       const mapped = isAiError(error) ? error : new AiError("AI_PROVIDER_ERROR", { cause: error });
@@ -678,6 +757,7 @@ async function runTextTaskWithConfig(
       await updateRequest(admin, requestId, {
         status: mapped.code === "AI_REFUSED" ? "refused" : "failed",
         error_code: mapped.code,
+        ...(activeModel.id !== model.id ? { model_ids: [model.id, activeModel.id] } : {}),
         latency_ms: Date.now() - startedAt,
         finished_at: new Date().toISOString(),
       });
@@ -697,7 +777,7 @@ async function runTextTaskWithConfig(
     const flags = scanOutput(outputText);
     if (flags.empty || flags.injection) {
       const failedUsage = buildRequestUsage({
-        model,
+        model: activeModel,
         generationUsage,
         moderationInputUsage,
         guardModel: guard,
@@ -730,7 +810,7 @@ async function runTextTaskWithConfig(
         moderationOutputUsage = outputModeration.usage;
         if (!outputModeration.safe) {
           const refusedUsage = buildRequestUsage({
-            model,
+            model: activeModel,
             generationUsage,
             moderationInputUsage,
             moderationOutputUsage,
@@ -754,7 +834,7 @@ async function runTextTaskWithConfig(
           ? error
           : new AiError("AI_PROVIDER_ERROR", { cause: error });
         const failedUsage = buildRequestUsage({
-          model,
+          model: activeModel,
           generationUsage,
           moderationInputUsage,
           moderationOutputUsage,
@@ -777,7 +857,7 @@ async function runTextTaskWithConfig(
     }
 
     const usage = buildRequestUsage({
-      model,
+      model: activeModel,
       generationUsage,
       moderationInputUsage,
       moderationOutputUsage,
@@ -793,7 +873,7 @@ async function runTextTaskWithConfig(
               outputTokens: generationUsage.outputTokens,
               images: generationUsage.images,
             },
-            model,
+            activeModel,
             true,
             {
               creditNeurons: settings.creditNeurons,
@@ -832,6 +912,7 @@ async function runTextTaskWithConfig(
     await updateRequest(admin, requestId, {
       status,
       charged_credits: charged,
+      ...(activeModel.id !== model.id ? { model_ids: [model.id, activeModel.id] } : {}),
       usage,
       flags,
       latency_ms: Date.now() - startedAt,

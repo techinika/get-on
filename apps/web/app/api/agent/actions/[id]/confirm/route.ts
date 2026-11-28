@@ -7,6 +7,9 @@ import { appendAgentMessage, finishOpenRunsForConversation } from "@/lib/agent/c
 import { getAssistantFeature } from "@/lib/agent/settings";
 import { friendlyError } from "@/lib/errors";
 
+export const runtime = "nodejs";
+export const maxDuration = 120;
+
 function siteCreatedNextSteps(projectId: string) {
   return [
     { label: "Open website", href: `/dashboard/projects/${projectId}` },

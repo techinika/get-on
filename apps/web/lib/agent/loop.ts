@@ -207,12 +207,6 @@ function systemMessage(): AiMessage {
   return { role: "system", content: SYSTEM_RULES };
 }
 
-function toolDescriptions(tools: ToolExecutor[]): string {
-  return tools
-    .map((tool) => `- ${tool.name}: ${tool.description}`)
-    .join("\n");
-}
-
 function repairMessage(toolName: string, issues: string): AiMessage {
   return {
     role: "user",
@@ -411,7 +405,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
     tools,
     context,
     maxSteps = 8,
-    timeoutMs = 48000,
+    timeoutMs = 95000,
   } = options;
 
   const admin = createAdminClient();
@@ -464,10 +458,12 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
       requestId: null,
     };
   }
+  const fallbackModel = model.fallbackId
+    ? models.find((candidate) => candidate.id === model.fallbackId && candidate.enabled) ?? null
+    : null;
   const guard = modelFor("guard", {}, models);
 
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
-  const toolDescs = toolDescriptions(tools);
 
   const history = await listAgentMessages(admin, conversationId, 50);
   const recent = history.slice(-10);
@@ -480,7 +476,9 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
       role: "user",
       content:
         buildAgentPrompt(recent, context) +
-        `\n\nAvailable tools:\n${toolDescs}\n\nReply to the user. Use a tool when they ask you to do something it supports.`,
+        (tools.length > 0
+          ? "\n\nReply to the user. Use a provided tool when they ask you to do something it supports."
+          : "\n\nReply to the user."),
     },
   ];
 
@@ -571,8 +569,13 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
     const messages = [...baseMessages];
 
     while (steps < maxSteps) {
+      const hasCompletedTool = toolExecutions.some((item) => item.ok);
       const remainingBeforeStep = deadline - Date.now();
-      if (remainingBeforeStep < 3000) break;
+      if (remainingBeforeStep < 3000) {
+        if (!(steps > 0 && hasCompletedTool)) {
+          break;
+        }
+      }
       steps += 1;
       const stepStartedAt = Date.now();
 
@@ -642,7 +645,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
             provider,
             guard.modelId,
             textToModerate,
-            Math.min(15000, Math.max(3000, deadline - Date.now())),
+            Math.min(25000, Math.max(5000, deadline - Date.now())),
             metadata,
           );
         } catch (modError) {
@@ -730,14 +733,18 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
         .update({ status: "running", started_at: new Date().toISOString() })
         .eq("id", requestId);
 
-      const chatTimeoutMs = Math.min(40000, Math.max(4000, deadline - Date.now()));
+      const remainingForCall =
+        steps > 1 && hasCompletedTool
+          ? Math.max(15000, deadline - Date.now())
+          : Math.max(4000, deadline - Date.now());
+      const chatTimeoutMs = Math.min(55000, remainingForCall);
       const useTools = !forceTextOnly && steps < maxSteps && tools.length > 0;
       const maxOutTokens = Math.min(900, model.maxOutputTokens > 0 ? model.maxOutputTokens : 900);
 
-      const runTextFallback = async (remainingMs: number) => {
+      const runTextFallback = async (remainingMs: number, modelId = model.modelId) => {
         if (typeof provider.generateText === "function") {
           const textResult = await provider.generateText({
-            modelId: model.modelId,
+            modelId,
             messages,
             maxTokens: maxOutTokens,
             temperature: 0.4,
@@ -753,7 +760,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
           };
         }
         return provider.chatWithTools({
-          modelId: model.modelId,
+          modelId,
           messages,
           tools: [],
           maxTokens: maxOutTokens,
@@ -786,19 +793,71 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
             const mappedToolErr = isAiError(toolError)
               ? toolError
               : new AiError("AI_PROVIDER_ERROR", { cause: toolError });
-            const canFallback =
+            const canRetryWithFallbackModel =
+              Boolean(fallbackModel) &&
               (mappedToolErr.code === "AI_PROVIDER_ERROR" ||
-                mappedToolErr.code === "AI_BAD_RESULT") &&
-              deadline - Date.now() >= 4000;
-            if (!canFallback) throw toolError;
-            usedFallbackTextOnly = true;
-            forceTextOnly = true;
-            output = await runTextFallback(
-              Math.min(35000, Math.max(4000, deadline - Date.now())),
-            );
+                mappedToolErr.code === "AI_BAD_RESULT" ||
+                (steps === 1 && mappedToolErr.code === "AI_TIMEOUT")) &&
+              deadline - Date.now() >= 8000;
+            if (canRetryWithFallbackModel && fallbackModel) {
+              try {
+                output = await provider.chatWithTools({
+                  modelId: fallbackModel.modelId,
+                  messages,
+                  tools: tools.map((t) => ({
+                    name: t.name,
+                    description: t.description,
+                    inputSchema: t.jsonSchema,
+                  })),
+                  toolChoice: "auto",
+                  maxTokens: maxOutTokens,
+                  temperature: 0.4,
+                  timeoutMs: Math.min(45000, Math.max(8000, deadline - Date.now())),
+                  metadata,
+                });
+              } catch {
+                usedFallbackTextOnly = true;
+                forceTextOnly = true;
+                output = await runTextFallback(
+                  Math.min(35000, Math.max(8000, deadline - Date.now())),
+                  fallbackModel.modelId,
+                );
+              }
+            } else {
+              const canFallback =
+                (mappedToolErr.code === "AI_PROVIDER_ERROR" ||
+                  mappedToolErr.code === "AI_BAD_RESULT" ||
+                  (steps === 1 && mappedToolErr.code === "AI_TIMEOUT")) &&
+                deadline - Date.now() >= 4000;
+              if (!canFallback) throw toolError;
+              usedFallbackTextOnly = true;
+              forceTextOnly = true;
+              output = await runTextFallback(
+                Math.min(35000, Math.max(4000, deadline - Date.now())),
+              );
+            }
           }
         } else {
-          output = await runTextFallback(chatTimeoutMs);
+          try {
+            output = await runTextFallback(chatTimeoutMs);
+          } catch (textError) {
+            const mappedTextErr = isAiError(textError)
+              ? textError
+              : new AiError("AI_PROVIDER_ERROR", { cause: textError });
+            if (
+              fallbackModel &&
+              (mappedTextErr.code === "AI_PROVIDER_ERROR" ||
+                (steps === 1 && mappedTextErr.code === "AI_TIMEOUT")) &&
+              deadline - Date.now() >= 8000
+            ) {
+              output = await runTextFallback(
+                Math.min(35000, Math.max(8000, deadline - Date.now())),
+                fallbackModel.modelId,
+              );
+            } else {
+              throw textError;
+            }
+          }
         }
       } catch (error) {
         const mapped = isAiError(error) ? error : new AiError("AI_PROVIDER_ERROR", { cause: error });

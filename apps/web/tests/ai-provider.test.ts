@@ -317,6 +317,39 @@ describe("Workers AI provider", () => {
     });
     expect(parsed.text).toBe("");
   });
+
+  it("maps gateway timeouts (504/524) and AbortError/TimeoutError to AI_TIMEOUT", async () => {
+    for (const status of [408, 504, 524]) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => jsonResponse({ errors: [] }, status)),
+      );
+      await expect(
+        new WorkersAiProvider(config).generateText({
+          modelId: "model",
+          messages: [{ role: "user", content: "Hi" }],
+        }),
+      ).rejects.toSatisfy(
+        (error) => isAiError(error) && error.code === "AI_TIMEOUT",
+      );
+    }
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      }),
+    );
+    await expect(
+      new WorkersAiProvider(config).generateText({
+        modelId: "model",
+        messages: [{ role: "user", content: "Hi" }],
+      }),
+    ).rejects.toSatisfy(
+      (error) => isAiError(error) && error.code === "AI_TIMEOUT",
+    );
+  });
 });
+
 
 

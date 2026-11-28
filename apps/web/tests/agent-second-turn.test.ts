@@ -400,4 +400,44 @@ describe("agent second turn & credit safety", () => {
       expect(res.message).toContain("daily AI action limit");
     }
   });
+
+  it("falls back to text-only completion when step 1 tool-enabled chatWithTools raises AI_TIMEOUT", async () => {
+    chatQueue.push(
+      async () => {
+        throw new AiError("AI_TIMEOUT");
+      },
+      async () => ({
+        text: "Here is a quick overview of your site without running extra tools.",
+        toolCalls: [],
+        usage: { inputTokens: 50, outputTokens: 14 },
+        modelId: "@cf/meta/llama-3.1-8b-instruct",
+      }),
+    );
+
+    const res = await runAgentLoop({
+      conversationId: "conv-step1-timeout",
+      teamId: "team-1",
+      userId: "user-1",
+      projectId: "proj-1",
+      turnId: "turn-step1-timeout",
+      tools: [
+        {
+          name: "lookup_site",
+          schema: z.object({}),
+          description: "Inspect website",
+          jsonSchema: { type: "object", properties: {} },
+          execute: async () => ({ ok: true, data: { pages: 3 } }),
+        },
+      ],
+      context: baseContext,
+    });
+
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.text).toContain("quick overview");
+      expect(res.nextSteps.length).toBeGreaterThan(0);
+    }
+    expect(rpcCalls.some((c) => c.fn === "ai_settle")).toBe(true);
+  });
 });
+

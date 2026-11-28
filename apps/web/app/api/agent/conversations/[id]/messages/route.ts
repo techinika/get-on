@@ -23,7 +23,7 @@ import { runAgentLoop } from "@/lib/agent/loop";
 import { assistantTools } from "@/lib/agent/tools";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 const bodySchema = z.object({
   message: z.string().min(1).max(4000),
@@ -56,6 +56,14 @@ function streamResponse(
   const stream = new ReadableStream<Uint8Array>({
     start(next) {
       controller = next;
+      const keepalive = setInterval(() => {
+        if (closed || !controller) return;
+        try {
+          controller.enqueue(encoder.encode(": keepalive\n\n"));
+        } catch {
+          closed = true;
+        }
+      }, 10000);
       void run(send)
         .catch((error) => {
           console.error("[agent] stream failed", error);
@@ -65,6 +73,7 @@ function streamResponse(
           });
         })
         .finally(() => {
+          clearInterval(keepalive);
           closed = true;
           try {
             controller?.close();
@@ -208,7 +217,7 @@ export async function POST(
         userId: actor.userId,
         projectId: conversation.projectId,
         turnId: userMessage.id,
-        timeoutMs: 48000,
+        timeoutMs: 95000,
         tools: Object.values(assistantTools),
         context,
       });
