@@ -22,6 +22,8 @@ import { PLAN_BY_ID, type PlanId } from "@/lib/plans";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { aiConfig } from "./config";
 import { sanitiseText, scanOutput, type AiFlags } from "./guards";
+import { ensureTeamMonthlyCredits } from "./jobs";
+import { syncTeamPlanCache } from "@/lib/quotas";
 import { createAiProvider } from "./provider-factory";
 import {
   ensureFreeGrant,
@@ -408,6 +410,12 @@ async function runTextTaskWithConfig(
         input.userId,
         settings.freeGrantCredits,
       );
+    } else {
+      await syncTeamPlanCache(admin, input.teamId, planId).catch(() => undefined);
+      await ensureTeamMonthlyCredits(admin, input.teamId, {
+        planId,
+        status: accessStatus,
+      }).catch(() => undefined);
     }
 
     const models = await loadAiModels(admin);

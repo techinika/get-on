@@ -1,6 +1,11 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { normalizeAddress, validateAddress } from "@/lib/address";
-import { resolveEffectiveQuota } from "@/lib/quotas";
+import {
+  checkWebsiteCreateRateLimit,
+  extractQuotaErrorCode,
+  resolveEffectiveQuota,
+  syncTeamPlanCache,
+} from "@/lib/quotas";
 import { templateAvailable, templateBySlug } from "@/lib/templates/catalog";
 import { applyTemplateToProject } from "@/lib/templates/apply";
 import type { AgentActor } from "./auth";
@@ -58,23 +63,14 @@ export async function validateCreateSiteInput(
     return { ok: false, code: "LIMIT_WEBSITES_REACHED" };
   }
 
-  const dayAgo = new Date(Date.now() - 864e5).toISOString();
-  const hourAgo = new Date(Date.now() - 36e5).toISOString();
-  const [{ count: teamDay }, { count: userHour }] = await Promise.all([
-    admin
-      .from("projects")
-      .select("id", { count: "exact", head: true })
-      .eq("team_id", actor.teamId)
-      .gte("created_at", dayAgo),
-    admin
-      .from("projects")
-      .select("id", { count: "exact", head: true })
-      .eq("team_id", actor.teamId)
-      .eq("created_by", actor.userId)
-      .gte("created_at", hourAgo),
-  ]);
-  if ((teamDay ?? 0) >= 5 || (userHour ?? 0) >= 3) {
-    return { ok: false, code: "WEBSITE_CREATE_RATE" };
+  const rate = await checkWebsiteCreateRateLimit(
+    admin,
+    actor.teamId,
+    actor.userId,
+    actor.planId,
+  );
+  if (!rate.ok) {
+    return rate;
   }
 
   const { data: available } = await admin.rpc("is_subdomain_available", {
@@ -204,6 +200,8 @@ export async function executeSiteDraft(
   });
   if (!validated.ok) return validated;
 
+  await syncTeamPlanCache(admin, actor.teamId, actor.planId);
+
   const { data: project, error: projectError } = await admin
     .from("projects")
     .insert({
@@ -233,8 +231,8 @@ export async function executeSiteDraft(
     .select("id, name, subdomain, status")
     .single();
   if (projectError || !project) {
-    if (projectError && (projectError as { code?: string }).code === "23505")
-      return { ok: false, code: "SUBDOMAIN_TAKEN" };
+    const dbCode = extractQuotaErrorCode(projectError, "SUBDOMAIN_TAKEN");
+    if (dbCode) return { ok: false, code: dbCode };
     console.error("[agent] could not create draft website", projectError);
     return { ok: false, code: "AGENT_CREATE_FAILED" };
   }
@@ -248,7 +246,9 @@ export async function executeSiteDraft(
     appliedBy: actor.userId,
   });
   if (!applyResult.ok) {
-    console.error("[agent] could not apply starter template", applyResult.error);
+    console.error("[agent] could not apply starter template", applyResult.error, applyResult.code);
+    await admin.from("projects").delete().eq("id", project.id);
+    return { ok: false, code: applyResult.code ?? "AGENT_CREATE_FAILED" };
   }
 
   const conversationId = String(action.conversation_id);

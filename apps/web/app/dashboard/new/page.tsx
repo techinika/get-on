@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { Wizard } from "@/components/wizard/wizard";
-import { getCurrentTeam } from "@/lib/team";
+import { getCurrentTeam, planLimits } from "@/lib/team";
 import { templatesForPlan } from "@/lib/templates/catalog";
 
 type Props = { searchParams: Promise<{ template?: string }> };
@@ -10,6 +10,7 @@ export default async function NewWebsitePage({ searchParams }: Props) {
   if (!current) redirect("/login");
 
   const { template } = await searchParams;
+  const plan = planLimits(current.team.planId);
   const templates = templatesForPlan(current.team.planId)
     .filter((item) => item.available)
     .map((item) => ({ slug: item.slug, name: item.name, tagline: item.tagline }));
@@ -19,5 +20,12 @@ export default async function NewWebsitePage({ searchParams }: Props) {
       ? template
       : null;
 
-  return <Wizard templates={templates} initialTemplateSlug={initialTemplateSlug} />;
+  return (
+    <Wizard
+      templates={templates}
+      initialTemplateSlug={initialTemplateSlug}
+      planName={plan.name}
+      maxWebsites={plan.maxWebsites}
+    />
+  );
 }

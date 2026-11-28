@@ -10,7 +10,13 @@ import {
 import { createClient } from "@/lib/supabase/server";
 import { planLimits } from "@/lib/team";
 import { normalizeAddress, validateAddress } from "@/lib/address";
-import { resolveEffectiveQuota } from "@/lib/quotas";
+import { friendlyError } from "@/lib/errors";
+import {
+  checkWebsiteCreateRateLimit,
+  extractQuotaErrorCode,
+  resolveEffectiveQuota,
+  syncTeamPlanCache,
+} from "@/lib/quotas";
 import { templateAvailable, templateBySlug } from "@/lib/templates/catalog";
 import { parseDesignPrefs } from "@/lib/ai/design-prefs";
 import { fillTemplateTextWithAi } from "@/lib/ai/template-fill";
@@ -87,23 +93,14 @@ export async function validateSiteBrief(
     return { ok: false, code: "LIMIT_WEBSITES_REACHED", upgrade_hint: "upgrade" };
   }
 
-  const dayAgo = new Date(Date.now() - 864e5).toISOString();
-  const hourAgo = new Date(Date.now() - 36e5).toISOString();
-  const [{ count: teamDay }, { count: userHour }] = await Promise.all([
-    admin
-      .from("projects")
-      .select("id", { count: "exact", head: true })
-      .eq("team_id", actor.teamId)
-      .gte("created_at", dayAgo),
-    admin
-      .from("projects")
-      .select("id", { count: "exact", head: true })
-      .eq("team_id", actor.teamId)
-      .eq("created_by", actor.userId)
-      .gte("created_at", hourAgo),
-  ]);
-  if ((teamDay ?? 0) >= 5 || (userHour ?? 0) >= 3) {
-    return { ok: false, code: "WEBSITE_CREATE_RATE" };
+  const rate = await checkWebsiteCreateRateLimit(
+    admin,
+    actor.teamId,
+    actor.userId,
+    actor.planId,
+  );
+  if (!rate.ok) {
+    return rate;
   }
 
   const { data: available } = await admin.rpc("is_subdomain_available", {
@@ -157,6 +154,8 @@ export async function createSiteFromBrief(
   });
   const chosen = chooseWizardDesign(design, null);
 
+  await syncTeamPlanCache(admin, actor.teamId, actor.planId);
+
   const supabase = await createClient();
   const { data: project, error } = await supabase
     .from("projects")
@@ -190,12 +189,29 @@ export async function createSiteFromBrief(
     .single();
 
   if (error || !project) {
-    if (error?.code === "23505") return { ok: false, code: "SUBDOMAIN_TAKEN", message: "That web address is already taken." };
+    const dbCode = extractQuotaErrorCode(error, "SUBDOMAIN_TAKEN");
+    if (dbCode) {
+      return { ok: false, code: dbCode, message: siteGenerationMessage(dbCode) };
+    }
     return { ok: false, code: "AGENT_CREATE_FAILED", message: "We could not create the website." };
   }
 
   if (brief.includeContactForm) {
-    await supabase.rpc("enable_plugin", { p_project_id: project.id, p_plugin_id: "contact" });
+    const { error: pluginError } = await supabase.rpc("enable_plugin", {
+      p_project_id: project.id,
+      p_plugin_id: "contact",
+    });
+    if (pluginError) {
+      const pluginCode = extractQuotaErrorCode(pluginError);
+      if (pluginCode && pluginCode !== "PLUGIN_ALREADY_ENABLED") {
+        await supabase.from("projects").delete().eq("id", project.id);
+        return {
+          ok: false,
+          code: pluginCode,
+          message: siteGenerationMessage(pluginCode),
+        };
+      }
+    }
   }
 
   const pkg = requireSystemTemplate(chosen.decision.archetype);
@@ -255,7 +271,8 @@ export async function createSiteFromBrief(
     );
   if (settingsError) {
     await supabase.from("projects").delete().eq("id", project.id);
-    return { ok: false, code: "AGENT_CREATE_FAILED", message: "We could not save the website design." };
+    const dbCode = extractQuotaErrorCode(settingsError) ?? "AGENT_CREATE_FAILED";
+    return { ok: false, code: dbCode, message: siteGenerationMessage(dbCode) };
   }
 
   const { error: pageError } = await supabase.from("pages").insert(
@@ -274,7 +291,8 @@ export async function createSiteFromBrief(
   );
   if (pageError) {
     await supabase.from("projects").delete().eq("id", project.id);
-    return { ok: false, code: "AGENT_CREATE_FAILED", message: "We could not save the website pages." };
+    const dbCode = extractQuotaErrorCode(pageError) ?? "AGENT_CREATE_FAILED";
+    return { ok: false, code: dbCode, message: siteGenerationMessage(dbCode) };
   }
 
   let aiResult;
@@ -375,8 +393,12 @@ function siteGenerationMessage(code: string): string {
       return "Please tell me what kind of business it is.";
     case "SUBDOMAIN_INVALID":
       return "Please enter a valid web address.";
-    default:
-      return "We could not prepare the website.";
+    default: {
+      const mapped = friendlyError(code);
+      return mapped !== friendlyError("UNKNOWN")
+        ? mapped
+        : "We could not prepare the website.";
+    }
   }
 }
 

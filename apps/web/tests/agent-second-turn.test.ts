@@ -15,6 +15,7 @@ const chatQueue: Array<() => Promise<{
 }>> = [];
 let moderationEnabledMock = false;
 let reqCounter = 0;
+let reserveErrorMock: { message: string } | null = null;
 
 vi.mock("@/lib/supabase/admin", () => ({
   createAdminClient: () => ({
@@ -51,6 +52,9 @@ vi.mock("@/lib/supabase/admin", () => ({
     },
     rpc: async (fn: string, params: Record<string, unknown>) => {
       rpcCalls.push({ fn, params });
+      if (fn === "ai_reserve" && reserveErrorMock) {
+        return { data: null, error: reserveErrorMock };
+      }
       if (fn === "ai_settle") return { data: Number(params.p_actual ?? 1), error: null };
       return { data: null, error: null };
     },
@@ -184,6 +188,7 @@ describe("agent second turn & credit safety", () => {
     seenKeys.clear();
     moderationEnabledMock = false;
     reqCounter = 0;
+    reserveErrorMock = null;
   });
 
   it("uses distinct idempotency keys across multiple turns in the same conversation", async () => {
@@ -373,6 +378,26 @@ describe("agent second turn & credit safety", () => {
       expect(res.text).toContain("publish when ready");
       expect(res.nextSteps.length).toBeGreaterThan(0);
       expect(res.nextSteps.some((step) => Boolean(step.prompt || step.href))).toBe(true);
+    }
+  });
+
+  it("maps real ai_reserve errors instead of masking them as AI_INSUFFICIENT_CREDITS", async () => {
+    reserveErrorMock = { message: "AI_DAILY_ACTIONS: limit reached" };
+
+    const res = await runAgentLoop({
+      conversationId: "conv-reserve-err",
+      teamId: "team-1",
+      userId: "user-1",
+      projectId: null,
+      turnId: "turn-reserve-err",
+      tools: [],
+      context: baseContext,
+    });
+
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.code).toBe("AI_DAILY_ACTIONS");
+      expect(res.message).toContain("daily AI action limit");
     }
   });
 });

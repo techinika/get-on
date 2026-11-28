@@ -34,6 +34,8 @@ import {
   type RunTextTaskFailure,
 } from "./pipeline";
 import { createAiProvider } from "./provider-factory";
+import { ensureTeamMonthlyCredits } from "./jobs";
+import { syncTeamPlanCache } from "@/lib/quotas";
 import {
   ensureFreeGrant,
   loadAiModels,
@@ -217,6 +219,12 @@ export async function runImageTask(
         input.userId,
         settings.freeGrantCredits,
       );
+    } else {
+      await syncTeamPlanCache(admin, input.teamId, planId).catch(() => undefined);
+      await ensureTeamMonthlyCredits(admin, input.teamId, {
+        planId,
+        status: accessStatus,
+      }).catch(() => undefined);
     }
 
     const models = await loadAiModels(admin);

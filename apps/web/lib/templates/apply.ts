@@ -1,6 +1,7 @@
 import { collectContentBlocks } from "@get-on/blocks";
 import { requireSystemTemplate, materializeTemplate } from "@get-on/templates";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { extractQuotaErrorCode } from "@/lib/quotas";
 
 type SupabaseLike = SupabaseClient;
 
@@ -197,6 +198,7 @@ export async function applyTemplateToProject({
         | "SETTINGS_FAILED"
         | "NOTHING_TO_ADD"
         | "PAGE_LIMIT";
+      code?: string;
     }
 > {
   const pkg = requireSystemTemplate(slug);
@@ -257,7 +259,13 @@ export async function applyTemplateToProject({
       },
       { onConflict: "project_id" },
     );
-    if (themeError) return { ok: false, error: "THEME_FAILED" };
+    if (themeError) {
+      return {
+        ok: false,
+        error: "THEME_FAILED",
+        code: extractQuotaErrorCode(themeError) ?? undefined,
+      };
+    }
   }
 
   if (mode === "add") {
@@ -288,7 +296,13 @@ export async function applyTemplateToProject({
     });
 
     const { error: pageError } = await supabase.from("pages").insert(rows);
-    if (pageError) return { ok: false, error: "PAGES_FAILED" };
+    if (pageError) {
+      return {
+        ok: false,
+        error: "PAGES_FAILED",
+        code: extractQuotaErrorCode(pageError) ?? undefined,
+      };
+    }
 
     await enableContactIfNeeded(
       supabase,
@@ -300,7 +314,13 @@ export async function applyTemplateToProject({
       .from("pages")
       .delete()
       .eq("project_id", project.id);
-    if (deleteError) return { ok: false, error: "PAGES_FAILED" };
+    if (deleteError) {
+      return {
+        ok: false,
+        error: "PAGES_FAILED",
+        code: extractQuotaErrorCode(deleteError) ?? undefined,
+      };
+    }
 
     const rows = materialized.pages.map((page) => ({
       id: page.id,
@@ -318,7 +338,13 @@ export async function applyTemplateToProject({
     }));
 
     const { error: pageError } = await supabase.from("pages").insert(rows);
-    if (pageError) return { ok: false, error: "PAGES_FAILED" };
+    if (pageError) {
+      return {
+        ok: false,
+        error: "PAGES_FAILED",
+        code: extractQuotaErrorCode(pageError) ?? undefined,
+      };
+    }
 
     await enableContactIfNeeded(
       supabase,

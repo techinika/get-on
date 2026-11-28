@@ -5,6 +5,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { isAdminSupabaseConfigured } from "@/lib/supabase/fallback";
 import { ensureTeamMonthlyCredits } from "@/lib/ai/jobs";
 import { PLAN_BY_ID, type PlanId } from "@/lib/plans";
+import { syncTeamPlanCache } from "@/lib/quotas";
 import { initialsFrom } from "@/lib/viewer";
 import { primaryAddress, readPublishConfig } from "@/lib/publishing/config";
 import type {
@@ -135,15 +136,21 @@ export const getShellData = cache(async (): Promise<ShellData | null> => {
     teams.find((team) => team.isPersonal) ??
     teams[0]!;
 
-  if (
-    isAdminSupabaseConfigured() &&
-    currentTeam.planId !== "free" &&
-    currentTeam.billingStatus !== "lapsed"
-  ) {
-    await ensureTeamMonthlyCredits(createAdminClient(), currentTeam.id, {
-      planId: currentTeam.planId,
-      status: currentTeam.billingStatus,
-    }).catch(() => undefined);
+  if (isAdminSupabaseConfigured()) {
+    const admin = createAdminClient();
+    const cachedTeamRow = (teamRows ?? []).find((t) => t.id === currentTeam.id);
+    await syncTeamPlanCache(
+      admin,
+      currentTeam.id,
+      currentTeam.planId,
+      cachedTeamRow?.plan_id,
+    );
+    if (currentTeam.planId !== "free" && currentTeam.billingStatus !== "lapsed") {
+      await ensureTeamMonthlyCredits(admin, currentTeam.id, {
+        planId: currentTeam.planId,
+        status: currentTeam.billingStatus,
+      }).catch(() => undefined);
+    }
   }
 
   const { data: balance, error: balanceError } = await resolverClient.rpc(

@@ -12,8 +12,11 @@ import { publishProject, unpublishProject, PublishError } from "@/lib/publishing
 import { logActivity } from "@/lib/activity";
 import { recordSecurityEvent } from "@/lib/security/events";
 import { can } from "@/lib/permissions";
+import { friendlyError } from "@/lib/errors";
 import { planLimits } from "@/lib/plans";
+import { extractQuotaErrorCode } from "@/lib/quotas";
 import { templateAvailable } from "@/lib/templates/catalog";
+import { AI_TASKS } from "@get-on/ai";
 import {
   collectContentBlocks,
   isPageContentV5,
@@ -120,8 +123,12 @@ function previewMessage(code: string): string {
       return "That web address is already taken.";
     case "TEMPLATE_PLAN_REQUIRED":
       return "That template is not available on your plan.";
-    default:
-      return "We could not prepare the website.";
+    default: {
+      const mapped = friendlyError(code);
+      return mapped !== friendlyError("UNKNOWN")
+        ? mapped
+        : "We could not prepare the website.";
+    }
   }
 }
 
@@ -310,6 +317,15 @@ export const generateSite: ToolExecutor<
       return { ok: false, code: preview.code, message: previewMessage(preview.code) };
     }
 
+    const estimatedCredits = AI_TASKS["site.generate"].capCredits;
+    const sitePreview: CreateSiteDraftPreview = {
+      ...preview.preview,
+      credits: estimatedCredits,
+      warnings: [
+        "This creates a draft website with AI-written pages. It is not published yet.",
+      ],
+    };
+
     const expiresAt = new Date(Date.now() + EXPIRY_MS).toISOString();
     const { data, error } = await admin
       .from("agent_pending_actions")
@@ -319,9 +335,9 @@ export const generateSite: ToolExecutor<
         user_id: actor.userId,
         tool_name: "generate_site",
         arguments: { brief: siteBrief },
-        preview: preview.preview,
+        preview: sitePreview,
         risk: "medium",
-        estimated_credits: preview.preview.credits,
+        estimated_credits: estimatedCredits,
         status: "pending",
         expires_at: expiresAt,
       })
@@ -335,15 +351,15 @@ export const generateSite: ToolExecutor<
       ok: true,
       data: {
         actionId: String(data.id),
-        preview: preview.preview,
+        preview: sitePreview,
         needsConfirmation: true,
-        estimatedCredits: preview.preview.credits,
+        estimatedCredits,
       },
       confirmation: {
         id: String(data.id),
         tool: "generate_site",
         summary: `Create the website “${siteBrief.name}” at ${siteBrief.address}.get-on.tech`,
-        estimatedCredits: preview.preview.credits,
+        estimatedCredits,
         expiresAt,
       },
     };
@@ -1136,7 +1152,10 @@ export const createPage: ToolExecutor<CreatePageInput, { page: { id: string; tit
       })
       .select("id, title, path")
       .single();
-    if (error || !page) return { ok: false, code: "CREATE_FAILED", message: "We could not create the page." };
+    if (error || !page) {
+      const dbCode = extractQuotaErrorCode(error, "PAGE_PATH_TAKEN") ?? "CREATE_FAILED";
+      return { ok: false, code: dbCode, message: friendlyError(dbCode) };
+    }
 
     await logActivity({
       projectId: fields.projectId,
@@ -1432,7 +1451,10 @@ export const enablePlugin: ToolExecutor<EnablePluginInput, { projectId: string; 
 
     const supabase = await createClient();
     const { error } = await supabase.rpc("enable_plugin", { p_project_id: fields.projectId, p_plugin_id: fields.pluginId });
-    if (error) return { ok: false, code: "PLUGIN_FAILED", message: "We could not enable that plugin." };
+    if (error) {
+      const dbCode = extractQuotaErrorCode(error) ?? "PLUGIN_FAILED";
+      return { ok: false, code: dbCode, message: friendlyError(dbCode) };
+    }
 
     await logActivity({
       projectId: fields.projectId,

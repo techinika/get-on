@@ -30,7 +30,7 @@ export type BrandContext = {
 export const DEFAULT_AI_SETTINGS: AiSettings = {
   enabled: true,
   creditNeurons: 100,
-  dailyCapCredits: 5000,
+  dailyCapCredits: 50000,
   freeGrantCredits: 25,
   maxPromptChars: 20000,
   moderationEnabled: true,
@@ -40,7 +40,7 @@ export const DEFAULT_AI_SETTINGS: AiSettings = {
   defaultLanguage: "en",
   assistantEnabled: true,
   assistantConfirmCredits: 5,
-  assistantTurnCapCredits: 3,
+  assistantTurnCapCredits: 12,
 };
 
 function numeric(value: unknown, fallback: number): number {

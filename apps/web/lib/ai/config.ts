@@ -56,7 +56,7 @@ export function aiConfig(): AiConfig {
     workerUrl,
     workerSecret,
     creditNeurons: integer(process.env.AI_CREDIT_NEURONS, 100),
-    dailyCapCredits: integer(process.env.AI_DAILY_CAP_CREDITS, 5000),
+    dailyCapCredits: integer(process.env.AI_DAILY_CAP_CREDITS, 50000),
     usdPerNeuron: number(process.env.AI_USD_PER_NEURON, 0.000011),
   };
 }

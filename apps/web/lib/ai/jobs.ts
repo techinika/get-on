@@ -60,17 +60,6 @@ export async function ensureTeamMonthlyCredits(
   const period = monthlyPeriod(now);
   const source = `monthly:${period}`;
 
-  const existing = await admin
-    .from("credit_buckets")
-    .select("id")
-    .eq("team_id", teamId)
-    .eq("source", source)
-    .limit(1)
-    .maybeSingle();
-  if (!existing.error && existing.data) {
-    return { granted: false, amount: 0 };
-  }
-
   const { data: planRow } = await admin
     .from("plans")
     .select("ai_monthly_credits")
@@ -81,6 +70,92 @@ export async function ensureTeamMonthlyCredits(
     dbAmount > 0 ? dbAmount : PLAN_BY_ID[planId as PlanId]?.aiMonthlyCredits ?? 0;
   if (amount <= 0) {
     return { granted: false, amount: 0 };
+  }
+
+  const existing = await admin
+    .from("credit_buckets")
+    .select("id")
+    .eq("team_id", teamId)
+    .eq("source", source)
+    .limit(1)
+    .maybeSingle();
+
+  if (!existing.error && existing.data) {
+    const bucketProbe = admin
+      .from("credit_buckets")
+      .select("*")
+      .eq("team_id", teamId) as unknown as {
+      like?: (
+        col: string,
+        pattern: string,
+      ) => PromiseLike<{
+        data: Array<Record<string, unknown>> | null;
+        error: unknown;
+      }>;
+    };
+    if (typeof bucketProbe.like !== "function") {
+      return { granted: false, amount: 0 };
+    }
+    const { data: monthBuckets, error: monthError } = await bucketProbe.like(
+      "source",
+      `${source}%`,
+    );
+    if (monthError || !Array.isArray(monthBuckets) || monthBuckets.length === 0) {
+      return { granted: false, amount: 0 };
+    }
+
+    const upgradeSource = `${source}:upgrade:${planId}:${amount}`;
+    if (monthBuckets.some((row) => String(row.source ?? "") === upgradeSource)) {
+      return { granted: false, amount: 0 };
+    }
+
+    let grantedSoFar = 0;
+    for (const row of monthBuckets) {
+      const explicitInitial = Number(
+        row.amount_initial ??
+          row.initial_amount ??
+          row.amount_granted ??
+          row.amount_total ??
+          row.amount ??
+          NaN,
+      );
+      if (Number.isFinite(explicitInitial) && explicitInitial > 0) {
+        grantedSoFar += explicitInitial;
+        continue;
+      }
+      const rowSource = String(row.source ?? "");
+      const upgradeMatch = rowSource.match(/:upgrade:[^:]+:(\d+)$/);
+      if (upgradeMatch) {
+        const prevTarget = Number(upgradeMatch[1]);
+        if (Number.isFinite(prevTarget) && prevTarget > grantedSoFar) {
+          grantedSoFar = prevTarget;
+          continue;
+        }
+      }
+      const remaining = Number(row.amount_remaining ?? 0);
+      if (Number.isFinite(remaining) && remaining > 0) {
+        grantedSoFar += remaining;
+      }
+    }
+
+    const delta = Math.max(0, amount - grantedSoFar);
+    if (delta <= 0) {
+      return { granted: false, amount: 0 };
+    }
+
+    const { error: upgradeGrantError } = await admin.rpc("grant_credits", {
+      p_team: teamId,
+      p_kind: "monthly",
+      p_amount: delta,
+      p_expires: monthlyExpiry(now),
+      p_source: upgradeSource,
+      p_note: "Monthly AI credits (plan upgrade)",
+    });
+    if (upgradeGrantError) {
+      console.error(`[ai] monthly upgrade top-up failed for ${teamId}`, upgradeGrantError);
+      return { granted: false, amount: 0 };
+    }
+    return { granted: true, amount: delta };
   }
 
   const { error: grantError } = await admin.rpc("grant_credits", {

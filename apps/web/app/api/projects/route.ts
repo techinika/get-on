@@ -21,7 +21,14 @@ import {
   designSummary,
 } from "@/lib/ai/wizard-design";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { resolveEffectiveQuota } from "@/lib/quotas";
+import { isAdminSupabaseConfigured } from "@/lib/supabase/fallback";
+import {
+  checkWebsiteCreateRateLimit,
+  extractQuotaErrorCode,
+  quotaErrorStatus,
+  resolveEffectiveQuota,
+  syncTeamPlanCache,
+} from "@/lib/quotas";
 import { logTeamActivity } from "@/lib/activity/log";
 
 export const maxDuration = 120;
@@ -78,16 +85,22 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "LIMIT_WEBSITES_REACHED" }, { status: 403 });
   }
 
-  const dayAgo = new Date(Date.now() - 864e5).toISOString();
-  const hourAgo = new Date(Date.now() - 36e5).toISOString();
-  const [{ count: teamDay }, { count: userHour }] = await Promise.all([
-    supabase.from("projects").select("id", { count: "exact", head: true })
-      .eq("team_id", current.team.teamId).gte("created_at", dayAgo),
-    supabase.from("projects").select("id", { count: "exact", head: true })
-      .eq("team_id", current.team.teamId).eq("created_by", current.user.id).gte("created_at", hourAgo),
-  ]);
-  if ((teamDay ?? 0) >= 5 || (userHour ?? 0) >= 3) {
-    return NextResponse.json({ error: "WEBSITE_CREATE_RATE" }, { status: 429 });
+  const rate = await checkWebsiteCreateRateLimit(
+    supabase,
+    current.team.teamId,
+    current.user.id,
+    current.team.planId,
+  );
+  if (!rate.ok) {
+    return NextResponse.json({ error: rate.code }, { status: 429 });
+  }
+
+  if (isAdminSupabaseConfigured()) {
+    await syncTeamPlanCache(
+      createAdminClient(),
+      current.team.teamId,
+      current.team.planId,
+    );
   }
 
   const { data: available } = await supabase.rpc("is_subdomain_available", {
@@ -161,8 +174,9 @@ export async function POST(request: Request) {
     .single();
 
   if (error || !project) {
-    if (error?.code === "23505") {
-      return NextResponse.json({ error: "SUBDOMAIN_TAKEN" }, { status: 409 });
+    const dbCode = extractQuotaErrorCode(error, "SUBDOMAIN_TAKEN");
+    if (dbCode) {
+      return NextResponse.json({ error: dbCode }, { status: quotaErrorStatus(dbCode) });
     }
     return NextResponse.json({ error: "UNKNOWN" }, { status: 500 });
   }
@@ -173,12 +187,16 @@ export async function POST(request: Request) {
       p_plugin_id: "contact",
     });
     if (pluginError) {
-      try {
-        await supabase.from("projects").delete().eq("id", project.id);
-      } catch {
-        console.error("[projects] could not roll back a failed website");
+      const pluginCode = extractQuotaErrorCode(pluginError);
+      if (pluginCode !== "PLUGIN_ALREADY_ENABLED") {
+        try {
+          await supabase.from("projects").delete().eq("id", project.id);
+        } catch {
+          console.error("[projects] could not roll back a failed website");
+        }
+        const code = pluginCode ?? "UNKNOWN";
+        return NextResponse.json({ error: code }, { status: quotaErrorStatus(code) });
       }
-      return NextResponse.json({ error: "UNKNOWN" }, { status: 500 });
     }
   }
 
@@ -214,7 +232,8 @@ export async function POST(request: Request) {
       } catch {
         console.error("[projects] could not roll back a failed website");
       }
-      return NextResponse.json({ error: "UNKNOWN" }, { status: 500 });
+      const code = extractQuotaErrorCode(themeError) ?? "UNKNOWN";
+      return NextResponse.json({ error: code }, { status: quotaErrorStatus(code) });
     }
 
     const blocks = materialized.pages.flatMap((page) => page.blocks);
@@ -246,7 +265,8 @@ export async function POST(request: Request) {
       } catch {
         console.error("[projects] could not roll back a failed website");
       }
-      return NextResponse.json({ error: "UNKNOWN" }, { status: 500 });
+      const code = extractQuotaErrorCode(pageError) ?? "UNKNOWN";
+      return NextResponse.json({ error: code }, { status: quotaErrorStatus(code) });
     }
 
     invalidateQuickFind(current.team.teamId);
@@ -335,7 +355,8 @@ export async function POST(request: Request) {
       } catch {
         console.error("[projects] could not roll back a failed website");
       }
-      return NextResponse.json({ error: "UNKNOWN" }, { status: 500 });
+      const code = extractQuotaErrorCode(settingsError) ?? "UNKNOWN";
+      return NextResponse.json({ error: code }, { status: quotaErrorStatus(code) });
     }
 
     const { error: pageError } = await supabase.from("pages").insert(
@@ -358,7 +379,8 @@ export async function POST(request: Request) {
       } catch {
         console.error("[projects] could not roll back a failed website");
       }
-      return NextResponse.json({ error: "UNKNOWN" }, { status: 500 });
+      const code = extractQuotaErrorCode(pageError) ?? "UNKNOWN";
+      return NextResponse.json({ error: code }, { status: quotaErrorStatus(code) });
     }
 
     const fill = await fillTemplateTextWithAi({
@@ -457,7 +479,8 @@ export async function POST(request: Request) {
         } catch {
           console.error("[projects] could not roll back a failed website");
         }
-        return NextResponse.json({ error: "UNKNOWN" }, { status: 500 });
+        const code = extractQuotaErrorCode(fallbackError) ?? "UNKNOWN";
+        return NextResponse.json({ error: code }, { status: quotaErrorStatus(code) });
       }
 
       invalidateQuickFind(current.team.teamId);
@@ -536,7 +559,8 @@ export async function POST(request: Request) {
     } catch {
       console.error("[projects] could not roll back a failed website");
     }
-    return NextResponse.json({ error: "UNKNOWN" }, { status: 500 });
+    const code = extractQuotaErrorCode(pageError) ?? "UNKNOWN";
+    return NextResponse.json({ error: code }, { status: quotaErrorStatus(code) });
   }
 
   invalidateQuickFind(current.team.teamId);

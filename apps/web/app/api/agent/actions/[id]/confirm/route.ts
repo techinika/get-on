@@ -5,6 +5,7 @@ import { executeSiteDraft } from "@/lib/agent/site-draft";
 import { createSiteFromBrief, type SiteBrief } from "@/lib/agent/site-generation";
 import { appendAgentMessage, finishOpenRunsForConversation } from "@/lib/agent/conversations";
 import { getAssistantFeature } from "@/lib/agent/settings";
+import { friendlyError } from "@/lib/errors";
 
 function siteCreatedNextSteps(projectId: string) {
   return [
@@ -84,7 +85,11 @@ export async function POST(
 
     await admin.from("agent_pending_actions").update({ status: "executed", resolved_at: new Date().toISOString() }).eq("id", id);
 
-    const assistantText = `Your draft website “${result.project.name}” is ready at ${`https://${result.project.subdomain}.get-on.tech`}. It is not published yet — you can open it from your dashboard to keep editing, or ask me to publish it.`;
+    const fallbackNote =
+      result.ai.status === "fallback"
+        ? ` Note: AI copywriting fell back to a starter page (${friendlyError(result.ai.code ?? "UNKNOWN")}).`
+        : "";
+    const assistantText = `Your draft website “${result.project.name}” is ready at ${`https://${result.project.subdomain}.get-on.tech`}. It is not published yet — you can open it from your dashboard to keep editing, or ask me to publish it.${fallbackNote}`;
     try {
       await appendAgentMessage(admin, {
         conversationId: String(action.conversation_id),
@@ -139,7 +144,11 @@ function confirmSiteErrorMessage(code: string): string {
       return "That web address is already taken.";
     case "AGENT_CREATE_FAILED":
       return "We could not create the website draft.";
-    default:
-      return "We could not confirm the website draft.";
+    default: {
+      const mapped = friendlyError(code);
+      return mapped !== friendlyError("UNKNOWN")
+        ? mapped
+        : "We could not confirm the website draft.";
+    }
   }
 }

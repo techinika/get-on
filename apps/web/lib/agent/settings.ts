@@ -19,7 +19,7 @@ export type AssistantFeature = {
 const DISABLED_FEATURE: AssistantFeature = {
   enabled: false,
   confirmCredits: 5,
-  turnCapCredits: 3,
+  turnCapCredits: 12,
   initialOpen: false,
   initialTab: "assistant",
   initialWidth: ASSISTANT_DEFAULT_WIDTH,

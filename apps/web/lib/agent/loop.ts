@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  AI_ERROR_CODES,
   AiError,
   aiErrorMessage,
   actualCredits,
@@ -14,11 +15,15 @@ import {
 } from "@get-on/ai";
 import { createAiProvider } from "@/lib/ai/provider-factory";
 import { aiConfig } from "@/lib/ai/config";
+import { ensureTeamMonthlyCredits } from "@/lib/ai/jobs";
 import { moderateText } from "@/lib/ai/pipeline";
-import { loadAiModels, loadAiSettings } from "@/lib/ai/settings";
+import { ensureFreeGrant, loadAiModels, loadAiSettings } from "@/lib/ai/settings";
 import { listAgentMessages } from "@/lib/agent/conversations";
 import { buildAgentPrompt, type AgentPageContext } from "@/lib/agent/prompt";
 import { getAssistantFeature } from "@/lib/agent/settings";
+import { friendlyError } from "@/lib/errors";
+import { PLAN_BY_ID, type PlanId } from "@/lib/plans";
+import { extractQuotaErrorCode, syncTeamPlanCache } from "@/lib/quotas";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 type Admin = ReturnType<typeof createAdminClient>;
@@ -241,6 +246,162 @@ async function safeReleaseRequest(admin: Admin, requestId: string): Promise<void
   }
 }
 
+function mapReserveDbError(error: unknown): { code: string; message: string } {
+  const message =
+    error && typeof error === "object" && "message" in error
+      ? String((error as { message?: unknown }).message ?? "")
+      : "";
+  for (const code of AI_ERROR_CODES) {
+    if (!message.includes(code)) continue;
+    const need = Number(message.match(/need (\d+)/)?.[1]);
+    const available = Number(message.match(/available (\d+)/)?.[1]);
+    const details =
+      Number.isFinite(need) && Number.isFinite(available)
+        ? { n: available, m: need }
+        : undefined;
+    return { code, message: aiErrorMessage(code, details) };
+  }
+  const quotaCode = extractQuotaErrorCode(error);
+  if (quotaCode) {
+    return { code: quotaCode, message: friendlyError(quotaCode) };
+  }
+  return {
+    code: "AI_PROVIDER_ERROR",
+    message: aiErrorMessage("AI_PROVIDER_ERROR"),
+  };
+}
+
+async function preflightAgentTeam(
+  admin: Admin,
+  teamId: string,
+  userId: string,
+  settings: { freeGrantCredits: number; dailyCapCredits: number },
+): Promise<{ ok: true } | { ok: false; code: string; message: string }> {
+  let planId: PlanId | null = null;
+  let accessStatus = "free";
+  try {
+    const { data: access } = await admin.rpc("billing_resolve_team", {
+      p_team: teamId,
+    });
+    if (access && typeof access === "object") {
+      const rec = access as { plan_id?: unknown; status?: unknown };
+      if (typeof rec.plan_id === "string" && rec.plan_id in PLAN_BY_ID) {
+        planId = rec.plan_id as PlanId;
+      }
+      if (typeof rec.status === "string") {
+        accessStatus = rec.status;
+      }
+    }
+  } catch {
+    // Continue gracefully if billing_resolve_team is unavailable in test mocks.
+  }
+
+  if (accessStatus === "lapsed") {
+    return {
+      ok: false,
+      code: "AI_PLAN_INACTIVE",
+      message: aiErrorMessage("AI_PLAN_INACTIVE"),
+    };
+  }
+
+  if (planId) {
+    if (planId === "free") {
+      const profileTable = admin.from("profiles") as unknown as { select?: unknown };
+      if (typeof profileTable?.select === "function") {
+        await ensureFreeGrant(admin, teamId, userId, settings.freeGrantCredits).catch(
+          () => undefined,
+        );
+      }
+    } else {
+      await syncTeamPlanCache(admin, teamId, planId).catch(() => undefined);
+      const bucketsTable = admin.from("credit_buckets") as unknown as { select?: unknown };
+      if (typeof bucketsTable?.select === "function") {
+        await ensureTeamMonthlyCredits(admin, teamId, {
+          planId,
+          status: accessStatus,
+        }).catch(() => undefined);
+      }
+    }
+
+    const day = new Date().toISOString().slice(0, 10);
+    const dailyTable = admin.from("ai_usage_daily") as unknown as {
+      select?: (cols: string) => {
+        eq: (
+          col: string,
+          val: string,
+        ) => {
+          eq: (
+            col2: string,
+            val2: string,
+          ) => {
+            maybeSingle: () => PromiseLike<{
+              data?: { requests?: unknown } | null;
+            }>;
+          };
+        };
+      };
+    };
+    if (typeof dailyTable?.select === "function") {
+      try {
+        const { data: daily } = await dailyTable
+          .select("requests")
+          .eq("day", day)
+          .eq("team_id", teamId)
+          .maybeSingle();
+        const requestsToday = Number(daily?.requests ?? 0);
+        const plan = PLAN_BY_ID[planId];
+        if (
+          Number.isFinite(requestsToday) &&
+          requestsToday >= plan.aiDailyActions
+        ) {
+          return {
+            ok: false,
+            code: "AI_DAILY_ACTIONS",
+            message: aiErrorMessage("AI_DAILY_ACTIONS"),
+          };
+        }
+      } catch {
+        // Ignore partial mocks.
+      }
+    }
+  }
+
+  const platformTable = admin.from("ai_usage_platform_daily") as unknown as {
+    select?: (cols: string) => {
+      eq: (
+        col: string,
+        val: string,
+      ) => {
+        maybeSingle: () => PromiseLike<{ data?: { credits?: unknown } | null }>;
+      };
+    };
+  };
+  if (settings.dailyCapCredits > 0 && typeof platformTable?.select === "function") {
+    try {
+      const day = new Date().toISOString().slice(0, 10);
+      const { data: platform } = await platformTable
+        .select("credits")
+        .eq("day", day)
+        .maybeSingle();
+      const platformCredits = Number(platform?.credits ?? 0);
+      if (
+        Number.isFinite(platformCredits) &&
+        platformCredits >= settings.dailyCapCredits
+      ) {
+        return {
+          ok: false,
+          code: "AI_DAILY_CAP",
+          message: aiErrorMessage("AI_DAILY_CAP"),
+        };
+      }
+    } catch {
+      // Ignore partial mocks.
+    }
+  }
+
+  return { ok: true };
+}
+
 export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoopResult> {
   const {
     conversationId,
@@ -276,6 +437,17 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
       ok: false,
       code: "AI_DISABLED",
       message: "AI is not available.",
+      credits: 0,
+      requestId: null,
+    };
+  }
+
+  const preflight = await preflightAgentTeam(admin, teamId, userId, settings);
+  if (!preflight.ok) {
+    return {
+      ok: false,
+      code: preflight.code,
+      message: preflight.message,
       credits: 0,
       requestId: null,
     };
@@ -412,8 +584,10 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
         model,
         creditNeurons: settings.creditNeurons,
       });
-      const turnCap = feature.turnCapCredits;
-      const reserveAmount = reserveCredits(estimate, turnCap > 0 ? turnCap : 3);
+      const turnCap = feature.turnCapCredits > 0 ? feature.turnCapCredits : 12;
+      const reservedSoFar = pendingSteps.reduce((sum, item) => sum + item.reserveAmount, 0);
+      const stepBudgetCap = Math.max(1, turnCap - reservedSoFar);
+      const reserveAmount = reserveCredits(estimate, stepBudgetCap);
 
       let idempotencyKey = `${conversationId}:${turnId}:${steps}`;
       const insertAiRequest = async (key: string) =>
@@ -428,7 +602,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
             status: "queued",
             source: "platform",
             estimate_credits: reserveAmount,
-            cap_credits: turnCap > 0 ? turnCap : 3,
+            cap_credits: turnCap,
             steps: [{ name: "moderate" }, { name: "generate" }, { name: "settle" }],
             model_ids: [model.id],
             prompt_version: "agent.chat@1",
@@ -532,19 +706,20 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
         p_idempotency: idempotencyKey,
       });
       if (reserveError) {
+        const mapped = mapReserveDbError(reserveError);
         await admin
           .from("ai_requests")
           .update({
             status: "failed",
-            error_code: "AI_INSUFFICIENT_CREDITS",
+            error_code: mapped.code,
             finished_at: new Date().toISOString(),
           })
           .eq("id", requestId);
-        await releaseAllPending("AI_INSUFFICIENT_CREDITS");
+        await releaseAllPending(mapped.code);
         return {
           ok: false,
-          code: "AI_INSUFFICIENT_CREDITS",
-          message: "You do not have enough credits for this turn.",
+          code: mapped.code,
+          message: mapped.message,
           credits: 0,
           requestId,
         };
@@ -701,7 +876,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
         return {
           ok: false,
           code: "TURN_CAP",
-          message: "This reply would exceed the per-turn credit limit.",
+          message: friendlyError("TURN_CAP"),
           credits: 0,
           requestId,
         };

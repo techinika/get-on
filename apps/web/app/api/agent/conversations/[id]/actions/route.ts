@@ -5,6 +5,7 @@ import { canUseAssistant, getAgentActor } from "@/lib/agent/auth";
 import { getAgentConversation } from "@/lib/agent/conversations";
 import { createSiteDraftPending, getCreateSiteDraftPreview } from "@/lib/agent/site-draft";
 import { getAssistantFeature } from "@/lib/agent/settings";
+import { friendlyError } from "@/lib/errors";
 
 const bodySchema = z.object({
   tool: z.enum(["create_site"]),
@@ -94,7 +95,11 @@ function createSiteErrorMessage(code: string): string {
       return "That web address is already taken.";
     case "AGENT_ACTION_FAILED":
       return "We could not set up the website draft.";
-    default:
-      return "We could not create the website draft.";
+    default: {
+      const mapped = friendlyError(code);
+      return mapped !== friendlyError("UNKNOWN")
+        ? mapped
+        : "We could not create the website draft.";
+    }
   }
 }

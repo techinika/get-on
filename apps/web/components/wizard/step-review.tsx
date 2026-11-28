@@ -63,6 +63,8 @@ export function StepReview({
   designBrief,
   submitError,
   limitReached,
+  planName = "Free",
+  maxWebsites = 1,
   onEditStep,
 }: {
   name: string;
@@ -74,16 +76,22 @@ export function StepReview({
   designBrief: string;
   submitError: string | null;
   limitReached: boolean;
+  planName?: string;
+  maxWebsites?: number | null;
   onEditStep: (step: number) => void;
 }) {
   const [from, to] = GRADIENTS[hashString(name || "get-on") % GRADIENTS.length] ?? ["#F5A524", "#E8743B"];
 
   if (limitReached) {
+    const limitHeading =
+      maxWebsites === null
+        ? `Website limit reached on your ${planName} plan`
+        : `Your ${planName} plan includes ${maxWebsites} ${maxWebsites === 1 ? "website" : "websites"}`;
     return (
       <div className="rounded-[20px] border border-warning-border bg-warning-soft p-6">
         <Lock size={24} strokeWidth={1.75} aria-hidden className="text-warning-text" />
-        <h3 className="mt-3 text-h3">Your Free plan includes 1 website</h3>
-        <p className="mt-2 text-base">To add another website, you will need a bigger plan.</p>
+        <h3 className="mt-3 text-h3">{limitHeading}</h3>
+        <p className="mt-2 text-base">To add another website, you will need a bigger plan or to remove an existing website.</p>
         <div className="mt-5 flex flex-wrap gap-3">
           <Link href="/#pricing" className={cn(buttonVariants({ variant: "primary", size: "md" }))}>
             See plans

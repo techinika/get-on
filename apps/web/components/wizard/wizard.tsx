@@ -106,9 +106,13 @@ function restoredState(): WizardState | null {
 export function Wizard({
   templates,
   initialTemplateSlug,
+  planName = "Free",
+  maxWebsites = 1,
 }: {
   templates: TemplateChoice[];
   initialTemplateSlug: string | null;
+  planName?: string;
+  maxWebsites?: number | null;
 }) {
   const router = useRouter();
   const [state, setState] = React.useState<WizardState>(() => ({
@@ -479,6 +483,8 @@ export function Wizard({
                 designBrief={state.designBrief}
                 submitError={submitError}
                 limitReached={limitReached}
+                planName={planName}
+                maxWebsites={maxWebsites}
                 onEditStep={setStep}
               />
             ) : null}

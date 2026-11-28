@@ -293,7 +293,18 @@ export function AssistantDock({
   const [error, setError] = React.useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [remoteBusy, setRemoteBusy] = React.useState(false);
-  const [balance, setBalance] = React.useState(credits);
+  const [liveBalance, setLiveBalance] = React.useState<{
+    propCredits: number;
+    value: number;
+  } | null>(null);
+  const balance =
+    liveBalance && liveBalance.propCredits === credits
+      ? liveBalance.value
+      : credits;
+  const setBalance = React.useCallback(
+    (next: number) => setLiveBalance({ propCredits: credits, value: next }),
+    [credits],
+  );
   const [createSiteOpen, setCreateSiteOpen] = React.useState(false);
   const [nextSteps, setNextSteps] = React.useState<AgentNextStep[]>([]);
   const [pendingConfirmation, setPendingConfirmation] =
@@ -377,7 +388,7 @@ export function AssistantDock({
         setLoading(false);
       }
     },
-    [activeKey],
+    [activeKey, setBalance],
   );
 
   React.useEffect(() => {

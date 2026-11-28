@@ -73,19 +73,30 @@ function makeAdminMock() {
           select: (_cols: string, opts?: { count?: string; head?: boolean }) => {
             if (opts?.count === "exact") {
               const filters = new Set<string>();
+              const result = () => ({
+                count: filters.has("created_by")
+                  ? mockState.userHourCount
+                  : filters.has("created_at")
+                    ? mockState.teamDayCount
+                    : mockState.websites.length,
+                error: null,
+              });
               const chain = {
                 eq: (col: string) => {
                   filters.add(col);
                   return chain;
                 },
-                is: () => Promise.resolve({ count: mockState.websites.length, error: null }),
-                gte: () =>
-                  Promise.resolve({
-                    count: filters.has("created_by")
-                      ? mockState.userHourCount
-                      : mockState.teamDayCount,
-                    error: null,
-                  }),
+                is: (col: string) => {
+                  filters.add(col);
+                  return chain;
+                },
+                gte: (col: string) => {
+                  filters.add(col);
+                  return chain;
+                },
+                then: (
+                  resolve: (value: { count: number; error: null }) => unknown,
+                ) => Promise.resolve(result()).then(resolve),
               };
               return chain;
             }
@@ -132,6 +143,8 @@ vi.mock("@/lib/agent/auth", () => ({
 }));
 
 import {
+  checkWebsiteCreateRateLimit,
+  extractQuotaErrorCode,
   normalizeQuotaRow,
   reconcileQuotaWithPlan,
   resolveEffectiveQuota,
@@ -258,6 +271,40 @@ describe("quota normalization and Enterprise plan limits", () => {
       },
     );
     expect(result).toEqual({ ok: false, code: "LIMIT_WEBSITES_REACHED" });
+  });
+
+  it("scales website creation rate limits for Enterprise and keeps Free limits", async () => {
+    mockState.teamDayCount = 12;
+    mockState.userHourCount = 8;
+
+    const enterpriseRate = await checkWebsiteCreateRateLimit(
+      makeAdminMock() as unknown as SupabaseClient,
+      "team-1",
+      "user-1",
+      "enterprise",
+    );
+    expect(enterpriseRate).toEqual({ ok: true });
+
+    const freeRate = await checkWebsiteCreateRateLimit(
+      makeAdminMock() as unknown as SupabaseClient,
+      "team-1",
+      "user-1",
+      "free",
+    );
+    expect(freeRate).toEqual({ ok: false, code: "WEBSITE_CREATE_RATE" });
+  });
+
+  it("extracts Postgres quota and AI error codes instead of returning UNKNOWN", () => {
+    expect(
+      extractQuotaErrorCode({ code: "P0001", message: "LIMIT_PAGES_REACHED" }),
+    ).toBe("LIMIT_PAGES_REACHED");
+    expect(
+      extractQuotaErrorCode({ message: "raise exception: PLUGIN_LIMIT_REACHED" }),
+    ).toBe("PLUGIN_LIMIT_REACHED");
+    expect(
+      extractQuotaErrorCode({ code: "23505", message: "duplicate key" }, "SUBDOMAIN_TAKEN"),
+    ).toBe("SUBDOMAIN_TAKEN");
+    expect(extractQuotaErrorCode({ message: "unexpected" })).toBeNull();
   });
 });
 

@@ -169,4 +169,97 @@ describe("AI credit jobs", () => {
     expect(free).toEqual({ granted: false, amount: 0 });
     expect(grants).toEqual([{ source: "monthly:2026-10", amount: 1000 }]);
   });
+
+  it("grants only the remaining monthly delta when upgrading mid-month", async () => {
+    const bucketRows: Array<{
+      id: string;
+      team_id: string;
+      source: string;
+      amount_initial: number;
+    }> = [
+      {
+        id: "b-basic",
+        team_id: "team-up",
+        source: "monthly:2026-10",
+        amount_initial: 200,
+      },
+    ];
+    const grants: Array<{ source: string; amount: number }> = [];
+
+    const admin = {
+      from(table: string) {
+        const filters: Record<string, string> = {};
+        const query = {
+          select() {
+            return query;
+          },
+          eq(column: string, value: unknown) {
+            filters[column] = String(value);
+            return query;
+          },
+          limit() {
+            return query;
+          },
+          async like(_col: string, pattern: string) {
+            const prefix = pattern.replace(/%$/, "");
+            return {
+              data: bucketRows.filter(
+                (r) => r.team_id === filters.team_id && r.source.startsWith(prefix),
+              ),
+              error: null,
+            };
+          },
+          async maybeSingle() {
+            if (table === "credit_buckets") {
+              const found = bucketRows.find(
+                (r) => r.team_id === filters.team_id && r.source === filters.source,
+              );
+              return { data: found ? { id: found.id } : null, error: null };
+            }
+            return {
+              data: { id: "enterprise", ai_monthly_credits: 5000 },
+              error: null,
+            };
+          },
+        };
+        return query;
+      },
+      async rpc(
+        name: string,
+        args: { p_team?: string; p_source?: string; p_amount?: number },
+      ) {
+        if (name === "grant_credits") {
+          const source = String(args.p_source);
+          const amount = Number(args.p_amount);
+          bucketRows.push({
+            id: `b-${bucketRows.length + 1}`,
+            team_id: String(args.p_team),
+            source,
+            amount_initial: amount,
+          });
+          grants.push({ source, amount });
+          return { data: null, error: null };
+        }
+        throw new Error(`unexpected rpc ${name}`);
+      },
+    };
+
+    const now = new Date("2026-10-25T00:00:00Z");
+    const upgraded = await ensureTeamMonthlyCredits(admin as never, "team-up", {
+      planId: "enterprise",
+      status: "active",
+      now,
+    });
+    const repeated = await ensureTeamMonthlyCredits(admin as never, "team-up", {
+      planId: "enterprise",
+      status: "active",
+      now,
+    });
+
+    expect(upgraded).toEqual({ granted: true, amount: 4800 });
+    expect(repeated).toEqual({ granted: false, amount: 0 });
+    expect(grants).toEqual([
+      { source: "monthly:2026-10:upgrade:enterprise:5000", amount: 4800 },
+    ]);
+  });
 });
