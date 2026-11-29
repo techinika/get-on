@@ -1,23 +1,27 @@
 "use client";
 
 import * as React from "react";
-import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
+  AlertTriangle,
   ArrowLeft,
+  Check,
   Eye,
   Monitor,
   Pencil,
   Redo2,
+  Rocket,
   Save,
   Smartphone,
   Sparkles,
   Tablet,
   Undo2,
+  X,
 } from "lucide-react";
-import type { PageContentV5, Theme } from "@get-on/blocks";
+import { type PageContentV5, type Theme } from "@get-on/blocks";
 import type { RenderImage } from "@get-on/renderer";
 import { cn } from "@/lib/utils";
-import { useEditorStore, type Device, type Zoom } from "@/lib/editor/v5-store";
+import { selectPageDiagnostics, useEditorStore, type Device, type Zoom } from "@/lib/editor/v5-store";
 import { generateEditorPage, savePageContent } from "./actions";
 import { EditorCanvas, type CanvasBusiness } from "./canvas";
 import { LeftPanel } from "./left-panel";
@@ -28,6 +32,13 @@ const DEVICES: { id: Device; label: string; icon: typeof Monitor }[] = [
   { id: "tablet", label: "Tablet", icon: Tablet },
   { id: "phone", label: "Phone", icon: Smartphone },
 ];
+
+function flushInlineEditor() {
+  if (typeof document === "undefined") return;
+  const frame = document.querySelector<HTMLIFrameElement>('iframe[title="Page canvas"]');
+  const active = frame?.contentDocument?.querySelector<HTMLElement>('[contenteditable="true"]');
+  if (active) active.blur();
+}
 
 export function EditorShell({
   projectId,
@@ -54,6 +65,7 @@ export function EditorShell({
   nav: { label: string; href: string; pageId: string }[];
   protect: boolean;
 }) {
+  const router = useRouter();
   const content = useEditorStore((state) => state.content);
   const saveState = useEditorStore((state) => state.saveState);
   const lastError = useEditorStore((state) => state.lastError);
@@ -61,14 +73,84 @@ export function EditorShell({
   const width = useEditorStore((state) => state.width);
   const zoom = useEditorStore((state) => state.zoom);
   const device = useEditorStore((state) => state.device);
-  const past = useEditorStore((state) => state.past);
-  const future = useEditorStore((state) => state.future);
+  const canUndo = useEditorStore((state) => state.past.length > 0);
+  const canRedo = useEditorStore((state) => state.future.length > 0);
   const booted = React.useRef(false);
+  const savingPromiseRef = React.useRef<Promise<boolean> | null>(null);
   const [aiOpen, setAiOpen] = React.useState(false);
   const [aiBrief, setAiBrief] = React.useState("");
   const [aiBusy, setAiBusy] = React.useState(false);
   const [aiMessage, setAiMessage] = React.useState<string | null>(null);
   const [conflict, setConflict] = React.useState(false);
+  const [navigatingTo, setNavigatingTo] = React.useState<string | null>(null);
+
+  const diagnostics = selectPageDiagnostics(content, path === "/");
+  const diagnosticErrors = diagnostics.filter((item) => item.severity === "error").length;
+
+  const saveNow = React.useCallback(async (): Promise<boolean> => {
+    flushInlineEditor();
+    if (savingPromiseRef.current) return savingPromiseRef.current;
+
+    const task = (async () => {
+      while (true) {
+        const current = useEditorStore.getState();
+        if (current.saveState === "saved") return true;
+        if (typeof navigator !== "undefined" && !navigator.onLine) {
+          current.setSaveState("offline", "Offline. Reconnect to save your draft.");
+          return false;
+        }
+        const snapshot = current.content;
+        current.setSaveState("saving");
+        const result = await savePageContent({
+          projectId,
+          pageId,
+          content: snapshot,
+          expectedRevision: current.revision,
+        });
+        if (result.ok) {
+          const latest = useEditorStore.getState();
+          if (latest.content === snapshot) {
+            latest.markSaved(snapshot, result.revision);
+            return true;
+          }
+          useEditorStore.setState({ revision: result.revision, saveState: "unsaved" });
+          continue;
+        }
+        if (result.code === "REVISION_CONFLICT") {
+          setConflict(true);
+          useEditorStore.getState().setSaveState("error", result.message);
+          return false;
+        }
+        if (typeof navigator !== "undefined" && !navigator.onLine) {
+          useEditorStore.getState().setSaveState("offline");
+          return false;
+        }
+        useEditorStore.getState().setSaveState("error", result.message);
+        return false;
+      }
+    })();
+
+    savingPromiseRef.current = task.finally(() => {
+      if (savingPromiseRef.current === task) savingPromiseRef.current = null;
+    });
+    return savingPromiseRef.current;
+  }, [pageId, projectId]);
+
+  const navigateWithSave = React.useCallback(
+    async (href: string) => {
+      if (navigatingTo) return;
+      flushInlineEditor();
+      const state = useEditorStore.getState();
+      if (state.saveState !== "saved") {
+        setNavigatingTo(href);
+        const ok = await saveNow();
+        setNavigatingTo(null);
+        if (!ok) return;
+      }
+      router.push(href);
+    },
+    [navigatingTo, router, saveNow],
+  );
 
   async function generatePage() {
     if (aiBusy || aiBrief.trim().length === 0) return;
@@ -89,7 +171,7 @@ export function EditorShell({
   React.useEffect(() => {
     const store = useEditorStore.getState();
     store.setContent(initialContent, { history: false });
-    useEditorStore.setState({ savedContent: initialContent, revision, saveState: "saved", past: [], future: [] });
+    useEditorStore.setState({ savedContent: initialContent, revision, saveState: "saved", past: [], future: [], lastError: null });
     booted.current = true;
   }, [initialContent, revision]);
 
@@ -107,6 +189,18 @@ export function EditorShell({
   }, []);
 
   React.useEffect(() => {
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      const state = useEditorStore.getState();
+      if (state.saveState === "unsaved" || state.saveState === "saving" || state.saveState === "error") {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
+
+  React.useEffect(() => {
     if (!booted.current) return;
     const state = useEditorStore.getState();
     if (state.saveState !== "unsaved") return;
@@ -114,54 +208,37 @@ export function EditorShell({
       state.setSaveState("offline");
       return;
     }
-    const timer = window.setTimeout(async () => {
-      const current = useEditorStore.getState();
-      const snapshot = current.content;
-      current.setSaveState("saving");
-      const result = await savePageContent({
-        projectId,
-        pageId,
-        content: snapshot,
-        expectedRevision: current.revision,
-      });
-      if (result.ok) {
-        const latest = useEditorStore.getState();
-        if (latest.content === snapshot) latest.markSaved(snapshot, result.revision);
-        else useEditorStore.setState({ revision: result.revision, saveState: "unsaved" });
-      } else if (result.code === "REVISION_CONFLICT") {
-        setConflict(true);
-        useEditorStore.getState().setSaveState("error", result.message);
-      } else if (!navigator.onLine) {
-        useEditorStore.getState().setSaveState("offline");
-      } else {
-        useEditorStore.getState().setSaveState("error", result.message);
-      }
+    const timer = window.setTimeout(() => {
+      void saveNow();
     }, 1200);
     return () => window.clearTimeout(timer);
-  }, [content, pageId, projectId]);
+  }, [content, saveNow]);
 
   React.useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        if (aiOpen) {
+          event.preventDefault();
+          setAiOpen(false);
+          return;
+        }
+        if (conflict) {
+          event.preventDefault();
+          setConflict(false);
+          return;
+        }
+        const store = useEditorStore.getState();
+        if (store.lastError) {
+          store.clearError();
+        }
+      }
       const target = event.target as HTMLElement | null;
-      const typing = target?.tagName === "INPUT" || target?.tagName === "TEXTAREA" || target?.isContentEditable;
+      const typing = target?.tagName === "INPUT" || target?.tagName === "TEXTAREA" || target?.tagName === "SELECT" || target?.isContentEditable;
       const store = useEditorStore.getState();
       const command = event.metaKey || event.ctrlKey;
       if (command && event.key.toLowerCase() === "s") {
         event.preventDefault();
-        const snapshot = store.content;
-        store.setSaveState("saving");
-        void savePageContent({ projectId, pageId, content: snapshot, expectedRevision: store.revision }).then((result) => {
-          if (result.ok) {
-            const latest = useEditorStore.getState();
-            if (latest.content === snapshot) latest.markSaved(snapshot, result.revision);
-            else useEditorStore.setState({ revision: result.revision, saveState: "unsaved" });
-          } else if (result.code === "REVISION_CONFLICT") {
-            setConflict(true);
-            useEditorStore.getState().setSaveState("error", result.message);
-          } else {
-            useEditorStore.getState().setSaveState("error", result.message);
-          }
-        });
+        void saveNow();
         return;
       }
       if (typing) return;
@@ -198,54 +275,98 @@ export function EditorShell({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [pageId, projectId]);
+  }, [aiOpen, conflict, saveNow]);
 
   const status = saveStatus(saveState);
 
   return (
     <div className="flex h-[calc(100dvh-3.5rem)] flex-col gap-3 overflow-hidden bg-surface-muted p-3 min-[640px]:h-[calc(100dvh-4rem)]">
-      <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-2 rounded-card border border-border bg-surface px-3">
-        <Link
-          href={`/dashboard/projects/${projectId}/pages`}
-          className="flex h-9 items-center gap-2 rounded-input px-2 text-sm font-semibold text-text hover:bg-surface-muted"
+      <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-2 rounded-card border border-border bg-surface px-3 py-1.5">
+        <button
+          type="button"
+          onClick={() => void navigateWithSave(`/dashboard/projects/${projectId}/pages`)}
+          disabled={navigatingTo !== null}
+          className="flex h-9 shrink-0 items-center gap-2 whitespace-nowrap rounded-input px-2 text-sm font-semibold text-text hover:bg-surface-muted disabled:opacity-50"
         >
           <ArrowLeft size={16} strokeWidth={1.75} aria-hidden />
           Pages
-        </Link>
-        <span className="h-6 w-px bg-border" aria-hidden />
-        <div className="min-w-0">
+        </button>
+        <span className="h-6 w-px shrink-0 bg-border" aria-hidden />
+        <div className="min-w-0 max-w-[260px]">
           <p className="truncate text-sm font-semibold text-text">{title}</p>
-          <p className={cn("text-[11px]", saveState === "error" ? "text-danger-text" : "text-text-muted")} role="status">
+          <p
+            className={cn(
+              "truncate text-[11px]",
+              saveState === "error" || Boolean(lastError) ? "text-danger-text font-medium" : "text-text-muted",
+            )}
+            role="status"
+          >
             {lastError ?? status}
           </p>
         </div>
-        <div className="ml-auto flex items-center gap-1">
-          <IconButton label="Undo" disabled={past.length === 0} onClick={() => useEditorStore.getState().undo()}>
+        {lastError ? (
+          <button
+            type="button"
+            onClick={() => useEditorStore.getState().clearError()}
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-input text-danger-text hover:bg-danger-soft"
+            aria-label="Dismiss error"
+            title="Dismiss message"
+          >
+            <X size={13} />
+          </button>
+        ) : null}
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          {diagnosticErrors > 0 ? (
+            <button
+              type="button"
+              onClick={() => {
+                const store = useEditorStore.getState();
+                store.select("page");
+                store.toggleRight(true);
+              }}
+              className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-input border border-danger bg-danger-soft px-2.5 text-xs font-semibold text-danger-text hover:opacity-90"
+              title="Review page issues before publishing"
+            >
+              <AlertTriangle size={13} aria-hidden />
+              {diagnosticErrors} {diagnosticErrors === 1 ? "issue" : "issues"}
+            </button>
+          ) : null}
+          <IconButton label="Undo (⌘Z)" disabled={!canUndo} onClick={() => useEditorStore.getState().undo()}>
             <Undo2 size={17} />
           </IconButton>
-          <IconButton label="Redo" disabled={future.length === 0} onClick={() => useEditorStore.getState().redo()}>
+          <IconButton label="Redo (⇧⌘Z)" disabled={!canRedo} onClick={() => useEditorStore.getState().redo()}>
             <Redo2 size={17} />
           </IconButton>
           <button
             type="button"
+            onClick={() => void saveNow()}
+            disabled={saveState === "saved" || saveState === "saving"}
+            title="Save draft (⌘S)"
+            className={cn(
+              "flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-input border px-3 text-sm font-semibold disabled:opacity-50",
+              saveState === "error"
+                ? "border-danger bg-danger-soft text-danger-text hover:opacity-90"
+                : "border-border bg-surface text-text hover:bg-surface-muted",
+            )}
+          >
+            {saveState === "saved" ? <Check size={15} /> : <Save size={15} />}
+            {saveState === "saving" ? "Saving…" : saveState === "saved" ? "Saved" : "Save"}
+          </button>
+          <button
+            type="button"
             onClick={() => setAiOpen(true)}
-            className="flex h-9 items-center gap-1 rounded-input border border-border px-3 text-sm font-semibold hover:bg-surface-muted"
+            className="flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-input border border-border px-3 text-sm font-semibold hover:bg-surface-muted"
           >
             <Sparkles size={15} /> Generate
           </button>
           <button
             type="button"
-            onClick={() => useEditorStore.getState().setMode(mode === "edit" ? "preview" : "edit")}
-            className="flex h-9 items-center gap-1 rounded-input border border-border px-3 text-sm font-semibold hover:bg-surface-muted"
+            onClick={() => void navigateWithSave(`/dashboard/projects/${projectId}/publish`)}
+            disabled={navigatingTo !== null}
+            className="flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-input bg-primary px-3 text-sm font-semibold text-on-primary hover:bg-primary-hover disabled:opacity-50"
           >
-            <Eye size={15} /> Preview
+            <Rocket size={15} /> {navigatingTo ? "Saving…" : "Publish"}
           </button>
-          <Link
-            href={`/dashboard/projects/${projectId}/publish`}
-            className="flex h-9 items-center gap-1 rounded-input bg-primary px-3 text-sm font-semibold text-on-primary hover:bg-primary-hover"
-          >
-            <Save size={15} /> Publish
-          </Link>
         </div>
       </header>
 
@@ -328,11 +449,13 @@ export function EditorShell({
               reportHref={`/report-site?host=${encodeURIComponent(business.name)}`}
             />
             <div className="flex min-h-8 items-center gap-2 border-t border-border px-3 text-[11px] text-text-muted">
-              {mode === "preview" ? "Preview mode. Switch to Edit to change styles." : "Click an element to edit it. Double-click text to type."}
+              {mode === "preview"
+                ? "Preview mode. Switch to Edit to make changes."
+                : "Click anything on the page to edit it. Double-click any title or text to type directly on the page."}
             </div>
           </div>
         </div>
-        <Inspector projectId={projectId} pageId={pageId} pagePath={path} />
+        <Inspector projectId={projectId} pageId={pageId} pagePath={path} navPages={nav} />
       </div>
 
       {conflict ? (
@@ -408,7 +531,7 @@ function saveStatus(state: string): string {
     case "saving":
       return "Saving…";
     case "unsaved":
-      return "Saved as draft";
+      return "Unsaved changes…";
     case "error":
       return "Not saved. Try again.";
     case "offline":

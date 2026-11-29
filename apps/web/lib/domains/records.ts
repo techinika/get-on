@@ -19,6 +19,25 @@ export function relativeName(hostname: string, registrable: string): string {
   return hostname;
 }
 
+/**
+ * Turns a user-entered subdomain label, full hostname, or URL into a clean
+ * relative label for `registrable` (e.g., "shop", "app.eu", or "@").
+ */
+export function extractHostnameLabel(input: string, registrable: string): string {
+  let value = input.trim().toLowerCase();
+  const scheme = value.indexOf("://");
+  if (scheme >= 0) value = value.slice(scheme + 3);
+  value = value.split(/[/?#]/, 1)[0] ?? "";
+  value = value.replace(/:\d+$/, "").replace(/\.+$/, "");
+  const root = registrable.trim().toLowerCase().replace(/\.+$/, "");
+  if (!value) return "";
+  if (value === "@" || (root && value === root)) return "@";
+  if (root && value.endsWith(`.${root}`)) {
+    value = value.slice(0, -(root.length + 1));
+  }
+  return value.replace(/\.+$/, "");
+}
+
 export function verificationRecord(
   registrable: string,
   token: string,

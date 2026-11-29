@@ -23,7 +23,7 @@ import {
 import { createHostnameProvider } from "./provider-factory";
 import { screenDomain } from "./protected";
 import { RdapClient } from "./rdap";
-import { verificationName } from "./records";
+import { extractHostnameLabel, verificationName } from "./records";
 import {
   DOMAIN_COLUMNS,
   HOSTNAME_COLUMNS,
@@ -363,10 +363,19 @@ export class DomainService {
       reason: screening.reason ?? null,
     });
 
+    const requestedSubdomainDisplay =
+      normalized.domain.subdomain && normalized.domain.subdomain !== "www"
+        ? normalized.domain.hostname
+        : null;
+    const displayName =
+      input.displayName?.trim() ||
+      requestedSubdomainDisplay ||
+      normalized.domain.registrable;
+
     const domainId = await this.rpc<string>("start_domain", {
       p_project_id: input.projectId,
       p_registrable: normalized.domain.registrable,
-      p_display: input.displayName?.trim() || normalized.domain.registrable,
+      p_display: displayName,
     });
 
     for (const step of preCreationSteps) {
@@ -375,6 +384,7 @@ export class DomainService {
 
     await this.logStep(domainId, null, "domain_created", "Domain record created in database", {
       registrable: normalized.domain.registrable,
+      displayName,
     });
 
     const [registrar, hint] = await Promise.all([
@@ -391,6 +401,12 @@ export class DomainService {
     const patch: Record<string, unknown> = {
       last_checked_at: this.now().toISOString(),
     };
+    if (
+      current.displayName !== displayName &&
+      ["draft", "awaiting_txt", "verified"].includes(current.status)
+    ) {
+      patch.display_name = displayName;
+    }
     if (registrar) patch.registrar = registrar;
     if (hint) patch.dns_provider_hint = hint;
     if (screening.action === "review" && current.reviewState === "none") {
@@ -495,7 +511,7 @@ export class DomainService {
       throw new DomainError("DOMAIN_NOT_VERIFIED");
     }
 
-    const label = input.label.trim().toLowerCase();
+    const label = extractHostnameLabel(input.label, domain.registrable);
     if (!isValidHostnameLabel(label)) {
       await this.logStep(domain.id, null, "add_address_failed", "Invalid hostname label", {
         domainId: domain.id,

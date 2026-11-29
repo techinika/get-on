@@ -25,7 +25,7 @@ export function TabbedItemsClient({
   return (
     <div className="gs-tabs-wrap" data-gs-tabs="">
       <div className="gs-tablist" role="tablist" aria-label="Categories">
-        {tabs.map((tab) => {
+        {tabs.map((tab, tIdx) => {
           const selected = tab.id === current.id;
           return (
             <button
@@ -34,6 +34,7 @@ export function TabbedItemsClient({
               role="tab"
               aria-selected={selected}
               data-gs-tab={tab.id}
+              data-gs-part={`tab-${tIdx}`}
               className={`gs-tab-btn${selected ? " is-active" : ""}`}
               onClick={() => setActiveId(tab.id)}
             >
@@ -59,6 +60,7 @@ export function TabbedItemsClient({
           <div
             key={idx}
             className="gs-card"
+            data-gs-part={`item-${idx}`}
             data-gs-highlighted={item.highlighted ? "true" : undefined}
           >
             {renderCardMeta(item, idx)}
@@ -112,6 +114,7 @@ export function PricingToggleClient({
             <div
               key={idx}
               className="gs-card"
+              data-gs-part={`item-${idx}`}
               data-gs-highlighted={item.highlighted ? "true" : undefined}
             >
               {renderCardMeta(displayItem, idx)}
@@ -141,6 +144,7 @@ export function ExpandableCardsClient({
           <div
             key={idx}
             className="gs-card gs-card--expandable"
+            data-gs-part={`item-${idx}`}
             data-gs-expanded={expanded ? "true" : "false"}
           >
             {renderCardMeta(item, idx)}
@@ -225,7 +229,7 @@ export function FaqAccordionClient({ items }: { items: ResolvedItem[] }) {
         const answer = String(item.answer ?? item.text ?? "");
         const expanded = openIdx === idx;
         return (
-          <div key={idx} className="gs-accordion-item">
+          <div key={idx} className="gs-accordion-item" data-gs-part={`item-${idx}`}>
             <button
               type="button"
               className="gs-accordion-trigger"

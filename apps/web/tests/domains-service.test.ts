@@ -1385,4 +1385,36 @@ describe("domain service", () => {
     const live = await service.refreshAddress(host.id);
     expect(live.status).toBe("live");
   });
+
+  it("preserves a user-entered subdomain, returns verification TXT immediately, and configures only that subdomain", async () => {
+    const { service, resolver, db } = setup();
+
+    const started = await service.startDomain({
+      projectId: "project-1",
+      domain: "https://app.eu.rosebakery.com/welcome",
+    });
+    expect(started.registrable).toBe("rosebakery.com");
+    expect(started.displayName).toBe("app.eu.rosebakery.com");
+    expect(started.verificationValue).toMatch(/^geton-verify=/);
+
+    resolver.txt = [
+      {
+        type: "TXT",
+        name: "_geton-verify.rosebakery.com",
+        value: started.verificationValue,
+      },
+    ];
+    const verified = await service.verifyDomain(started.id);
+    expect(verified.status).toBe("found");
+
+    const host = await service.addAddress({
+      domainId: started.id,
+      label: "app.eu.rosebakery.com",
+      role: "main",
+      mode: "prepare_first",
+    });
+    expect(host.label).toBe("app.eu");
+    expect(host.hostname).toBe("app.eu.rosebakery.com");
+    expect(db.rows.domain_hostnames).toHaveLength(1);
+  });
 });

@@ -8,14 +8,12 @@ import {
   SiteFooter,
   SiteHeader,
   SiteRoot,
+  type RenderContext,
   type RenderImage,
 } from "@get-on/renderer";
 import {
-  compileStyles,
   createNode,
   defaultSmartProps,
-  findNode,
-  findParent,
   isContainerType,
   richTextFromPlain,
   type NodeType,
@@ -23,7 +21,7 @@ import {
   type Theme,
 } from "@get-on/blocks";
 import { ArrowDown, ArrowUp, Copy, CornerLeftUp, GripVertical, Plus, Trash2 } from "lucide-react";
-import { useEditorStore } from "@/lib/editor/v5-store";
+import { getTreeIndex, selectCompiledStyles, useEditorStore } from "@/lib/editor/v5-store";
 import { ELEMENTS, ELEMENT_GROUPS, SMART_SECTIONS } from "@/lib/editor/registry";
 
 export type CanvasBusiness = {
@@ -42,12 +40,38 @@ html,body{margin:0;padding:0;background:transparent}
 body{min-height:100vh}
 .gs-editor-selected{outline:2px solid #0b6b4f!important;outline-offset:-2px}
 .gs-editor-hover{outline:1px dashed rgba(11,107,79,.6)!important;outline-offset:-1px}
+.gs-editor-part-selected{outline:2px dashed #0b6b4f!important;outline-offset:2px}
 [contenteditable="true"]{outline:2px solid #f5a524!important;outline-offset:-2px;cursor:text}
 `;
 
 const FRAME_DOC = `<!doctype html><html lang="en" data-color-mode="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body{margin:0;padding:0}</style></head><body><div id="gs-editor-root"></div></body></html>`;
 
-export function EditorCanvas({
+function parsePartSelection(partKey: string): {
+  fieldKey?: string;
+  itemIndex?: number;
+  tabIndex?: number;
+} {
+  if (partKey === "eyebrow") return { fieldKey: "eyebrow" };
+  if (partKey === "heading") return { fieldKey: "heading" };
+  if (partKey === "subheading") return { fieldKey: "subheading" };
+  if (partKey === "text") return { fieldKey: "text" };
+  if (partKey === "image") return { fieldKey: "imageId" };
+  if (partKey === "button") return { fieldKey: "buttonLabel" };
+  if (partKey === "button2") return { fieldKey: "button2Label" };
+  if (partKey === "items") return { fieldKey: "items" };
+  if (partKey === "tabs") return { fieldKey: "tabs" };
+  const itemMatch = /^item-(\d+)$/.exec(partKey);
+  if (itemMatch) {
+    return { fieldKey: "items", itemIndex: Number(itemMatch[1]) };
+  }
+  const tabMatch = /^tab-(\d+)$/.exec(partKey);
+  if (tabMatch) {
+    return { fieldKey: "tabs", tabIndex: Number(tabMatch[1]) };
+  }
+  return {};
+}
+
+export const EditorCanvas = React.memo(function EditorCanvas({
   content,
   theme,
   business,
@@ -72,19 +96,20 @@ export function EditorCanvas({
   const [frameHeight, setFrameHeight] = React.useState(800);
 
   const selectedId = useEditorStore((state) => state.selectedId);
-  const hoveredId = useEditorStore((state) => state.hoveredId);
+  const selectedPart = useEditorStore((state) => state.selectedPart);
   const mode = useEditorStore((state) => state.mode);
   const width = useEditorStore((state) => state.width);
   const zoom = useEditorStore((state) => state.zoom);
   const select = useEditorStore((state) => state.select);
-  const hover = useEditorStore((state) => state.hover);
+  const selectPart = useEditorStore((state) => state.selectPart);
   const setEditing = useEditorStore((state) => state.setEditing);
   const updateProps = useEditorStore((state) => state.updateProps);
   const moveSibling = useEditorStore((state) => state.moveSibling);
   const duplicate = useEditorStore((state) => state.duplicate);
   const remove = useEditorStore((state) => state.remove);
   const insertNodeAt = useEditorStore((state) => state.insertNodeAt);
-  const editingId = useEditorStore((state) => state.editingId);
+  const insertSmart = useEditorStore((state) => state.insertSmart);
+  const setLeftTab = useEditorStore((state) => state.setLeftTab);
 
   const [insertionPoint, setInsertionPoint] = React.useState<{
     left: number;
@@ -94,15 +119,29 @@ export function EditorCanvas({
   } | null>(null);
   const [inserterOpen, setInserterOpen] = React.useState(false);
 
+  const inserterOpenRef = React.useRef(inserterOpen);
+  const inserterHoveredRef = React.useRef(false);
+  const originalTextRef = React.useRef("");
+
   const images = React.useMemo(() => new Map(media), [media]);
-  const compiled = React.useMemo(() => compileStyles(content.root, { customCss: content.css }), [content]);
+  const compiled = selectCompiledStyles(content.root, content.css);
 
   const scale = zoom === "fit" ? Math.min(1, Math.max(0.25, (areaWidth - 48) / width)) : zoom / 100;
+  const scaleRef = React.useRef(scale);
+
+  React.useEffect(() => {
+    inserterOpenRef.current = inserterOpen;
+  }, [inserterOpen]);
+
+  React.useEffect(() => {
+    scaleRef.current = scale;
+  }, [scale]);
 
   const updateInsertionPoint = React.useCallback(
     (event: MouseEvent) => {
-      if (!doc || mode !== "edit" || editingId) {
-        setInsertionPoint(null);
+      const store = useEditorStore.getState();
+      if (!doc || store.mode !== "edit" || store.editingId || inserterOpenRef.current) {
+        if (!inserterOpenRef.current) setInsertionPoint(null);
         return;
       }
       const frame = iframeRef.current;
@@ -113,40 +152,58 @@ export function EditorCanvas({
       }
       const frameRect = frame.getBoundingClientRect();
       const areaRect = area.getBoundingClientRect();
-      const pointInFrame = { x: event.clientX - frameRect.left, y: event.clientY - frameRect.top };
+      const currentScale = scaleRef.current;
+      const pointY = event.clientY;
       const element = doc.elementFromPoint(event.clientX, event.clientY);
-      const node = element?.closest?.("[data-gs-node]");
-      if (!node) {
+      const treeIndex = getTreeIndex(store.content.root);
+      let candidateEl: Element | null = element?.closest?.("[data-gs-node]") ?? null;
+      let containerNode: Element | null = null;
+      let containerData: ReturnType<typeof treeIndex.nodesById.get> = undefined;
+      while (candidateEl) {
+        const candidateId = candidateEl.getAttribute("data-gs-node");
+        const found = candidateId ? treeIndex.nodesById.get(candidateId) : undefined;
+        if (found && isContainerType(found.type) && found.type !== "columns") {
+          containerNode = candidateEl;
+          containerData = found;
+          break;
+        }
+        candidateEl = candidateEl.parentElement?.closest?.("[data-gs-node]") ?? null;
+      }
+      if (!containerNode || !containerData) {
         setInsertionPoint(null);
         return;
       }
-      let container: Element | null = node;
-      while (container && !container.hasAttribute("data-gs-node")) container = container.parentElement;
-      const containerNode = container?.closest("[data-gs-node]");
-      if (!containerNode) {
-        setInsertionPoint(null);
-        return;
-      }
-      const containerId = containerNode.getAttribute("data-gs-node")!;
-      const found = findNode(content.root, containerId);
-      if (!found || !isContainerType(found.type)) {
-        setInsertionPoint(null);
-        return;
-      }
+
+      const originLeft = frameRect.left - areaRect.left + area.scrollLeft;
+      const originTop = frameRect.top - areaRect.top + area.scrollTop;
+
       const children = Array.from(containerNode.children).filter((el) => el.hasAttribute("data-gs-node"));
       if (children.length === 0) {
-        setInsertionPoint(null);
+        if (containerData.type === "page") {
+          setInsertionPoint(null);
+          return;
+        }
+        const rect = containerNode.getBoundingClientRect();
+        setInsertionPoint({
+          left: Math.max(8, originLeft + (rect.left + rect.width / 2) * currentScale - 18),
+          top: Math.max(8, originTop + (rect.top + rect.height / 2) * currentScale - 10),
+          parentId: containerData.id,
+          index: 0,
+        });
         return;
       }
+
       const rects = children.map((el) => el.getBoundingClientRect());
       let targetIndex = -1;
       let targetRect: DOMRect | null = null;
       for (let i = 0; i <= rects.length; i++) {
-        const top = i === 0 ? 0 : rects[i - 1].bottom;
-        const bottom = i === rects.length ? Infinity : rects[i].top;
-        if (pointInFrame.y >= top - 8 && pointInFrame.y <= bottom + 8) {
+        const prevBottom = i === 0 ? Math.max(0, rects[0]!.top - 24) : rects[i - 1]!.bottom;
+        const nextTop = i === rects.length ? rects[rects.length - 1]!.bottom + 24 : rects[i]!.top;
+        const low = Math.min(prevBottom, nextTop) - 10;
+        const high = Math.max(prevBottom, nextTop) + 10;
+        if (pointY >= low && pointY <= high) {
           targetIndex = i;
-          targetRect = i === 0 ? rects[0] : i === rects.length ? rects[rects.length - 1] : rects[i - 1];
+          targetRect = i === 0 ? rects[0]! : i === rects.length ? rects[rects.length - 1]! : rects[i - 1]!;
           break;
         }
       }
@@ -154,14 +211,15 @@ export function EditorCanvas({
         setInsertionPoint(null);
         return;
       }
+      const lineY = targetIndex === 0 ? targetRect.top : targetRect.bottom;
       setInsertionPoint({
-        left: Math.max(8, frameRect.left - areaRect.left + targetRect.left * scale),
-        top: Math.max(8, frameRect.top - areaRect.top + (targetIndex === 0 ? targetRect.top : targetRect.bottom) * scale),
-        parentId: containerId,
+        left: Math.max(8, originLeft + (targetRect.left + Math.min(48, targetRect.width / 2)) * currentScale),
+        top: Math.max(8, originTop + lineY * currentScale),
+        parentId: containerData.id,
         index: targetIndex,
       });
     },
-    [doc, mode, editingId, scale, content, iframeRef, areaRef],
+    [doc],
   );
 
   const insertAtPoint = React.useCallback(
@@ -227,37 +285,72 @@ export function EditorCanvas({
   }, [doc, compiled, theme]);
 
   React.useEffect(() => {
+    if (!doc || mode !== "preview") return;
+    const active = doc.querySelector<HTMLElement>('[contenteditable="true"]');
+    if (active) active.blur();
+  }, [doc, mode]);
+
+  React.useEffect(() => {
     if (!doc) return;
+    let leaveTimer: number | null = null;
     const onClick = (event: MouseEvent) => {
       const target = event.target as Element | null;
-      const node = target?.closest?.("[data-gs-node]");
-      if (!node) return;
+      const nodeEl = target?.closest?.("[data-gs-node]");
+      if (!nodeEl) return;
       event.preventDefault();
       event.stopPropagation();
-      if (mode === "preview") return;
-      select(node.getAttribute("data-gs-node"));
+      const store = useEditorStore.getState();
+      if (store.mode === "preview") return;
+      const nodeId = nodeEl.getAttribute("data-gs-node");
+      if (!nodeId) return;
+      const nodeData = getTreeIndex(store.content.root).nodesById.get(nodeId);
+      const partEl = target?.closest?.("[data-gs-part]");
+      if (nodeData?.type === "smart" && partEl && nodeEl.contains(partEl)) {
+        const partKey = partEl.getAttribute("data-gs-part");
+        if (partKey) {
+          const parsed = parsePartSelection(partKey);
+          selectPart(nodeId, partKey, parsed.fieldKey, parsed.itemIndex, parsed.tabIndex);
+          return;
+        }
+      }
+      select(nodeId);
     };
     const onMove = (event: MouseEvent) => {
-      if (mode === "preview") return;
+      if (leaveTimer) {
+        window.clearTimeout(leaveTimer);
+        leaveTimer = null;
+      }
+      const store = useEditorStore.getState();
+      if (store.mode === "preview") return;
       const target = event.target as Element | null;
       const node = target?.closest?.("[data-gs-node]");
-      hover(node?.getAttribute("data-gs-node") ?? null);
+      const nextHoverId = node?.getAttribute("data-gs-node") ?? null;
+      if (store.hoveredId !== nextHoverId) {
+        store.hover(nextHoverId);
+      }
       updateInsertionPoint(event);
     };
     const onLeave = () => {
-      hover(null);
-      setInsertionPoint(null);
+      const store = useEditorStore.getState();
+      if (store.hoveredId !== null) store.hover(null);
+      leaveTimer = window.setTimeout(() => {
+        if (!inserterOpenRef.current && !inserterHoveredRef.current) {
+          setInsertionPoint(null);
+        }
+      }, 120);
     };
     const onDoubleClick = (event: MouseEvent) => {
-      if (mode === "preview") return;
+      const store = useEditorStore.getState();
+      if (store.mode === "preview") return;
       const target = event.target as Element | null;
       const node = target?.closest?.("[data-gs-node]");
       const id = node?.getAttribute("data-gs-node");
       if (!id) return;
-      const found = findNode(content.root, id);
+      const found = getTreeIndex(store.content.root).nodesById.get(id);
       if (!found || (found.type !== "heading" && found.type !== "text")) return;
       event.preventDefault();
       const element = node as HTMLElement;
+      originalTextRef.current = element.textContent ?? "";
       element.setAttribute("contenteditable", "true");
       element.focus();
       const range = doc.createRange();
@@ -267,6 +360,22 @@ export function EditorCanvas({
       selection?.addRange(range);
       setEditing(id);
     };
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target || !target.hasAttribute("contenteditable")) return;
+      const id = target.getAttribute("data-gs-node");
+      const found = id ? getTreeIndex(useEditorStore.getState().content.root).nodesById.get(id) : undefined;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        target.textContent = originalTextRef.current;
+        target.removeAttribute("contenteditable");
+        setEditing(null);
+        target.blur();
+      } else if (found?.type === "heading" && event.key === "Enter") {
+        event.preventDefault();
+        target.blur();
+      }
+    };
     const onBlur = (event: FocusEvent) => {
       const target = event.target as HTMLElement | null;
       if (!target || !target.hasAttribute("contenteditable")) return;
@@ -274,7 +383,7 @@ export function EditorCanvas({
       target.removeAttribute("contenteditable");
       if (!id) return;
       const text = target.textContent ?? "";
-      const found = findNode(content.root, id);
+      const found = getTreeIndex(useEditorStore.getState().content.root).nodesById.get(id);
       if (found && found.props?.text !== text) {
         updateProps(id, found.props?.rich ? { text, rich: richTextFromPlain(text) } : { text });
       }
@@ -285,26 +394,63 @@ export function EditorCanvas({
     doc.addEventListener("mousemove", onMove);
     doc.addEventListener("mouseleave", onLeave);
     doc.addEventListener("dblclick", onDoubleClick, true);
+    doc.addEventListener("keydown", onKeyDown, true);
     doc.addEventListener("blur", onBlur, true);
     return () => {
+      if (leaveTimer) window.clearTimeout(leaveTimer);
       doc.removeEventListener("click", onClick, true);
       doc.removeEventListener("mousemove", onMove);
       doc.removeEventListener("mouseleave", onLeave);
       doc.removeEventListener("dblclick", onDoubleClick, true);
+      doc.removeEventListener("keydown", onKeyDown, true);
       doc.removeEventListener("blur", onBlur, true);
     };
-  }, [doc, content, mode, select, hover, setEditing, updateProps, updateInsertionPoint]);
+  }, [doc, select, selectPart, setEditing, updateProps, updateInsertionPoint]);
+
+  // Direct store subscription for hover outline -> zero React re-renders during pointer hover
+  React.useEffect(() => {
+    if (!doc) return;
+    const syncHover = (hoveredId: string | null, activeSelectedId: string | null, activeMode: string) => {
+      for (const element of Array.from(doc.querySelectorAll(".gs-editor-hover"))) {
+        element.classList.remove("gs-editor-hover");
+      }
+      const hovered =
+        hoveredId && hoveredId !== activeSelectedId
+          ? doc.querySelector(`[data-gs-node="${CSS.escape(hoveredId)}"]`)
+          : null;
+      if (hovered && activeMode === "edit") hovered.classList.add("gs-editor-hover");
+    };
+    const initial = useEditorStore.getState();
+    syncHover(initial.hoveredId, initial.selectedId, initial.mode);
+    return useEditorStore.subscribe((state, prev) => {
+      if (
+        state.hoveredId !== prev.hoveredId ||
+        state.selectedId !== prev.selectedId ||
+        state.mode !== prev.mode
+      ) {
+        syncHover(state.hoveredId, state.selectedId, state.mode);
+      }
+    });
+  }, [doc]);
 
   React.useEffect(() => {
     if (!doc) return;
-    for (const element of Array.from(doc.querySelectorAll(".gs-editor-selected,.gs-editor-hover"))) {
-      element.classList.remove("gs-editor-selected", "gs-editor-hover");
+    for (const element of Array.from(
+      doc.querySelectorAll(".gs-editor-selected,.gs-editor-part-selected"),
+    )) {
+      element.classList.remove("gs-editor-selected", "gs-editor-part-selected");
     }
     const selected = selectedId ? doc.querySelector(`[data-gs-node="${CSS.escape(selectedId)}"]`) : null;
-    if (selected && mode === "edit") selected.classList.add("gs-editor-selected");
-    const hovered = hoveredId && hoveredId !== selectedId ? doc.querySelector(`[data-gs-node="${CSS.escape(hoveredId)}"]`) : null;
-    if (hovered && mode === "edit") hovered.classList.add("gs-editor-hover");
-  }, [doc, selectedId, hoveredId, mode]);
+    if (selected && mode === "edit") {
+      selected.classList.add("gs-editor-selected");
+      if (selectedPart && selectedPart.nodeId === selectedId && selectedPart.partKey) {
+        const partEl = selected.querySelector(
+          `[data-gs-part="${CSS.escape(selectedPart.partKey)}"]`,
+        );
+        if (partEl) partEl.classList.add("gs-editor-part-selected");
+      }
+    }
+  }, [doc, selectedId, selectedPart, mode]);
 
   React.useEffect(() => {
     if (!doc) return;
@@ -334,9 +480,14 @@ export function EditorCanvas({
       const rect = element.getBoundingClientRect();
       const areaRect = area.getBoundingClientRect();
       const frameRect = frame.getBoundingClientRect();
+      const originLeft = frameRect.left - areaRect.left + area.scrollLeft;
+      const originTop = frameRect.top - areaRect.top + area.scrollTop;
+      const aboveTop = originTop + rect.top * scale - 44;
+      const belowTop = originTop + rect.bottom * scale + 6;
+      const maxLeft = Math.max(8, area.scrollLeft + area.clientWidth - 220);
       setToolbar({
-        left: Math.max(8, frameRect.left - areaRect.left + rect.left * scale),
-        top: Math.max(8, frameRect.top - areaRect.top + rect.top * scale - 44),
+        left: Math.min(maxLeft, Math.max(8, originLeft + rect.left * scale)),
+        top: aboveTop >= area.scrollTop + 8 ? aboveTop : belowTop,
         width: rect.width * scale,
       });
     };
@@ -352,33 +503,66 @@ export function EditorCanvas({
     };
   }, [doc, selectedId, content, mode, scale, frameHeight]);
 
-  const parent = selectedId ? findParent(content.root, selectedId) : null;
+  const parentId = selectedId ? getTreeIndex(content.root).parentById.get(selectedId)?.parentId ?? null : null;
 
-  const header = (
-    <SiteHeader
-      businessName={business.name}
-      logoUrl={null}
-      nav={nav.map(({ label, href }) => ({ label, href }))}
-      watermark={false}
-      theme={theme}
-      tagline={business.tagline}
-      businessType={business.businessType}
-      phone={business.phone}
-    />
+  const header = React.useMemo(
+    () => (
+      <SiteHeader
+        businessName={business.name}
+        logoUrl={null}
+        nav={nav.map(({ label, href }) => ({ label, href }))}
+        watermark={false}
+        theme={theme}
+        tagline={business.tagline}
+        businessType={business.businessType}
+        phone={business.phone}
+      />
+    ),
+    [business.businessType, business.name, business.phone, business.tagline, nav, theme],
   );
-  const footer = (
-    <SiteFooter
-      businessName={business.name}
-      phone={business.phone}
-      email={business.email}
-      address={business.address}
-      hours={business.hours}
-      nav={nav.map(({ label, href }) => ({ label, href }))}
-      showWatermark={false}
-      theme={theme}
-      tagline={business.tagline}
-      socialLinks={business.socialLinks}
-    />
+
+  const footer = React.useMemo(
+    () => (
+      <SiteFooter
+        businessName={business.name}
+        phone={business.phone}
+        email={business.email}
+        address={business.address}
+        hours={business.hours}
+        nav={nav.map(({ label, href }) => ({ label, href }))}
+        showWatermark={false}
+        theme={theme}
+        tagline={business.tagline}
+        socialLinks={business.socialLinks}
+      />
+    ),
+    [business.address, business.email, business.hours, business.name, business.phone, business.socialLinks, business.tagline, nav, theme],
+  );
+
+  const renderCtx = React.useMemo<RenderContext>(
+    () => ({
+      mode: "editor",
+      contactEnabled: false,
+      theme,
+      hours: business.hours,
+      address: business.address,
+      phone: business.phone,
+      email: business.email,
+      socialLinks: business.socialLinks,
+      getImage: (id) => images.get(id) ?? null,
+      getPageHref: (pageId) => nav.find((item) => item.pageId === pageId)?.href ?? "/",
+      getField: (key) =>
+        ({
+          "business.name": business.name,
+          "business.tagline": business.tagline,
+          "business.type": business.businessType,
+          "contact.phone": business.phone,
+          "contact.email": business.email,
+          "contact.address": business.address,
+          "contact.hours": business.hours,
+        })[key] ?? null,
+    }),
+    [business, images, nav, theme],
   );
 
   return (
@@ -422,28 +606,7 @@ export function EditorCanvas({
                 overlay={mode === "edit"}
                 protect={protect}
                 reportHref={reportHref}
-                ctx={{
-                  mode: "editor",
-                  contactEnabled: false,
-                  theme,
-                  hours: business.hours,
-                  address: business.address,
-                  phone: business.phone,
-                  email: business.email,
-                  socialLinks: business.socialLinks,
-                  getImage: (id) => images.get(id) ?? null,
-                  getPageHref: (pageId) => nav.find((item) => item.pageId === pageId)?.href ?? "/",
-                  getField: (key) =>
-                    ({
-                      "business.name": business.name,
-                      "business.tagline": business.tagline,
-                      "business.type": business.businessType,
-                      "contact.phone": business.phone,
-                      "contact.email": business.email,
-                      "contact.address": business.address,
-                      "contact.hours": business.hours,
-                    })[key] ?? null,
-                }}
+                ctx={renderCtx}
               />
             </SiteRoot>,
             mount,
@@ -454,8 +617,24 @@ export function EditorCanvas({
           <div className="pointer-events-auto max-w-md rounded-card border border-border bg-surface p-6 text-center shadow-card">
             <h2 className="text-h2">Start your page</h2>
             <p className="mt-2 text-sm text-text-muted">
-              Add elements and sections from the left, or let AI write the page.
+              Add a ready-made section below, pick building blocks from the left panel, or generate a layout with AI.
             </p>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => insertSmart("hero")}
+                className="h-9 rounded-input bg-primary px-4 text-xs font-semibold text-on-primary hover:bg-primary-hover"
+              >
+                Add hero banner
+              </button>
+              <button
+                type="button"
+                onClick={() => setLeftTab("patterns")}
+                className="h-9 rounded-input border border-border bg-surface px-4 text-xs font-semibold text-text hover:bg-surface-muted"
+              >
+                Browse templates
+              </button>
+            </div>
           </div>
         </div>
       ) : null}
@@ -464,7 +643,7 @@ export function EditorCanvas({
           className="absolute z-20 flex h-10 items-center gap-0.5 rounded-[10px] border border-border bg-surface p-1 shadow-card"
           style={{ left: toolbar.left, top: toolbar.top }}
           role="toolbar"
-          aria-label="Selected element actions"
+          aria-label="Selected block actions"
         >
           <span className="flex h-8 w-6 items-center justify-center text-text-muted" aria-hidden>
             <GripVertical size={16} />
@@ -475,8 +654,8 @@ export function EditorCanvas({
           <ToolbarButton label="Move down" onClick={() => moveSibling(selectedId, 1)}>
             <ArrowDown size={16} />
           </ToolbarButton>
-          {parent ? (
-            <ToolbarButton label="Select parent" onClick={() => select(parent.parent.id)}>
+          {parentId ? (
+            <ToolbarButton label="Select outer box" onClick={() => select(parentId)}>
               <CornerLeftUp size={16} />
             </ToolbarButton>
           ) : null}
@@ -490,18 +669,25 @@ export function EditorCanvas({
         </div>
       ) : null}
       {insertionPoint && mode === "edit" ? (
-        <div
-          className="absolute z-20 flex h-9 w-9 items-center justify-center rounded-full border-2 border-primary bg-primary text-on-primary shadow-card cursor-pointer"
-          style={{ left: insertionPoint.left, top: insertionPoint.top - 8 }}
+        <button
+          type="button"
+          className="absolute z-20 flex h-8 w-8 items-center justify-center rounded-full border-2 border-primary bg-primary text-on-primary shadow-card transition-transform hover:scale-105"
+          style={{ left: insertionPoint.left, top: insertionPoint.top - 16 }}
+          onMouseEnter={() => {
+            inserterHoveredRef.current = true;
+          }}
+          onMouseLeave={() => {
+            inserterHoveredRef.current = false;
+          }}
           onClick={(event) => {
             event.stopPropagation();
             setInserterOpen(true);
           }}
-          aria-label="Insert element here"
-          title="Insert element"
+          aria-label="Insert block here"
+          title="Insert block here"
         >
           <Plus size={16} strokeWidth={2} />
-        </div>
+        </button>
       ) : null}
       {inserterOpen && insertionPoint ? (
         <InserterPopover
@@ -513,7 +699,7 @@ export function EditorCanvas({
       ) : null}
     </div>
   );
-}
+});
 
 function ToolbarButton({
   label,
@@ -562,8 +748,8 @@ function InserterPopover({
         className="flex max-h-[80vh] w-full max-w-lg flex-col rounded-card border border-border bg-surface p-4 shadow-card"
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-2 shrink-0 mb-3">
-          <h2 id="inserter-title" className="text-h2">Insert element</h2>
+        <div className="mb-3 flex shrink-0 items-center justify-between gap-2">
+          <h2 id="inserter-title" className="text-h2">Add something here</h2>
           <button
             type="button"
             onClick={onClose}
@@ -591,9 +777,10 @@ function InserterPopover({
                           onInsertElement(item.type, item.props);
                           onClose();
                         }}
-                        className="flex min-h-[76px] flex-col items-center justify-center gap-1 rounded-input border border-border bg-surface px-2 py-2 text-center text-[13px] font-semibold text-text hover:border-primary hover:shadow-card"
+                        title={item.description}
+                        className="flex min-h-[76px] flex-col items-center justify-center gap-1 rounded-input border border-border bg-surface px-2 py-2 text-center text-[12px] font-semibold text-text hover:border-primary hover:shadow-card"
                       >
-                        <item.icon size={22} strokeWidth={1.6} aria-hidden />
+                        <item.icon size={20} strokeWidth={1.6} aria-hidden />
                         {item.label}
                       </button>
                     ))}
@@ -603,7 +790,7 @@ function InserterPopover({
             })}
             <section className="flex flex-col gap-2">
               <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wide text-text-muted">
-                Sections
+                Ready-made sections
               </h3>
               <div className="space-y-2">
                 {SMART_SECTIONS.map((item) => (

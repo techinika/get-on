@@ -102,4 +102,78 @@ describe("editor v5 store", () => {
     expect(node?.type).toBe("smart");
     expect(node?.props?.kind).toBe("hero");
   });
+
+  it("places smart sections at root even when a container is selected", () => {
+    const section = useEditorStore.getState().insert("section")!;
+    const heroId = useEditorStore.getState().insertSmart("hero")!;
+    const rootIds = useEditorStore.getState().content.root.children?.map((node) => node.id);
+    expect(rootIds).toEqual([section, heroId]);
+  });
+
+  it("prevents moving or deleting locked nodes", () => {
+    const first = useEditorStore.getState().insert("heading")!;
+    const second = useEditorStore.getState().insert("text")!;
+    const section = useEditorStore.getState().insert("section")!;
+    useEditorStore.getState().updateNode(first, { locked: true });
+
+    useEditorStore.getState().moveSibling(first, 1);
+    expect(useEditorStore.getState().content.root.children?.map((n) => n.id)).toEqual([first, second, section]);
+    expect(useEditorStore.getState().lastError).toMatch(/Unlock/i);
+
+    useEditorStore.getState().move(first, section, 0);
+    expect(useEditorStore.getState().content.root.children?.map((n) => n.id)).toEqual([first, second, section]);
+
+    useEditorStore.getState().remove(first);
+    expect(useEditorStore.getState().content.root.children?.map((n) => n.id)).toEqual([first, second, section]);
+  });
+
+  it("populates starter columns with text children and rejects invalid parent-child drops", () => {
+    const columns = useEditorStore.getState().insert("columns")!;
+    const colsInitial = findNode(useEditorStore.getState().content.root, columns);
+    expect(colsInitial?.children).toHaveLength(2);
+    expect(colsInitial?.children?.[0]?.type).toBe("column");
+    expect(colsInitial?.children?.[0]?.children).toHaveLength(1);
+
+    const heading = useEditorStore.getState().insert("heading")!;
+    useEditorStore.getState().move(heading, columns, 0);
+    const colsNode = findNode(useEditorStore.getState().content.root, columns);
+    expect(colsNode?.children).toHaveLength(2);
+    expect(colsNode?.children?.some((c) => c.id === heading)).toBe(false);
+    expect(useEditorStore.getState().lastError).toMatch(/cannot be moved/i);
+  });
+
+  it("enforces the 250-element page limit on insert and duplicate", () => {
+    const filler = Array.from({ length: 249 }, () => createNode("divider"));
+    const inserted = useEditorStore.getState().insertNodesAt(filler);
+    expect(inserted).toBeTruthy();
+    expect(useEditorStore.getState().nodeCount()).toBe(250);
+
+    const overflow = useEditorStore.getState().insert("divider");
+    expect(overflow).toBeNull();
+    expect(useEditorStore.getState().nodeCount()).toBe(250);
+    expect(useEditorStore.getState().lastError).toMatch(/250/);
+
+    const firstId = useEditorStore.getState().content.root.children![0]!.id;
+    useEditorStore.getState().duplicate(firstId);
+    expect(useEditorStore.getState().nodeCount()).toBe(250);
+  });
+
+  it("preserves sibling object references via Immer structural sharing on deep updates", () => {
+    const sec1 = useEditorStore.getState().insert("section")!;
+    const h1 = useEditorStore.getState().insert("heading")!;
+    useEditorStore.getState().select("page");
+    const sec2 = useEditorStore.getState().insert("section")!;
+    useEditorStore.getState().insert("text");
+
+    const beforeRoot = useEditorStore.getState().content.root;
+    const beforeSec2 = beforeRoot.children![1]!;
+
+    useEditorStore.getState().updateProps(h1, { text: "Updated title" });
+    const afterRoot = useEditorStore.getState().content.root;
+    expect(afterRoot).not.toBe(beforeRoot);
+    expect(afterRoot.children![0]!.id).toBe(sec1);
+    expect(afterRoot.children![0]).not.toBe(beforeRoot.children![0]);
+    expect(afterRoot.children![1]!.id).toBe(sec2);
+    expect(afterRoot.children![1]).toBe(beforeSec2);
+  });
 });

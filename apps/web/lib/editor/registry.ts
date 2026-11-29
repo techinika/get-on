@@ -4,29 +4,31 @@ import {
   AlignLeft,
   Box,
   Columns3,
+  Copy,
   CreditCard,
+  FileCode2,
   GalleryHorizontal,
   Grid3X3,
   Heading,
   Image as ImageIcon,
+  Layers,
   LayoutPanelTop,
   List,
   ListChecks,
-  Copy,
   MessageSquare,
   Minus,
   MousePointerClick,
-  PanelTop,
   Play,
   Quote,
   Rows3,
   Sparkles,
   Star,
+  Tag,
   Text,
   Users,
   type LucideIcon,
 } from "lucide-react";
-import type { NodeType } from "@get-on/blocks";
+import type { ContentNode, NodeType } from "@get-on/blocks";
 
 export const NODE_ICONS: Record<string, LucideIcon> = {
   page: LayoutPanelTop,
@@ -38,6 +40,7 @@ export const NODE_ICONS: Record<string, LucideIcon> = {
   grid: Grid3X3,
   heading: Heading,
   text: Text,
+  richtext: Text,
   list: List,
   image: ImageIcon,
   button: MousePointerClick,
@@ -48,38 +51,144 @@ export const NODE_ICONS: Record<string, LucideIcon> = {
   accordion: ListChecks,
   "accordion-item": ListChecks,
   form: MessageSquare,
-  html: PanelTop,
+  html: FileCode2,
   field: Sparkles,
   smart: Sparkles,
   reference: Copy,
 };
 
+export type ElementGroup = "Layout" | "Text" | "Media" | "Actions" | "Extras";
+
 export type ElementDef = {
   type: NodeType;
   label: string;
+  description: string;
   icon: LucideIcon;
-  group: "Layout" | "Text" | "Media" | "Actions" | "Advanced";
+  group: ElementGroup;
   props?: Record<string, unknown>;
 };
 
 export const ELEMENTS: ElementDef[] = [
-  { type: "section", label: "Section", icon: LayoutPanelTop, group: "Layout" },
-  { type: "container", label: "Container", icon: Box, group: "Layout" },
-  { type: "stack", label: "Stack", icon: Rows3, group: "Layout" },
-  { type: "columns", label: "Row", icon: Columns3, group: "Layout" },
-  { type: "grid", label: "Grid", icon: Grid3X3, group: "Layout" },
-  { type: "spacer", label: "Spacer", icon: Minus, group: "Layout" },
-  { type: "divider", label: "Divider", icon: Minus, group: "Layout" },
-  { type: "heading", label: "Heading", icon: Heading, group: "Text" },
-  { type: "text", label: "Paragraph", icon: Text, group: "Text" },
-  { type: "list", label: "List", icon: List, group: "Text" },
-  { type: "text", label: "Quote", icon: Quote, group: "Text", props: { text: "“A short quote.”" } },
-  { type: "image", label: "Image", icon: ImageIcon, group: "Media" },
-  { type: "icon", label: "Icon", icon: Star, group: "Media" },
-  { type: "video", label: "Video", icon: Play, group: "Media" },
-  { type: "button", label: "Button", icon: MousePointerClick, group: "Actions" },
-  { type: "accordion", label: "Accordion", icon: ListChecks, group: "Actions" },
-  { type: "html", label: "HTML", icon: PanelTop, group: "Advanced" },
+  {
+    type: "section",
+    label: "Page section",
+    description: "Full-width band to group a topic",
+    icon: LayoutPanelTop,
+    group: "Layout",
+  },
+  {
+    type: "container",
+    label: "Content box",
+    description: "Keeps blocks centered and tidy",
+    icon: Box,
+    group: "Layout",
+  },
+  {
+    type: "stack",
+    label: "Vertical stack",
+    description: "Places items one below another",
+    icon: Rows3,
+    group: "Layout",
+  },
+  {
+    type: "columns",
+    label: "Side-by-side",
+    description: "Two columns next to each other",
+    icon: Columns3,
+    group: "Layout",
+  },
+  {
+    type: "grid",
+    label: "Card grid",
+    description: "Rows of evenly spaced cards",
+    icon: Grid3X3,
+    group: "Layout",
+  },
+  {
+    type: "spacer",
+    label: "Blank space",
+    description: "Breathing room between blocks",
+    icon: Minus,
+    group: "Layout",
+  },
+  {
+    type: "divider",
+    label: "Divider line",
+    description: "Thin line separating sections",
+    icon: Minus,
+    group: "Layout",
+  },
+  {
+    type: "heading",
+    label: "Heading",
+    description: "Large bold title for a section",
+    icon: Heading,
+    group: "Text",
+  },
+  {
+    type: "text",
+    label: "Paragraph",
+    description: "Regular body text for stories",
+    icon: Text,
+    group: "Text",
+  },
+  {
+    type: "list",
+    label: "Bullet list",
+    description: "Easy-to-scan list of points",
+    icon: List,
+    group: "Text",
+  },
+  {
+    type: "text",
+    label: "Quote",
+    description: "Highlighted sentence or review",
+    icon: Quote,
+    group: "Text",
+    props: { text: "“A short quote.”" },
+  },
+  {
+    type: "image",
+    label: "Picture",
+    description: "Photo from your library",
+    icon: ImageIcon,
+    group: "Media",
+  },
+  {
+    type: "icon",
+    label: "Icon",
+    description: "Small decorative symbol",
+    icon: Star,
+    group: "Media",
+  },
+  {
+    type: "video",
+    label: "Video",
+    description: "YouTube or Vimeo video link",
+    icon: Play,
+    group: "Media",
+  },
+  {
+    type: "button",
+    label: "Button",
+    description: "Clickable link or call to action",
+    icon: MousePointerClick,
+    group: "Actions",
+  },
+  {
+    type: "accordion",
+    label: "Q&A list",
+    description: "Expandable questions and answers",
+    icon: ListChecks,
+    group: "Actions",
+  },
+  {
+    type: "html",
+    label: "Embed code",
+    description: "Custom widget or embed snippet",
+    icon: FileCode2,
+    group: "Extras",
+  },
 ];
 
 export type SmartSectionDef = {
@@ -90,7 +199,7 @@ export type SmartSectionDef = {
 };
 
 export const SMART_SECTIONS: SmartSectionDef[] = [
-  { kind: "hero", label: "Hero", icon: Sparkles, description: "A big opening with a clear next step." },
+  { kind: "hero", label: "Hero banner", icon: Sparkles, description: "A big opening with a clear next step." },
   { kind: "features", label: "Features", icon: AlignLeft, description: "What you offer, in a tidy grid." },
   { kind: "image-text", label: "Picture and text", icon: ImageIcon, description: "A picture beside a short story." },
   { kind: "services", label: "Services", icon: List, description: "Your services with short descriptions." },
@@ -157,16 +266,60 @@ export const PATTERNS: PatternDef[] = [
   },
 ];
 
-export const ELEMENT_GROUPS = ["Layout", "Text", "Media", "Actions", "Advanced"] as const;
+export const ELEMENT_GROUPS: readonly ElementGroup[] = ["Layout", "Text", "Media", "Actions", "Extras"];
 
 export function elementIcon(type: NodeType): LucideIcon {
   return NODE_ICONS[type] ?? Box;
 }
 
+const FRIENDLY_NODE_TYPES: Record<string, string> = {
+  page: "Whole page",
+  section: "Page section",
+  "section-item": "Section item",
+  container: "Content box",
+  columns: "Side-by-side columns",
+  column: "Column",
+  stack: "Vertical stack",
+  grid: "Card grid",
+  list: "Bullet list",
+  heading: "Heading",
+  text: "Paragraph",
+  richtext: "Formatted text",
+  image: "Picture",
+  video: "Video",
+  icon: "Icon",
+  button: "Button",
+  divider: "Divider line",
+  spacer: "Blank space",
+  accordion: "Q&A list",
+  "accordion-item": "Question & answer",
+  html: "Embed code",
+  smart: "Ready-made section",
+  reference: "Saved pattern",
+};
+
+export function nodeTypeLabel(type: NodeType | string, props?: Record<string, unknown>): string {
+  if (type === "smart") {
+    const kind = String(props?.kind ?? "");
+    return SMART_SECTIONS.find((item) => item.kind === kind)?.label ?? FRIENDLY_NODE_TYPES.smart!;
+  }
+  return FRIENDLY_NODE_TYPES[type] ?? type;
+}
+
 export function nodeLabel(node: { type: NodeType; props?: Record<string, unknown> }): string {
   if (node.type === "smart") {
     const kind = String(node.props?.kind ?? "");
-    return SMART_SECTIONS.find((item) => item.kind === kind)?.label ?? "Saved section";
+    const base = SMART_SECTIONS.find((item) => item.kind === kind)?.label ?? "Ready-made section";
+    const heading = String(node.props?.heading ?? "").trim();
+    if (heading) {
+      const short = heading.length > 24 ? `${heading.slice(0, 24)}…` : heading;
+      return `${base}: ${short}`;
+    }
+    return base;
+  }
+  if (node.type === "section") {
+    const name = String(node.props?.name ?? "").trim();
+    if (name) return name;
   }
   if (node.type === "heading" || node.type === "text") {
     const text = String(node.props?.text ?? "").trim();
@@ -176,6 +329,533 @@ export function nodeLabel(node: { type: NodeType; props?: Record<string, unknown
     const label = String(node.props?.label ?? "").trim();
     if (label) return label;
   }
-  const found = ELEMENTS.find((item) => item.type === node.type);
-  return found?.label ?? node.type;
+  if (node.type === "accordion-item") {
+    const title = String(node.props?.title ?? "").trim();
+    if (title) return title.length > 28 ? `${title.slice(0, 28)}…` : title;
+  }
+  if (node.type === "image") {
+    const alt = String(node.props?.alt ?? "").trim();
+    if (alt && alt !== "Image description") return alt.length > 28 ? `${alt.slice(0, 28)}…` : alt;
+  }
+  return nodeTypeLabel(node.type, node.props);
+}
+
+export const SMART_PROP_LABELS: Record<string, { label: string; help?: string; multiline?: boolean }> = {
+  eyebrow: { label: "Small badge above title" },
+  heading: { label: "Main headline" },
+  subheading: { label: "Subtitle", multiline: true },
+  text: { label: "Body text", multiline: true },
+  buttonLabel: { label: "Primary button text" },
+  button2Label: { label: "Second button text" },
+  submitLabel: { label: "Send button text" },
+  placeholder: { label: "Email box hint text" },
+  layout: { label: "Layout style" },
+  tone: { label: "Color style" },
+  expandable: { label: "Let visitors open extra details" },
+  showName: { label: "Ask for visitor's name" },
+  showPhone: { label: "Ask for phone number" },
+  phoneRequired: { label: "Require phone number" },
+};
+
+export const SMART_LAYOUT_OPTIONS: Record<string, { value: string; label: string }[]> = {
+  hero: [
+    { value: "split", label: "Side by side (text & photo)" },
+    { value: "centered", label: "Centered text" },
+    { value: "minimal", label: "Clean & minimal" },
+    { value: "editorial", label: "Magazine headline" },
+    { value: "statement", label: "Bold brand banner" },
+    { value: "card-over-image", label: "Text card over photo" },
+    { value: "fullbleed", label: "Full width" },
+    { value: "arch", label: "Arched photo frame" },
+    { value: "diagonal", label: "Diagonal split" },
+  ],
+  features: [
+    { value: "rows", label: "Clean grid" },
+    { value: "bento", label: "Featured wide + cards" },
+    { value: "three-col", label: "Three columns" },
+    { value: "index-list", label: "Numbered list" },
+    { value: "alternating", label: "Single column stack" },
+  ],
+  services: [
+    { value: "rows", label: "Clean grid" },
+    { value: "three-col", label: "Three columns" },
+    { value: "index-list", label: "Numbered list" },
+    { value: "table-list", label: "Tidy rows" },
+  ],
+  testimonials: [
+    { value: "grid", label: "Review cards grid" },
+    { value: "strip", label: "Side-scrolling strip" },
+    { value: "stacked", label: "Stacked list" },
+  ],
+  cta: [
+    { value: "split", label: "Left aligned" },
+    { value: "centered", label: "Centered banner" },
+  ],
+  "image-text": [
+    { value: "split", label: "Picture on the left" },
+    { value: "split-reverse", label: "Picture on the right" },
+  ],
+  pricing: [
+    { value: "three-col", label: "Plans side by side" },
+    { value: "compact", label: "Compact cards" },
+  ],
+  gallery: [
+    { value: "grid", label: "Balanced photo grid" },
+    { value: "mosaic", label: "Large lead photo" },
+    { value: "masonry", label: "Editorial collage" },
+    { value: "compact", label: "Small thumbnails" },
+  ],
+  stats: [
+    { value: "compact", label: "Compact row" },
+    { value: "three-col", label: "Three columns" },
+    { value: "index-list", label: "Numbered rows" },
+  ],
+  team: [
+    { value: "three-col", label: "People cards" },
+    { value: "compact", label: "Compact grid" },
+  ],
+  menu: [
+    { value: "menu-list", label: "Menu rows with dashed dividers" },
+    { value: "grid", label: "Card grid" },
+  ],
+};
+
+export type SmartSubLayer = {
+  id: string;
+  label: string;
+  preview?: string;
+  partKey: string;
+  fieldKey?: string;
+  itemIndex?: number;
+  tabIndex?: number;
+  icon: LucideIcon;
+  children?: SmartSubLayer[];
+};
+
+function trimPreview(raw: unknown, max = 28): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const clean = raw.trim();
+  if (!clean) return undefined;
+  return clean.length > max ? `${clean.slice(0, max)}…` : clean;
+}
+
+function itemGroupLabel(kind: string): string {
+  switch (kind) {
+    case "faq":
+      return "Questions & answers";
+    case "pricing":
+      return "Pricing plans";
+    case "testimonials":
+      return "Customer reviews";
+    case "team":
+      return "Team members";
+    case "stats":
+      return "Key numbers";
+    case "gallery":
+      return "Pictures";
+    case "menu":
+      return "Menu items";
+    case "services":
+      return "Services";
+    default:
+      return "Cards / Items";
+  }
+}
+
+function itemSinglePrefix(kind: string): string {
+  switch (kind) {
+    case "faq":
+      return "Question";
+    case "pricing":
+      return "Plan";
+    case "testimonials":
+      return "Review";
+    case "team":
+      return "Person";
+    case "stats":
+      return "Stat";
+    case "gallery":
+      return "Photo";
+    case "menu":
+      return "Item";
+    default:
+      return "Card";
+  }
+}
+
+function buildItemSubLayers(
+  item: Record<string, unknown>,
+  idx: number,
+  kind: string,
+  prefixPath: string,
+  tabIndex?: number,
+): SmartSubLayer {
+  const partKey = `item-${idx}`;
+  const prefix = itemSinglePrefix(kind);
+  const titleText = trimPreview(item.title ?? item.name ?? item.question ?? item.author ?? item.value);
+  const leaves: SmartSubLayer[] = [];
+
+  if (typeof item.category === "string" && item.category.trim()) {
+    leaves.push({
+      id: `${prefixPath}:category`,
+      label: "Category tag",
+      preview: trimPreview(item.category),
+      partKey,
+      fieldKey: "category",
+      itemIndex: idx,
+      tabIndex,
+      icon: Tag,
+    });
+  }
+  if (typeof item.value === "string" && item.value.trim()) {
+    leaves.push({
+      id: `${prefixPath}:value`,
+      label: "Big number",
+      preview: trimPreview(item.value),
+      partKey,
+      fieldKey: "value",
+      itemIndex: idx,
+      tabIndex,
+      icon: ListChecks,
+    });
+  }
+  if (item.imageId || item.photoId) {
+    leaves.push({
+      id: `${prefixPath}:image`,
+      label: "Picture",
+      partKey,
+      fieldKey: item.imageId ? "imageId" : "photoId",
+      itemIndex: idx,
+      tabIndex,
+      icon: ImageIcon,
+    });
+  }
+  if (typeof item.question === "string") {
+    leaves.push({
+      id: `${prefixPath}:question`,
+      label: "Question",
+      preview: trimPreview(item.question),
+      partKey,
+      fieldKey: "question",
+      itemIndex: idx,
+      tabIndex,
+      icon: Heading,
+    });
+  } else if (typeof item.title === "string") {
+    leaves.push({
+      id: `${prefixPath}:title`,
+      label: "Title",
+      preview: trimPreview(item.title),
+      partKey,
+      fieldKey: "title",
+      itemIndex: idx,
+      tabIndex,
+      icon: Heading,
+    });
+  } else if (typeof item.name === "string") {
+    leaves.push({
+      id: `${prefixPath}:name`,
+      label: "Name",
+      preview: trimPreview(item.name),
+      partKey,
+      fieldKey: "name",
+      itemIndex: idx,
+      tabIndex,
+      icon: Heading,
+    });
+  }
+  if (typeof item.role === "string" && item.role.trim()) {
+    leaves.push({
+      id: `${prefixPath}:role`,
+      label: "Role",
+      preview: trimPreview(item.role),
+      partKey,
+      fieldKey: "role",
+      itemIndex: idx,
+      tabIndex,
+      icon: Text,
+    });
+  }
+  if (typeof item.price === "string" && item.price.trim()) {
+    leaves.push({
+      id: `${prefixPath}:price`,
+      label: "Price",
+      preview: trimPreview(item.price),
+      partKey,
+      fieldKey: "price",
+      itemIndex: idx,
+      tabIndex,
+      icon: CreditCard,
+    });
+  }
+  if (typeof item.answer === "string") {
+    leaves.push({
+      id: `${prefixPath}:answer`,
+      label: "Answer",
+      preview: trimPreview(item.answer),
+      partKey,
+      fieldKey: "answer",
+      itemIndex: idx,
+      tabIndex,
+      icon: Text,
+    });
+  } else if (typeof item.text === "string" && item.text.trim()) {
+    leaves.push({
+      id: `${prefixPath}:text`,
+      label: "Description",
+      preview: trimPreview(item.text),
+      partKey,
+      fieldKey: "text",
+      itemIndex: idx,
+      tabIndex,
+      icon: Text,
+    });
+  }
+  if (typeof item.description === "string" && item.description.trim()) {
+    leaves.push({
+      id: `${prefixPath}:description`,
+      label: "Details",
+      preview: trimPreview(item.description),
+      partKey,
+      fieldKey: "description",
+      itemIndex: idx,
+      tabIndex,
+      icon: Text,
+    });
+  }
+  if (typeof item.quote === "string" && item.quote.trim()) {
+    leaves.push({
+      id: `${prefixPath}:quote`,
+      label: "Quote",
+      preview: trimPreview(item.quote),
+      partKey,
+      fieldKey: "quote",
+      itemIndex: idx,
+      tabIndex,
+      icon: Quote,
+    });
+  }
+  if (typeof item.author === "string" && item.author.trim()) {
+    leaves.push({
+      id: `${prefixPath}:author`,
+      label: "Author",
+      preview: trimPreview(item.author),
+      partKey,
+      fieldKey: "author",
+      itemIndex: idx,
+      tabIndex,
+      icon: Users,
+    });
+  }
+  if (Array.isArray(item.features) && item.features.length > 0) {
+    leaves.push({
+      id: `${prefixPath}:features`,
+      label: "Included points",
+      preview: `${item.features.length} items`,
+      partKey,
+      fieldKey: "features",
+      itemIndex: idx,
+      tabIndex,
+      icon: List,
+    });
+  }
+  if (typeof item.buttonLabel === "string" && item.buttonLabel.trim()) {
+    leaves.push({
+      id: `${prefixPath}:button`,
+      label: "Button",
+      preview: trimPreview(item.buttonLabel),
+      partKey,
+      fieldKey: "buttonLabel",
+      itemIndex: idx,
+      tabIndex,
+      icon: MousePointerClick,
+    });
+  }
+
+  return {
+    id: prefixPath,
+    label: titleText ? `${prefix} ${idx + 1}: ${titleText}` : `${prefix} ${idx + 1}`,
+    partKey,
+    fieldKey: "items",
+    itemIndex: idx,
+    tabIndex,
+    icon: Box,
+    children: leaves,
+  };
+}
+
+/**
+ * Produces the full hierarchical breakdown (children, sub-children, and low-level leaves)
+ * for any `smart` section so users can inspect and jump directly to every low-level piece
+ * in the Layers tree without breaking backward compatibility with smart-section JSON.
+ */
+export function getSmartSubLayers(node: ContentNode): SmartSubLayer[] {
+  if (node.type !== "smart") return [];
+  const props = node.props ?? {};
+  const kind = String(props.kind ?? "");
+  const layers: SmartSubLayer[] = [];
+
+  if (typeof props.eyebrow === "string" && props.eyebrow.trim()) {
+    layers.push({
+      id: `${node.id}::eyebrow`,
+      label: "Small badge",
+      preview: trimPreview(props.eyebrow),
+      partKey: "eyebrow",
+      fieldKey: "eyebrow",
+      icon: Tag,
+    });
+  }
+  if (typeof props.heading === "string" && props.heading.trim()) {
+    layers.push({
+      id: `${node.id}::heading`,
+      label: "Headline",
+      preview: trimPreview(props.heading),
+      partKey: "heading",
+      fieldKey: "heading",
+      icon: Heading,
+    });
+  }
+  if (typeof props.subheading === "string" && props.subheading.trim()) {
+    layers.push({
+      id: `${node.id}::subheading`,
+      label: "Subtitle",
+      preview: trimPreview(props.subheading),
+      partKey: "subheading",
+      fieldKey: "subheading",
+      icon: Text,
+    });
+  }
+  if (typeof props.text === "string" && props.text.trim()) {
+    layers.push({
+      id: `${node.id}::text`,
+      label: "Paragraph",
+      preview: trimPreview(props.text),
+      partKey: "text",
+      fieldKey: "text",
+      icon: Text,
+    });
+  }
+  if (kind === "hero" || kind === "image-text" || (typeof props.imageId === "string" && props.imageId.trim())) {
+    layers.push({
+      id: `${node.id}::image`,
+      label: "Picture",
+      preview: typeof props.imageId === "string" && props.imageId ? "Chosen" : "Optional",
+      partKey: "image",
+      fieldKey: "imageId",
+      icon: ImageIcon,
+    });
+  }
+  if (typeof props.buttonLabel === "string" && props.buttonLabel.trim()) {
+    layers.push({
+      id: `${node.id}::button`,
+      label: "Primary button",
+      preview: trimPreview(props.buttonLabel),
+      partKey: "button",
+      fieldKey: "buttonLabel",
+      icon: MousePointerClick,
+    });
+  }
+  if (typeof props.button2Label === "string" && props.button2Label.trim()) {
+    layers.push({
+      id: `${node.id}::button2`,
+      label: "Second button",
+      preview: trimPreview(props.button2Label),
+      partKey: "button2",
+      fieldKey: "button2Label",
+      icon: MousePointerClick,
+    });
+  }
+
+  if (kind === "contact-form") {
+    const formFields: SmartSubLayer[] = [];
+    if (props.showName !== false) {
+      formFields.push({
+        id: `${node.id}::form-name`,
+        label: "Name box",
+        partKey: "items",
+        fieldKey: "showName",
+        icon: Text,
+      });
+    }
+    formFields.push({
+      id: `${node.id}::form-email`,
+      label: "Email box (always included)",
+      partKey: "items",
+      fieldKey: "heading",
+      icon: Text,
+    });
+    if (props.showPhone) {
+      formFields.push({
+        id: `${node.id}::form-phone`,
+        label: "Phone box",
+        partKey: "items",
+        fieldKey: "showPhone",
+        icon: Text,
+      });
+    }
+    formFields.push({
+      id: `${node.id}::form-message`,
+      label: "Message box",
+      partKey: "items",
+      fieldKey: "submitLabel",
+      icon: MessageSquare,
+    });
+    formFields.push({
+      id: `${node.id}::form-submit`,
+      label: "Send button",
+      preview: trimPreview(props.submitLabel ?? props.buttonLabel ?? "Send message"),
+      partKey: "items",
+      fieldKey: "submitLabel",
+      icon: MousePointerClick,
+    });
+    layers.push({
+      id: `${node.id}::form-fields`,
+      label: "Form fields",
+      partKey: "items",
+      fieldKey: "showName",
+      icon: Layers,
+      children: formFields,
+    });
+  }
+
+  if (Array.isArray(props.tabs) && props.tabs.length > 0) {
+    const rawTabs = props.tabs as Array<Record<string, unknown>>;
+    const tabChildren: SmartSubLayer[] = rawTabs.map((tab, tIdx) => {
+      const tabItems = Array.isArray(tab.items) ? (tab.items as Array<Record<string, unknown>>) : [];
+      return {
+        id: `${node.id}::tab-${tIdx}`,
+        label: `Tab ${tIdx + 1}: ${String(tab.label ?? `Category ${tIdx + 1}`)}`,
+        partKey: `tab-${tIdx}`,
+        fieldKey: "tabs",
+        tabIndex: tIdx,
+        icon: Layers,
+        children: tabItems.map((item, idx) =>
+          buildItemSubLayers(item, idx, kind, `${node.id}::tab-${tIdx}::item-${idx}`, tIdx),
+        ),
+      };
+    });
+    layers.push({
+      id: `${node.id}::tabs`,
+      label: "Category tabs",
+      partKey: "tabs",
+      fieldKey: "tabs",
+      icon: Layers,
+      children: tabChildren,
+    });
+  } else if (Array.isArray(props.items) && props.items.length > 0) {
+    const rawItems = props.items as Array<Record<string, unknown>>;
+    layers.push({
+      id: `${node.id}::items`,
+      label: itemGroupLabel(kind),
+      preview: `${rawItems.length}`,
+      partKey: "items",
+      fieldKey: "items",
+      icon: Layers,
+      children: rawItems.map((item, idx) =>
+        buildItemSubLayers(item, idx, kind, `${node.id}::item-${idx}`),
+      ),
+    });
+  }
+
+  return layers;
 }

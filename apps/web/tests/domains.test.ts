@@ -19,6 +19,7 @@ import { screenDomain } from "@/lib/domains/protected";
 import {
   caaRecords,
   cnameRecord,
+  extractHostnameLabel,
   relativeName,
   verificationName,
   verificationRecord,
@@ -169,6 +170,13 @@ describe("domain input", () => {
     expect(result.domain.hostname).toBe("shop.example.co.uk");
     expect(result.domain.suggestedLabel).toBe("shop");
     expect(result.domain.sld).toBe("example");
+
+    const nested = normalizeDomainInput("app.eu.rosebakery.com");
+    expect(nested.ok).toBe(true);
+    if (!nested.ok) return;
+    expect(nested.domain.registrable).toBe("rosebakery.com");
+    expect(nested.domain.hostname).toBe("app.eu.rosebakery.com");
+    expect(nested.domain.suggestedLabel).toBe("app.eu");
   });
 
   it("keeps a bare domain and its punycode form", () => {
@@ -200,15 +208,22 @@ describe("domain input", () => {
   it("maps labels and sibling addresses", () => {
     expect(hostnameForLabel("@", "example.com")).toBe("example.com");
     expect(hostnameForLabel("www", "example.com")).toBe("www.example.com");
+    expect(hostnameForLabel("a.b", "example.com")).toBe("a.b.example.com");
     expect(hostnameLabel("www.example.com", "example.com")).toBe("www");
     expect(hostnameLabel("example.com", "example.com")).toBe("@");
-    expect(hostnameLabel("a.b.example.com", "example.com")).toBeNull();
+    expect(hostnameLabel("a.b.example.com", "example.com")).toBe("a.b");
     expect(otherForm("www.example.com", "example.com")).toBe("example.com");
     expect(otherForm("example.com", "example.com")).toBe("www.example.com");
     expect(otherForm("shop.example.com", "example.com")).toBeNull();
+    expect(otherForm("a.b.example.com", "example.com")).toBeNull();
     expect(isValidHostnameLabel("shop")).toBe(true);
+    expect(isValidHostnameLabel("app.eu")).toBe(true);
     expect(isValidHostnameLabel("mail")).toBe(false);
     expect(isValidHostnameLabel("_geton-verify")).toBe(false);
+    expect(isValidHostnameLabel("_geton-verify.shop")).toBe(false);
+    expect(extractHostnameLabel("https://Shop.Example.com/store", "example.com")).toBe("shop");
+    expect(extractHostnameLabel("app.eu.example.com", "example.com")).toBe("app.eu");
+    expect(extractHostnameLabel("example.com", "example.com")).toBe("@");
   });
 });
 

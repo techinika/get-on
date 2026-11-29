@@ -289,7 +289,7 @@ function renderVideoEmbedUrl(raw: string): { kind: "iframe" | "video"; url: stri
   return null;
 }
 
-function SmartBlock({
+const SmartBlock = React.memo(function SmartBlock({
   type,
   props,
   ctx,
@@ -333,10 +333,10 @@ function SmartBlock({
         data-gs-tone={tone || undefined}
       >
         <div className="gs-container">
-          {eyebrow ? <p className="gs-badge">{eyebrow}</p> : null}
-          {heading ? <h2 style={{ fontSize: "clamp(1.5rem, 2.5vw, 2.25rem)" }}>{heading}</h2> : null}
-          {subheading ? <p style={{ fontSize: "1.125rem", opacity: 0.85, maxWidth: "60ch" }}>{subheading}</p> : null}
-          {text ? <p style={{ maxWidth: "65ch" }}>{text}</p> : null}
+          {eyebrow ? <p className="gs-badge" data-gs-part="eyebrow">{eyebrow}</p> : null}
+          {heading ? <h2 data-gs-part="heading" style={{ fontSize: "clamp(1.5rem, 2.5vw, 2.25rem)" }}>{heading}</h2> : null}
+          {subheading ? <p data-gs-part="subheading" style={{ fontSize: "1.125rem", opacity: 0.85, maxWidth: "60ch" }}>{subheading}</p> : null}
+          {text ? <p data-gs-part="text" style={{ maxWidth: "65ch" }}>{text}</p> : null}
           {ctx?.contactEnabled === false && ctx.mode === "editor" ? (
             <p className="gs-card" style={{ maxWidth: 560, marginTop: 16 }}>
               Enable the Contact forms plugin to start receiving visitor messages from this form.
@@ -358,12 +358,12 @@ function SmartBlock({
     (typeof props.button2Label === "string" && props.button2Label) ? (
       <div className="gs-hero-actions" style={{ marginTop: 20, display: "flex", gap: 12, flexWrap: "wrap" }}>
         {typeof props.buttonLabel === "string" && props.buttonLabel ? (
-          <a href={resolveLinkHref(props.buttonLink, ctx)} className="gs-btn">
+          <a href={resolveLinkHref(props.buttonLink, ctx)} data-gs-part="button" className="gs-btn">
             {props.buttonLabel}
           </a>
         ) : null}
         {typeof props.button2Label === "string" && props.button2Label ? (
-          <a href={resolveLinkHref(props.button2Link, ctx)} className="gs-btn gs-btn--secondary">
+          <a href={resolveLinkHref(props.button2Link, ctx)} data-gs-part="button2" className="gs-btn gs-btn--secondary">
             {props.button2Label}
           </a>
         ) : null}
@@ -383,15 +383,15 @@ function SmartBlock({
         <div className="gs-container">
           <div className="gs-split-feature" data-gs-reverse={reverse ? "true" : undefined}>
             {img ? (
-              <div className="gs-split-media">
+              <div className="gs-split-media" data-gs-part="image">
                 <img src={img.src} alt={img.alt ?? heading ?? ""} />
               </div>
             ) : null}
             <div>
-              {eyebrow ? <p className="gs-badge">{eyebrow}</p> : null}
-              {heading ? <h2 style={{ fontSize: "clamp(1.5rem, 2.5vw, 2.25rem)" }}>{heading}</h2> : null}
-              {subheading ? <p style={{ fontSize: "1.125rem", opacity: 0.85 }}>{subheading}</p> : null}
-              {text ? <p style={{ maxWidth: "60ch" }}>{text}</p> : null}
+              {eyebrow ? <p className="gs-badge" data-gs-part="eyebrow">{eyebrow}</p> : null}
+              {heading ? <h2 data-gs-part="heading" style={{ fontSize: "clamp(1.5rem, 2.5vw, 2.25rem)" }}>{heading}</h2> : null}
+              {subheading ? <p data-gs-part="subheading" style={{ fontSize: "1.125rem", opacity: 0.85 }}>{subheading}</p> : null}
+              {text ? <p data-gs-part="text" style={{ maxWidth: "60ch" }}>{text}</p> : null}
               {actions}
             </div>
           </div>
@@ -411,10 +411,10 @@ function SmartBlock({
       >
         <div className="gs-container">
           <div className="gs-card" style={{ maxWidth: 680, marginInline: "auto", padding: 28 }}>
-            {eyebrow ? <p className="gs-badge">{eyebrow}</p> : null}
-            {heading ? <h2 style={{ fontSize: "clamp(1.5rem, 2.5vw, 2.1rem)" }}>{heading}</h2> : null}
-            {subheading ? <p style={{ opacity: 0.85, margin: "0 0 8px" }}>{subheading}</p> : null}
-            {text ? <p style={{ margin: 0 }}>{text}</p> : null}
+            {eyebrow ? <p className="gs-badge" data-gs-part="eyebrow">{eyebrow}</p> : null}
+            {heading ? <h2 data-gs-part="heading" style={{ fontSize: "clamp(1.5rem, 2.5vw, 2.1rem)" }}>{heading}</h2> : null}
+            {subheading ? <p data-gs-part="subheading" style={{ opacity: 0.85, margin: "0 0 8px" }}>{subheading}</p> : null}
+            {text ? <p data-gs-part="text" style={{ margin: 0 }}>{text}</p> : null}
             <NewsletterClient
               buttonLabel={typeof props.buttonLabel === "string" ? props.buttonLabel : "Subscribe"}
               placeholder={typeof props.placeholder === "string" ? props.placeholder : "you@example.com"}
@@ -464,27 +464,27 @@ function SmartBlock({
           <div className="gs-hero-grid">
             {layout === "card-over-image" ? (
               <>
-                <div className="gs-hero-media">
+                <div className="gs-hero-media" data-gs-part="image">
                   <img src={img.src} alt={img.alt ?? heading ?? ""} />
                 </div>
                 <div className="gs-hero-copy">
-                  {eyebrow ? <p className="gs-badge">{eyebrow}</p> : null}
-                  {heading ? <h1 style={{ fontSize: "clamp(2rem, 4vw, 3.25rem)" }}>{heading}</h1> : null}
-                  {subheading ? <p style={{ fontSize: "1.125rem", opacity: 0.85, maxWidth: "60ch" }}>{subheading}</p> : null}
-                  {text ? <p style={{ maxWidth: "65ch" }}>{text}</p> : null}
+                  {eyebrow ? <p className="gs-badge" data-gs-part="eyebrow">{eyebrow}</p> : null}
+                  {heading ? <h1 data-gs-part="heading" style={{ fontSize: "clamp(2rem, 4vw, 3.25rem)" }}>{heading}</h1> : null}
+                  {subheading ? <p data-gs-part="subheading" style={{ fontSize: "1.125rem", opacity: 0.85, maxWidth: "60ch" }}>{subheading}</p> : null}
+                  {text ? <p data-gs-part="text" style={{ maxWidth: "65ch" }}>{text}</p> : null}
                   {actions}
                 </div>
               </>
             ) : (
               <>
                 <div className="gs-hero-copy">
-                  {eyebrow ? <p className="gs-badge">{eyebrow}</p> : null}
-                  {heading ? <h1 style={{ fontSize: "clamp(2rem, 4vw, 3.25rem)" }}>{heading}</h1> : null}
-                  {subheading ? <p style={{ fontSize: "1.125rem", opacity: 0.85, maxWidth: "60ch" }}>{subheading}</p> : null}
-                  {text ? <p style={{ maxWidth: "65ch" }}>{text}</p> : null}
+                  {eyebrow ? <p className="gs-badge" data-gs-part="eyebrow">{eyebrow}</p> : null}
+                  {heading ? <h1 data-gs-part="heading" style={{ fontSize: "clamp(2rem, 4vw, 3.25rem)" }}>{heading}</h1> : null}
+                  {subheading ? <p data-gs-part="subheading" style={{ fontSize: "1.125rem", opacity: 0.85, maxWidth: "60ch" }}>{subheading}</p> : null}
+                  {text ? <p data-gs-part="text" style={{ maxWidth: "65ch" }}>{text}</p> : null}
                   {actions}
                 </div>
-                <div className="gs-hero-media">
+                <div className="gs-hero-media" data-gs-part="image">
                   <img src={img.src} alt={img.alt ?? heading ?? ""} />
                 </div>
               </>
@@ -492,20 +492,21 @@ function SmartBlock({
           </div>
         ) : (
           <div className={type === "hero" ? "gs-hero-copy" : undefined}>
-            {eyebrow ? <p className="gs-badge">{eyebrow}</p> : null}
+            {eyebrow ? <p className="gs-badge" data-gs-part="eyebrow">{eyebrow}</p> : null}
             {heading ? (
               type === "hero" ? (
-                <h1 style={{ fontSize: "clamp(2rem, 4.4vw, 3.5rem)" }}>{heading}</h1>
+                <h1 data-gs-part="heading" style={{ fontSize: "clamp(2rem, 4.4vw, 3.5rem)" }}>{heading}</h1>
               ) : (
-                <h2 style={{ fontSize: "clamp(1.5rem, 2.5vw, 2.25rem)" }}>{heading}</h2>
+                <h2 data-gs-part="heading" style={{ fontSize: "clamp(1.5rem, 2.5vw, 2.25rem)" }}>{heading}</h2>
               )
             ) : null}
             {subheading ? (
-              <p style={{ fontSize: "1.125rem", opacity: 0.85, maxWidth: "60ch" }}>{subheading}</p>
+              <p data-gs-part="subheading" style={{ fontSize: "1.125rem", opacity: 0.85, maxWidth: "60ch" }}>{subheading}</p>
             ) : null}
-            {text ? <p style={{ maxWidth: "65ch" }}>{text}</p> : null}
+            {text ? <p data-gs-part="text" style={{ maxWidth: "65ch" }}>{text}</p> : null}
             {img ? (
               <img
+                data-gs-part="image"
                 src={img.src}
                 alt={img.alt ?? heading ?? ""}
                 style={{ width: "100%", maxHeight: 420, objectFit: "cover", borderRadius: "var(--s-radius)", marginTop: 20 }}
@@ -516,21 +517,32 @@ function SmartBlock({
         )}
 
         {resolvedTabs.length > 0 ? (
-          <TabbedItemsClient tabs={resolvedTabs} layout={layout || undefined} />
+          <div data-gs-part="tabs">
+            <TabbedItemsClient tabs={resolvedTabs} layout={layout || undefined} />
+          </div>
         ) : type === "faq" && resolvedItems.length > 0 ? (
-          <FaqAccordionClient items={resolvedItems} />
+          <div data-gs-part="items">
+            <FaqAccordionClient items={resolvedItems} />
+          </div>
         ) : type === "before-after" && resolvedItems.length > 0 ? (
-          <BeforeAfterClient items={resolvedItems} />
+          <div data-gs-part="items">
+            <BeforeAfterClient items={resolvedItems} />
+          </div>
         ) : hasBillingToggle ? (
-          <PricingToggleClient items={resolvedItems} layout={layout || undefined} />
+          <div data-gs-part="items">
+            <PricingToggleClient items={resolvedItems} layout={layout || undefined} />
+          </div>
         ) : isExpandable && resolvedItems.length > 0 ? (
-          <ExpandableCardsClient items={resolvedItems} layout={layout || undefined} />
+          <div data-gs-part="items">
+            <ExpandableCardsClient items={resolvedItems} layout={layout || undefined} />
+          </div>
         ) : resolvedItems.length > 0 ? (
-          <div className="gs-grid" data-gs-layout={layout || undefined} style={{ marginTop: 24 }}>
+          <div className="gs-grid" data-gs-part="items" data-gs-layout={layout || undefined} style={{ marginTop: 24 }}>
             {resolvedItems.map((item, idx) => (
               <div
                 key={idx}
                 className="gs-card"
+                data-gs-part={`item-${idx}`}
                 data-gs-highlighted={item.highlighted ? "true" : undefined}
               >
                 {renderCardMeta(item, idx)}
@@ -541,9 +553,9 @@ function SmartBlock({
       </div>
     </section>
   );
-}
+});
 
-function NodeView({
+const NodeView = React.memo(function NodeView({
   node,
   ctx,
   classMap,
@@ -705,7 +717,7 @@ function NodeView({
     default:
       return <div {...commonProps} />;
   }
-}
+}, (prev, next) => prev.node === next.node && prev.ctx === next.ctx);
 
 export function RenderPage({
   content,
@@ -751,7 +763,10 @@ export function RenderPageV5({
   reportHref?: string;
   ctx?: RenderContext;
 }) {
-  const compiled = compileStyles(content.root, { customCss: content.css });
+  const compiled = React.useMemo(
+    () => compileStyles(content.root, { customCss: content.css }),
+    [content.root, content.css],
+  );
   return (
     <div className="gs-page">
       {header}

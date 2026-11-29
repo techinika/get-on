@@ -85,9 +85,7 @@ export function normalizeDomainInput(input: string): NormalizeResult {
 
   const subdomain = parsed.subdomain || null;
   const suggestedLabel =
-    subdomain && !subdomain.includes(".") && !BLOCKED_LABELS.has(subdomain)
-      ? subdomain
-      : null;
+    subdomain && isValidHostnameLabel(subdomain) ? subdomain : null;
 
   return {
     ok: true,
@@ -129,8 +127,11 @@ export function isPlatformHost(hostname: string, rootDomain: string): boolean {
 export function isValidHostnameLabel(label: string): boolean {
   const value = label.trim().toLowerCase();
   if (value === "@") return true;
-  if (!LABEL.test(value)) return false;
-  return !BLOCKED_LABELS.has(value);
+  if (!value || value.length > 190) return false;
+  const parts = value.split(".");
+  if (!parts.every((part) => LABEL.test(part))) return false;
+  if (BLOCKED_LABELS.has(value)) return false;
+  return !parts.some((part) => part === "_geton-verify" || part === "localhost");
 }
 
 export function hostnameForLabel(label: string, registrable: string): string {
@@ -148,7 +149,7 @@ export function hostnameLabel(
   if (host === domain) return "@";
   if (!host.endsWith(`.${domain}`)) return null;
   const prefix = host.slice(0, -(domain.length + 1));
-  return prefix.includes(".") ? null : prefix;
+  return prefix && isValidHostnameLabel(prefix) ? prefix : null;
 }
 
 export function otherForm(hostname: string, registrable: string): string | null {

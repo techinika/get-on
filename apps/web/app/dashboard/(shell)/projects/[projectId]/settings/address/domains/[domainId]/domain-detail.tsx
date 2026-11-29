@@ -23,6 +23,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/toast";
 import {
+  extractHostnameLabel,
   recordFullName,
   relativeName,
   verificationRecord,
@@ -155,9 +156,16 @@ export function DomainDetail({
   const [savingRedirect, setSavingRedirect] = useState(false);
   const [autoPublish, setAutoPublish] = useState(initialAutoPublish);
   const [savingAutoPublish, setSavingAutoPublish] = useState(false);
+  const initialCustomSubdomain =
+    hosts.length === 0 && domain.displayName !== domain.registrable
+      ? (() => {
+          const parsed = extractHostnameLabel(domain.displayName, domain.registrable);
+          return parsed && parsed !== "@" && parsed !== "www" ? parsed : "";
+        })()
+      : "";
   const [addOpen, setAddOpen] = useState(false);
   const [addChoice, setAddChoice] = useState<"other" | "custom">("other");
-  const [addLabel, setAddLabel] = useState("");
+  const [addLabel, setAddLabel] = useState(initialCustomSubdomain);
   const [addMode, setAddMode] = useState<"prepare_first" | "switch_now">("prepare_first");
   const [removeHost, setRemoveHost] = useState<DomainHostname | null>(null);
 
@@ -238,9 +246,11 @@ export function DomainDetail({
 
   async function addAddress() {
     const label =
-      addChoice === "other" ? otherForm : addLabel.trim().toLowerCase();
+      addChoice === "other"
+        ? otherForm
+        : extractHostnameLabel(addLabel, domain.registrable);
     if (!label) {
-      setError("Enter the name you want to use.");
+      setError("Enter the subdomain you want to use, such as shop or app.eu.");
       return;
     }
     setBusy("add");
@@ -888,19 +898,27 @@ export function DomainDetail({
               onChange={() => setAddChoice("custom")}
               className="h-[20px] w-[20px] accent-primary"
             />
-            <span className="text-sm font-semibold text-text">A different name</span>
+            <span className="text-sm font-semibold text-text">Use my own subdomain</span>
           </label>
         </div>
         {addChoice === "custom" ? (
-          <div className="mt-3 flex items-center gap-1">
-            <Input
-              value={addLabel}
-              onChange={(event) => setAddLabel(event.target.value)}
-              aria-label="Name"
-              placeholder="shop"
-              className="max-w-[180px]"
-            />
-            <span className="text-sm text-text-muted">.{domain.registrable}</span>
+          <div className="mt-3">
+            <div className="flex items-center gap-1">
+              <Input
+                value={addLabel}
+                onChange={(event) => setAddLabel(event.target.value)}
+                aria-label="Subdomain"
+                placeholder="shop or app.eu"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+                className="max-w-[200px]"
+              />
+              <span className="text-sm text-text-muted">.{domain.registrable}</span>
+            </div>
+            <p className="mt-2 text-xs text-text-muted">
+              Only this subdomain will be configured. Everything else on {domain.registrable} is left to you.
+            </p>
           </div>
         ) : null}
         <p className="mt-5 text-sm font-semibold text-text">How do you want to switch?</p>

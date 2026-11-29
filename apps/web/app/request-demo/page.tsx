@@ -5,7 +5,6 @@ import { DemoEyebrow, DemoForm, DemoReassuranceChips, DemoSteps } from "./demo-f
 import { createTimeToken } from "@/lib/spam";
 import { createClient } from "@/lib/supabase/server";
 import env from "@/lib/env";
-import { AnalyticsLoader } from "@/components/analytics";
 
 export const metadata: Metadata = {
   title: "Request a demo",
@@ -103,7 +102,6 @@ export default async function RequestDemoPage({
         </section>
       </main>
       <LandingFooter />
-      <AnalyticsLoader />
     </>
   );
 }

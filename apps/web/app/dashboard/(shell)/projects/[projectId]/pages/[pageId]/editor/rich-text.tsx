@@ -9,12 +9,22 @@ import { richTextFromPlain, sanitizeRichText, type ContentNode } from "@get-on/b
 import { cn } from "@/lib/utils";
 import { useEditorStore } from "@/lib/editor/v5-store";
 
+function isSafeLinkHref(href: string): boolean {
+  const value = href.trim();
+  if (!value) return true;
+  if (value.startsWith("/") || value.startsWith("#")) return true;
+  return /^(https?:\/\/|mailto:|tel:)/i.test(value);
+}
+
 export function RichTextEditor({ node, compact = false }: { node: ContentNode; compact?: boolean }) {
   const updateProps = useEditorStore((state) => state.updateProps);
   const [initial] = React.useState(
     () => (node.props?.rich as object | undefined) ?? richTextFromPlain(String(node.props?.text ?? "")),
   );
   const lastEmitted = React.useRef(JSON.stringify(initial));
+  const [linkOpen, setLinkOpen] = React.useState(false);
+  const [linkDraft, setLinkDraft] = React.useState("");
+  const [linkError, setLinkError] = React.useState<string | null>(null);
 
   const editor = useEditor({
     immediatelyRender: false,
@@ -50,6 +60,24 @@ export function RichTextEditor({ node, compact = false }: { node: ContentNode; c
 
   if (!editor) return <div className="h-20 rounded-input border border-border bg-surface-muted" />;
 
+  function applyLink() {
+    if (!editor) return;
+    const trimmed = linkDraft.trim();
+    if (!trimmed) {
+      editor.chain().focus().unsetLink().run();
+      setLinkOpen(false);
+      setLinkError(null);
+      return;
+    }
+    if (!isSafeLinkHref(trimmed)) {
+      setLinkError("Use https://, http://, mailto:, tel:, /, or #.");
+      return;
+    }
+    editor.chain().focus().setLink({ href: trimmed }).run();
+    setLinkOpen(false);
+    setLinkError(null);
+  }
+
   return (
     <div>
       <div className="mb-1 flex flex-wrap items-center gap-1">
@@ -70,18 +98,84 @@ export function RichTextEditor({ node, compact = false }: { node: ContentNode; c
         </ToolButton>
         <ToolButton
           label="Link"
-          active={editor.isActive("link")}
+          active={editor.isActive("link") || linkOpen}
           onClick={() => {
+            if (linkOpen) {
+              setLinkOpen(false);
+              setLinkError(null);
+              return;
+            }
             const previous = editor.getAttributes("link").href as string | undefined;
-            const href = window.prompt("Link address", previous ?? "https://");
-            if (href === null) return;
-            if (!href.trim()) editor.chain().focus().unsetLink().run();
-            else editor.chain().focus().setLink({ href: href.trim() }).run();
+            setLinkDraft(previous ?? "https://");
+            setLinkError(null);
+            setLinkOpen(true);
           }}
         >
           <LinkIcon size={15} />
         </ToolButton>
       </div>
+      {linkOpen ? (
+        <div className="mb-2 space-y-1.5 rounded-input border border-border bg-surface-muted p-2">
+          <label htmlFor={`link-href-${node.id}`} className="block text-[11px] font-semibold text-text">
+            Link address
+          </label>
+          <input
+            id={`link-href-${node.id}`}
+            type="url"
+            value={linkDraft}
+            autoFocus
+            onChange={(event) => {
+              setLinkDraft(event.target.value);
+              if (linkError) setLinkError(null);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                applyLink();
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                setLinkOpen(false);
+                setLinkError(null);
+              }
+            }}
+            placeholder="https://example.com or /contact"
+            className="h-8 w-full rounded-input border border-border bg-surface px-2 text-xs text-text outline-none focus:border-primary"
+          />
+          {linkError ? <p className="text-[11px] text-danger-text">{linkError}</p> : null}
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={applyLink}
+              className="h-7 rounded-input bg-primary px-2.5 text-[11px] font-semibold text-on-primary"
+            >
+              Apply
+            </button>
+            {editor.isActive("link") ? (
+              <button
+                type="button"
+                onClick={() => {
+                  editor.chain().focus().unsetLink().run();
+                  setLinkOpen(false);
+                  setLinkError(null);
+                }}
+                className="h-7 rounded-input border border-border bg-surface px-2 text-[11px] font-semibold text-danger-text hover:bg-surface-muted"
+              >
+                Remove
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => {
+                setLinkOpen(false);
+                setLinkError(null);
+              }}
+              className="ml-auto h-7 rounded-input border border-border bg-surface px-2 text-[11px] font-semibold text-text hover:bg-surface-muted"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : null}
       <EditorContent editor={editor} />
     </div>
   );

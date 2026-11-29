@@ -7,7 +7,6 @@ import { TemplateGallery } from "@/components/templates/template-gallery";
 import { buttonVariants } from "@/components/ui/button";
 import { ToastProvider } from "@/components/ui/toast";
 import { templatesForPlan } from "@/lib/templates/catalog";
-import { AnalyticsLoader } from "@/components/analytics";
 
 export const metadata: Metadata = {
   title: "Website templates",
@@ -53,7 +52,6 @@ export default function PublicTemplatesPage() {
           </ToastProvider>
         </section>
       </main>
-      <AnalyticsLoader />
       <LandingFooter />
     </>
   );
