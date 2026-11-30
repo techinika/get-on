@@ -6,8 +6,12 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/components/ui/toast";
+import { InfoBox } from "@/components/app/info-box";
 import { RequestApprovalLink } from "@/components/admin/request-approval-link";
-import type { DomainDiagnosticReport } from "@/lib/domains/service";
+import type {
+  DomainDiagnosticReport,
+  DomainValidationReport,
+} from "@/lib/domains/service";
 import {
   approveDomainAction,
   deleteProviderHostnameAction,
@@ -20,6 +24,7 @@ import {
   restorePlanLapseAction,
   retryHostnameAction,
   simulatePlanLapseAction,
+  validateDomainAdminAction,
 } from "../actions";
 
 export function AdminDomainActions({
@@ -52,6 +57,7 @@ export function AdminDomainActions({
     report?: DomainDiagnosticReport;
     error?: string;
   } | null>(null);
+  const [validation, setValidation] = useState<DomainValidationReport | null>(null);
   const [rejectOpen, setRejectOpen] = useState(false);
   const [reason, setReason] = useState("");
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -85,6 +91,25 @@ export function AdminDomainActions({
   return (
     <div className="mt-4">
       <div className="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          variant={status === "live" ? "secondary" : "primary"}
+          loading={busy === "validate"}
+          loadingLabel="Validating & fixing..."
+          onClick={() =>
+            void run(
+              "validate",
+              async () => {
+                const result = await validateDomainAdminAction(domainId);
+                if (result.ok) setValidation(result.report);
+                return result;
+              },
+              "Domain validated",
+            )
+          }
+        >
+          Validate &amp; fix domain
+        </Button>
         <Button
           type="button"
           variant="secondary"
@@ -195,6 +220,35 @@ export function AdminDomainActions({
         ) : null}
       </div>
       {error ? <p className="mt-2 text-sm text-danger-text" role="alert">{error}</p> : null}
+
+      {validation ? (
+        <section className="mt-5 grid gap-3">
+          <InfoBox variant={validation.issues.length === 0 ? "success" : "info"}>
+            <p className="font-semibold">
+              Validation complete · Status: {validation.domain.status} ({validation.summary.liveCount}/{validation.summary.checkedHostnames} live)
+            </p>
+            {validation.fixed.length > 0 ? (
+              <ul className="mt-2 grid gap-1">
+                {validation.fixed.map((item) => (
+                  <li key={item}>Fixed: {item}</li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-1">No automatic repairs were needed.</p>
+            )}
+          </InfoBox>
+          {validation.issues.length > 0 ? (
+            <InfoBox variant="warning">
+              <p className="font-semibold">Remaining issues</p>
+              <ul className="mt-1 grid gap-1">
+                {validation.issues.map((item) => (
+                  <li key={item}>• {item}</li>
+                ))}
+              </ul>
+            </InfoBox>
+          ) : null}
+        </section>
+      ) : null}
 
       {diagnostic && diagnostic.ok && diagnostic.report ? (
         <section className="mt-6">

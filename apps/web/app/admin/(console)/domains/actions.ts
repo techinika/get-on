@@ -15,14 +15,21 @@ import {
   restorePlanLapse,
   retryHostname,
   simulatePlanLapse,
+  validateAllDomains,
+  validateDomain,
+  type AdminBatchValidationSummary,
 } from "@/lib/domains/admin-actions";
-import type { DomainDiagnosticReport } from "@/lib/domains/service";
+import type {
+  DomainDiagnosticReport,
+  DomainValidationReport,
+} from "@/lib/domains/service";
 
 export type AdminDomainResult = { ok: true } | { ok: false; error: string };
 
 function refresh(domainId: string) {
   revalidatePath("/admin/domains");
   revalidatePath(`/admin/domains/${domainId}`);
+  revalidatePath("/dashboard/domains");
 }
 
 function failed(error: unknown): { ok: false; error: string } {
@@ -66,6 +73,67 @@ export async function diagnoseDomainAction(domainId: string): Promise<{
   });
   refresh(domainId);
   return { ok: true, report };
+}
+
+export async function validateDomainAdminAction(domainId: string): Promise<
+  | { ok: true; report: DomainValidationReport }
+  | { ok: false; error: string }
+> {
+  await requireStaffAction("domain.recheck");
+  let report: DomainValidationReport;
+  try {
+    const result = await validateDomain(domainId);
+    if (!result.ok) return { ok: false, error: result.error };
+    report = result.report;
+  } catch (error) {
+    return failed(error);
+  }
+  await recordStaffAction({
+    action: "domain.recheck",
+    targetType: "domain",
+    targetId: domainId,
+    details: {
+      fixedCount: report.summary.fixedCount,
+      issueCount: report.summary.issueCount,
+      status: report.domain.status,
+    },
+  });
+  refresh(domainId);
+  return { ok: true, report };
+}
+
+export async function validateAllDomainsAction(
+  scope: "all" | "issues" = "all",
+): Promise<
+  | { ok: true; summary: AdminBatchValidationSummary }
+  | { ok: false; error: string }
+> {
+  await requireStaffAction("domain.recheck");
+  let summary: AdminBatchValidationSummary;
+  try {
+    const result = await validateAllDomains({
+      scope: scope === "issues" ? "issues" : "all",
+    });
+    if (!result.ok) return { ok: false, error: result.error };
+    summary = result.summary;
+  } catch (error) {
+    return failed(error);
+  }
+  await recordStaffAction({
+    action: "domain.recheck",
+    targetType: "domain_batch",
+    targetId: scope === "issues" ? "issues" : "all",
+    details: {
+      total: summary.total,
+      live: summary.live,
+      fixedDomains: summary.fixedDomains,
+      domainsWithIssues: summary.domainsWithIssues,
+      failed: summary.failed,
+    },
+  });
+  revalidatePath("/admin/domains");
+  revalidatePath("/dashboard/domains");
+  return { ok: true, summary };
 }
 
 export async function retryHostnameAction(hostnameId: string): Promise<AdminDomainResult> {

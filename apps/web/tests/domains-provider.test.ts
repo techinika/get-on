@@ -227,6 +227,78 @@ describe("cloudflare hostname provider", () => {
     });
     await expect(provider.checkSetup()).resolves.toEqual({ ok: true, problems: [] });
   });
+
+  it("omits ownershipTxt when Cloudflare clears the verification value", async () => {
+    const fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          success: true,
+          result: {
+            id: "cf-1",
+            hostname: "www.example.com",
+            status: "active",
+            ssl: { status: "active" },
+            ownership_verification: {
+              type: "txt",
+              name: "_cf-custom-hostname.www.example.com",
+              value: "",
+            },
+          },
+        }),
+        { status: 200 },
+      ),
+    );
+    const provider = new CloudflareHostnameProvider(cloudflareConfig, {
+      fetch: fetch as typeof globalThis.fetch,
+      sleep: async () => {},
+    });
+    const hostname = await provider.getHostname("cf-1");
+    expect(hostname?.ownershipTxt).toBeNull();
+  });
+
+  it("finds an existing custom hostname by exact hostname", async () => {
+    const fetch = vi.fn(async (url: string | URL | Request) => {
+      expect(String(url)).toContain(
+        "/zones/zone/custom_hostnames?hostname=www.example.com",
+      );
+      return new Response(
+        JSON.stringify({
+          success: true,
+          result: [
+            {
+              id: "cf-existing",
+              hostname: "www.example.com",
+              status: "active",
+              ssl: { status: "active" },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    });
+    const provider = new CloudflareHostnameProvider(cloudflareConfig, {
+      fetch: fetch as typeof globalThis.fetch,
+      sleep: async () => {},
+    });
+    await expect(
+      provider.findHostname("WWW.Example.com", "switch_now"),
+    ).resolves.toMatchObject({
+      id: "cf-existing",
+      hostname: "www.example.com",
+      status: "active",
+    });
+
+    const emptyFetch = vi.fn(async () =>
+      new Response(JSON.stringify({ success: true, result: [] }), { status: 200 }),
+    );
+    const emptyProvider = new CloudflareHostnameProvider(cloudflareConfig, {
+      fetch: emptyFetch as typeof globalThis.fetch,
+      sleep: async () => {},
+    });
+    await expect(
+      emptyProvider.findHostname("missing.example.com"),
+    ).resolves.toBeNull();
+  });
 });
 
 function dohFetch(answer: unknown, status = 200) {

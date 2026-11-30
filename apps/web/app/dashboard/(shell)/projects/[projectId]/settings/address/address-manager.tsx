@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ExternalLink, Globe2, Share2 } from "lucide-react";
@@ -13,6 +13,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/toast";
 import type { Domain, DomainHostname } from "@/lib/domains/types";
+import type { DomainValidationReport } from "@/lib/domains/service";
 import { DomainStatusBadge, HostnameStatusBadge } from "./address-status";
 import {
   checkDomainAction,
@@ -21,6 +22,7 @@ import {
   removeDomainAction,
   saveAddressOptionsAction,
   setMainAddressAction,
+  validateDomainAction,
 } from "./actions";
 
 function statusLine(domain: Domain, hosts: DomainHostname[]): string {
@@ -28,7 +30,18 @@ function statusLine(domain: Domain, hosts: DomainHostname[]): string {
     return "Waiting for you to add the verification record.";
   }
   if (domain.status === "verified") return "Choose the address people will use.";
-  if (domain.status === "connecting") return "Waiting for the connection record.";
+  if (domain.status === "connecting") {
+    if (hosts.some((host) => host.status === "active")) {
+      return "DNS and HTTPS are ready. Finishing final connection check.";
+    }
+    if (hosts.some((host) => host.cnameSeen)) {
+      return "Connection record found. Preparing secure padlock (HTTPS).";
+    }
+    if (hosts.some((host) => host.status === "ready_to_switch")) {
+      return "Ready to switch. Add the connection record to go live.";
+    }
+    return "Waiting for the connection record.";
+  }
   if (domain.status === "live") {
     const main = hosts.find((host) => host.role === "main" && host.status === "live");
     return main ? "Your website is live on this domain." : "Connected. We are finishing the setup.";
@@ -69,6 +82,9 @@ export function AddressManager({
   const [detachId, setDetachId] = useState<string | null>(null);
   const [redirect, setRedirectChoice] = useState(redirectFreeAddress);
   const [savingRedirect, setSavingRedirect] = useState(false);
+  const [validationByDomain, setValidationByDomain] = useState<
+    Record<string, DomainValidationReport>
+  >({});
 
   const mainHost = hostnames.find(
     (host) => host.role === "main" && host.status === "live",
@@ -79,6 +95,39 @@ export function AddressManager({
   );
   const atLimit = countedDomains.length >= limit;
   const connectHref = `/dashboard/projects/${projectId}/settings/address/connect`;
+
+  const connectingKey = domains
+    .filter(
+      (domain) =>
+        domain.status === "connecting" &&
+        hostnames.some((host) => host.domainId === domain.id),
+    )
+    .map((domain) => domain.id)
+    .join(",");
+
+  useEffect(() => {
+    if (!connectingKey || !canManage) return;
+    let cancelled = false;
+    const started = Date.now();
+    const connectingIds = connectingKey.split(",").filter(Boolean);
+
+    async function tick() {
+      if (cancelled || Date.now() - started > 10 * 60 * 1000) return;
+      for (const domainId of connectingIds) {
+        if (cancelled) return;
+        await checkDomainAction(projectId, domainId).catch(() => null);
+      }
+      if (!cancelled) {
+        router.refresh();
+      }
+    }
+
+    const timer = window.setInterval(() => void tick(), 15_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [connectingKey, canManage, projectId, router]);
 
   async function run(key: string, work: () => Promise<{ ok: boolean; error?: string }>) {
     setBusy(key);
@@ -283,6 +332,33 @@ export function AddressManager({
                     >
                       Check now
                     </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={domain.status === "live" ? "ghost" : "primary"}
+                      loading={busy === `validate-${domain.id}`}
+                      loadingLabel="Validating..."
+                      onClick={() =>
+                        void run(`validate-${domain.id}`, async () => {
+                          const result = await validateDomainAction(projectId, domain.id);
+                          if (!result.ok) return { ok: false, error: result.error };
+                          setValidationByDomain((prev) => ({
+                            ...prev,
+                            [domain.id]: result.data,
+                          }));
+                          if (result.data.summary.fixedCount > 0) {
+                            toast(result.data.fixed[0] ?? "Domain repaired");
+                          } else {
+                            toast("Validation complete");
+                          }
+                          return { ok: true };
+                        })
+                      }
+                    >
+                      {domain.status === "connecting" || domain.status === "stalled" || domain.status === "attention"
+                        ? "Taking long? Validate & fix"
+                        : "Validate & fix"}
+                    </Button>
                     <Button type="button" size="sm" variant="ghost" onClick={() => setDetachId(domain.id)}>
                       Disconnect
                     </Button>
@@ -344,6 +420,35 @@ export function AddressManager({
                     </li>
                   ))}
                 </ul>
+              ) : null}
+
+              {validationByDomain[domain.id] ? (
+                <div className="mt-4 grid gap-2">
+                  {validationByDomain[domain.id]!.fixed.length > 0 ? (
+                    <InfoBox variant="success">
+                      <p className="font-semibold">Fixed automatically</p>
+                      <ul className="mt-1 grid gap-0.5">
+                        {validationByDomain[domain.id]!.fixed.map((item) => (
+                          <li key={item}>• {item}</li>
+                        ))}
+                      </ul>
+                    </InfoBox>
+                  ) : null}
+                  {validationByDomain[domain.id]!.issues.length > 0 ? (
+                    <InfoBox variant="warning">
+                      <p className="font-semibold">Remaining issues</p>
+                      <ul className="mt-1 grid gap-0.5">
+                        {validationByDomain[domain.id]!.issues.map((item) => (
+                          <li key={item}>• {item}</li>
+                        ))}
+                      </ul>
+                    </InfoBox>
+                  ) : (
+                    <InfoBox variant="success">
+                      All checks passed for {domain.displayName}.
+                    </InfoBox>
+                  )}
+                </div>
               ) : null}
             </AppCard>
           );

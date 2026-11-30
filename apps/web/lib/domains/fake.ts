@@ -91,6 +91,21 @@ export class FakeHostnameProvider implements HostnameProvider {
     return this.publicRecord(record);
   }
 
+  async findHostname(
+    hostname: string,
+    mode?: HostnameMode,
+  ): Promise<ProviderHostname | null> {
+    const target = hostname.trim().toLowerCase();
+    for (const record of this.records.values()) {
+      if (record.hostname === target) {
+        if (mode) record.mode = mode;
+        this.refresh(record);
+        return this.publicRecord(record);
+      }
+    }
+    return null;
+  }
+
   async retryValidation(
     id: string,
     mode?: HostnameMode,

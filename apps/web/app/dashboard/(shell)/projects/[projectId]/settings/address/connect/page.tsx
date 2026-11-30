@@ -8,8 +8,10 @@ import { DohResolver } from "@/lib/domains/dns";
 import {
   checkCaaRecords,
   checkHostnameDns,
+  checkPrepareTxtRecords,
   type CaaCheck,
   type HostnameDnsCheck,
+  type PrepareTxtCheck,
 } from "@/lib/domains/diagnostics";
 import { readDomainsConfig } from "@/lib/domains/config";
 import type { Domain, DomainHostname } from "@/lib/domains/types";
@@ -31,6 +33,7 @@ export default async function ConnectPage({ params, searchParams }: Props) {
   let caa: CaaCheck | null = null;
   let autoPublish: "published" | "failed" | null = null;
   let dnsChecks: HostnameDnsCheck[] = [];
+  let prepareTxtChecks: PrepareTxtCheck[] = [];
 
   if (current) {
     const supabase = await createClient();
@@ -65,24 +68,36 @@ export default async function ConnectPage({ params, searchParams }: Props) {
         .order("created_at", { ascending: true });
       hosts = (hostRows ?? []).map(asHostname);
       const mainHost = hosts.find((host) => host.role === "main") ?? hosts[0];
+      const defaultTarget = readDomainsConfig().cnameTarget;
+      const resolver = new DohResolver();
       caa = await checkCaaRecords(
-        new DohResolver(),
+        resolver,
         mainHost?.hostname ?? domain.registrable,
         domain.registrable,
       ).catch(() => null);
       dnsChecks = (
         await Promise.all(
           hosts
-            .filter((host) => host.label !== "@")
+            .filter(
+              (host) =>
+                host.label !== "@" &&
+                !host.cnameSeen &&
+                host.status !== "active" &&
+                host.status !== "live",
+            )
             .map((host) =>
               checkHostnameDns(
-                new DohResolver(),
+                resolver,
                 host.hostname,
-                readDomainsConfig().cnameTarget,
+                host.cnameTarget || defaultTarget,
               ).catch(() => null),
             ),
         )
       ).filter((check): check is HostnameDnsCheck => check != null);
+      prepareTxtChecks = await checkPrepareTxtRecords(
+        resolver,
+        hosts.filter((host) => host.status !== "live"),
+      ).catch(() => []);
 
       const { data: event } = await supabase
         .from("domain_events")
@@ -116,6 +131,7 @@ export default async function ConnectPage({ params, searchParams }: Props) {
         initialHosts={hosts}
         caa={caa}
         dnsChecks={dnsChecks}
+        prepareTxtChecks={prepareTxtChecks}
         autoPublish={autoPublish}
         freeUrl={freeUrl}
         published={published}

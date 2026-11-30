@@ -8,7 +8,9 @@ import { DohResolver } from "@/lib/domains/dns";
 import {
   checkCaaRecords,
   checkHostnameDns,
+  checkPrepareTxtRecords,
   type HostnameDnsCheck,
+  type PrepareTxtCheck,
 } from "@/lib/domains/diagnostics";
 import { readDomainsConfig } from "@/lib/domains/config";
 import type { Domain, DomainHostname } from "@/lib/domains/types";
@@ -35,7 +37,7 @@ export default async function DomainDetailPage({ params, searchParams }: Props) 
   const supabase = await createClient();
   const { data: project } = await supabase
     .from("projects")
-    .select("subdomain, redirect_free_address")
+    .select("subdomain, status, redirect_free_address")
     .eq("id", projectId)
     .eq("team_id", current.team.teamId)
     .maybeSingle();
@@ -67,6 +69,8 @@ export default async function DomainDetailPage({ params, searchParams }: Props) 
     .limit(50);
 
   const mainHost = hosts.find((host) => host.role === "main") ?? hosts[0];
+  const defaultTarget = readDomainsConfig().cnameTarget;
+  const resolver = new DohResolver();
   const dnsChecks: HostnameDnsCheck[] =
     domain.status === "attention" ||
     domain.status === "stalled" ||
@@ -74,22 +78,38 @@ export default async function DomainDetailPage({ params, searchParams }: Props) 
       ? (
           await Promise.all(
             hosts
-              .filter((host) => host.label !== "@")
+              .filter(
+                (host) =>
+                  host.label !== "@" &&
+                  !host.cnameSeen &&
+                  host.status !== "active" &&
+                  host.status !== "live",
+              )
               .map((host) =>
                 checkHostnameDns(
-                  new DohResolver(),
+                  resolver,
                   host.hostname,
-                  readDomainsConfig().cnameTarget,
+                  host.cnameTarget || defaultTarget,
                 ).catch(() => null),
               ),
           )
         ).filter((check): check is HostnameDnsCheck => check != null)
       : [];
 
+  const prepareTxtChecks: PrepareTxtCheck[] =
+    domain.status === "connecting" ||
+    domain.status === "attention" ||
+    domain.status === "stalled"
+      ? await checkPrepareTxtRecords(
+          resolver,
+          hosts.filter((host) => host.status !== "live"),
+        ).catch(() => [])
+      : [];
+
   const caa =
     domain.status === "attention" || domain.status === "stalled"
       ? await checkCaaRecords(
-          new DohResolver(),
+          resolver,
           mainHost?.hostname ?? domain.registrable,
           domain.registrable,
         ).catch(() => null)
@@ -148,6 +168,8 @@ export default async function DomainDetailPage({ params, searchParams }: Props) 
       autoPublish={settings?.auto_publish_on_domain !== false}
       caa={caa}
       dnsChecks={dnsChecks}
+      prepareTxtChecks={prepareTxtChecks}
+      published={project.status === "published"}
       websites={websites.map(({ id, name }) => ({ id, name }))}
       canManage={can(current.team.role, "site.domains")}
       tab={tab === "settings" || tab === "activity" ? tab : "overview"}

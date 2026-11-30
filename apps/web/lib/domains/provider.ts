@@ -17,6 +17,7 @@ export type HostnameProvider = {
   checkSetup(): Promise<ProviderSetup>;
   createHostname(input: CreateHostnameInput): Promise<ProviderHostname>;
   getHostname(id: string, mode?: HostnameMode): Promise<ProviderHostname | null>;
+  findHostname?(hostname: string, mode?: HostnameMode): Promise<ProviderHostname | null>;
   retryValidation(id: string, mode?: HostnameMode): Promise<ProviderHostname>;
   deleteHostname(id: string): Promise<void>;
   listHostnames(page: number): Promise<ProviderPage>;

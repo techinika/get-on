@@ -13,7 +13,18 @@ import {
   readDomainsConfig,
   type DomainsConfig,
 } from "./config";
-import { DohResolver, checkCnameRecord, checkTxtRecord, dnsProviderHint, type DnsResolver } from "./dns";
+import {
+  checkCaaRecords,
+  checkHostnameDns,
+  checkPrepareTxtRecords,
+} from "./diagnostics";
+import {
+  DohResolver,
+  checkCnameRecord,
+  checkTxtRecord,
+  dnsProviderHint,
+  type DnsResolver,
+} from "./dns";
 import { DomainError, asDomainError, domainCodeFromMessage } from "./errors";
 import {
   hostnameForLabel,
@@ -131,6 +142,20 @@ export type DomainDiagnosticReport = {
   summary: DomainDiagnosticSummary;
 };
 
+export type DomainValidationReport = {
+  domain: Domain;
+  hostnames: DomainHostname[];
+  verified: boolean;
+  fixed: string[];
+  issues: string[];
+  summary: {
+    checkedHostnames: number;
+    fixedCount: number;
+    issueCount: number;
+    liveCount: number;
+  };
+};
+
 export type StartDomainInput = {
   projectId: string;
   domain: string;
@@ -145,19 +170,37 @@ export type AddAddressInput = {
 };
 
 async function defaultHealthCheck(hostname: string): Promise<boolean> {
-  try {
-    const response = await fetch(`https://${hostname}/_gs/health`, {
-      headers: { "Cache-Control": "no-store" },
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!response.ok) return false;
-    return (await response.text()).trim() === "ok";
-  } catch {
-    return false;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const response = await fetch(
+        `https://${hostname}/_gs/health?__gs_probe=${Date.now()}`,
+        {
+          cache: "no-store",
+          headers: {
+            "Cache-Control": "no-store",
+            Accept: "text/plain",
+            "User-Agent": "GetOn-DomainHealthCheck/1.0",
+          },
+          signal: AbortSignal.timeout(5000),
+        },
+      );
+      if (response.ok && (await response.text()).trim() === "ok") {
+        return true;
+      }
+    } catch {
+      // Retry transient TLS/edge propagation once before failing health check.
+    }
+    if (attempt === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
   }
+  return false;
 }
 
-function pollDelayMs(attempts: number): number {
+function pollDelayMs(attempts: number, status?: HostnameStatus): number {
+  if (status === "active" || status === "ready_to_switch") {
+    return 60 * 1000;
+  }
   const minutes = Math.min(60, Math.max(1, 2 ** Math.min(attempts, 6)));
   return minutes * 60 * 1000;
 }
@@ -654,10 +697,12 @@ export class DomainService {
     }
 
     let providerStatus: Exclude<HostnameStatus, "removed"> = host.status;
+    let latestProvider: ProviderHostname | null = null;
     if (host.providerId) {
       try {
         const provider = await this.provider.getHostname(host.providerId, host.mode);
         if (provider) {
+          latestProvider = provider;
           providerStatus = hostnameStatusFromProvider(
             host.mode,
             provider.status,
@@ -667,7 +712,7 @@ export class DomainService {
             ...this.providerColumns(provider),
             poll_attempts: host.pollAttempts + 1,
             next_poll_at: new Date(
-              this.now().getTime() + pollDelayMs(host.pollAttempts + 1),
+              this.now().getTime() + pollDelayMs(host.pollAttempts + 1, providerStatus),
             ).toISOString(),
           });
           await this.logStep(domain.id, hostnameId, "refresh_provider", "Provider hostname polled", {
@@ -711,10 +756,83 @@ export class DomainService {
 
     const cnameWrong = cname.status === "wrong";
     let cnameSeen = cname.status === "found";
-    const providerReady =
+    let providerReady =
       providerStatus === "active" ||
       providerStatus === "ready_to_switch" ||
       providerStatus === "live";
+
+    // When DNS records (CNAME or prepare TXTs) are visible in public DNS but the
+    // provider is still waiting for validation/retry backoff, trigger an explicit
+    // validation retry so Cloudflare picks up the records without multi-hour delays.
+    if (
+      host.providerId &&
+      !providerReady &&
+      providerStatus !== "moved" &&
+      providerStatus !== "blocked"
+    ) {
+      const sslLower = (latestProvider?.sslStatus ?? host.sslStatus ?? "").toLowerCase();
+      const waitingValidation =
+        !sslLower ||
+        sslLower === "initializing" ||
+        sslLower === "pending_validation" ||
+        sslLower === "validation_timed_out" ||
+        (latestProvider?.status ?? "").toLowerCase() === "pending";
+
+      if (waitingValidation) {
+        const ownershipRecord = latestProvider?.ownershipTxt ?? host.ownershipTxt;
+        const validationRecord = latestProvider?.validationTxt ?? host.validationTxt;
+        let hasValidationTxt = false;
+        if (!cnameSeen && (ownershipRecord || validationRecord)) {
+          const checks = await Promise.all([
+            ownershipRecord
+              ? checkTxtRecord(this.resolver, ownershipRecord.name, ownershipRecord.value).catch(
+                  () => null,
+                )
+              : null,
+            validationRecord
+              ? checkTxtRecord(this.resolver, validationRecord.name, validationRecord.value).catch(
+                  () => null,
+                )
+              : null,
+          ]);
+          hasValidationTxt = checks.some((check) => check?.status === "found");
+        }
+        if (cnameSeen || hasValidationTxt || sslLower === "validation_timed_out") {
+          const retried = await this.provider
+            .retryValidation(host.providerId, host.mode)
+            .catch(() => null);
+          if (retried) {
+            latestProvider = retried;
+            providerStatus = hostnameStatusFromProvider(
+              host.mode,
+              retried.status,
+              retried.sslStatus,
+            );
+            providerReady =
+              providerStatus === "active" ||
+              providerStatus === "ready_to_switch" ||
+              providerStatus === "live";
+            await this.updateHostname(host.id, {
+              ...this.providerColumns(retried),
+            });
+            await this.logStep(
+              domain.id,
+              hostnameId,
+              "refresh_provider_retried",
+              "Triggered provider validation retry after detecting DNS records",
+              {
+                hostnameId,
+                hostname: host.hostname,
+                providerId: host.providerId,
+                providerStatus: retried.status,
+                sslStatus: retried.sslStatus,
+                mappedStatus: providerStatus,
+              },
+            );
+          }
+        }
+      }
+    }
 
     let preHealthOk: boolean | null = null;
     if (!cnameSeen && !cnameWrong && providerReady) {
@@ -770,8 +888,18 @@ export class DomainService {
       cname_seen: cnameSeen,
       cname_checked_at: checkedAt.toISOString(),
       status: nextStatus,
+      next_poll_at: new Date(
+        checkedAt.getTime() + pollDelayMs(host.pollAttempts + 1, nextStatus),
+      ).toISOString(),
       ...(nextStatus === "moved" || nextStatus === "blocked"
         ? { attention_since: host.attentionSince ?? checkedAt.toISOString() }
+        : { attention_since: null }),
+      ...(nextStatus !== "active" &&
+      nextStatus !== "moved" &&
+      nextStatus !== "blocked" &&
+      nextStatus !== "error" &&
+      host.statusReason
+        ? { status_reason: null }
         : {}),
       ...(nextFailures !== host.healthFailures
         ? { health_failures: nextFailures, last_health_at: checkedAt.toISOString() }
@@ -809,6 +937,7 @@ export class DomainService {
         });
       } else {
         patch.health_failures = host.healthFailures + 1;
+        patch.status_reason = "health_failed";
         await this.logStep(domain.id, hostnameId, "address_health_failed", "Address active but health check failed", {
           hostnameId,
           hostname: host.hostname,
@@ -896,7 +1025,7 @@ export class DomainService {
     ) {
       await this.updateDomain(domainId, { status: "stalled" });
     } else {
-      await this.updateDomain(domainId, { status: "connecting" });
+      await this.updateDomain(domainId, { status: "connecting", status_reason: null });
     }
   }
 
@@ -1070,6 +1199,457 @@ export class DomainService {
       generatedAt: new Date().toISOString(),
       hostnames: results,
       summary,
+    };
+  }
+
+  private async lookupExistingProviderHostname(
+    hostname: string,
+    mode: HostnameMode,
+  ): Promise<ProviderHostname | null> {
+    if (this.provider.findHostname) {
+      const found = await this.provider.findHostname(hostname, mode).catch(() => null);
+      if (found) return found;
+    }
+    try {
+      const first = await this.provider.listHostnames(1);
+      const match = first.hostnames.find(
+        (item) => item.hostname.toLowerCase() === hostname.toLowerCase(),
+      );
+      if (match) return match;
+    } catch {
+      // Ignore fallback scan errors
+    }
+    return null;
+  }
+
+  private async ensureProviderHostname(
+    host: DomainHostname,
+    expectedTarget: string,
+  ): Promise<{ host: DomainHostname; fixedReason: string | null; error: string | null }> {
+    let existing: ProviderHostname | null = null;
+    if (host.providerId) {
+      try {
+        existing = await this.provider.getHostname(host.providerId, host.mode);
+      } catch {
+        // Transient lookup error — let refreshAddress handle it without recreating
+        return { host, fixedReason: null, error: null };
+      }
+    }
+
+    if (existing) {
+      return { host, fixedReason: null, error: null };
+    }
+
+    let recovered: ProviderHostname | null = null;
+    let createFailed: string | null = null;
+    try {
+      recovered = await this.provider.createHostname({
+        hostname: host.hostname,
+        mode: host.mode,
+      });
+    } catch (error) {
+      recovered = await this.lookupExistingProviderHostname(host.hostname, host.mode);
+      if (!recovered) {
+        createFailed = asDomainError(error).message;
+      }
+    }
+
+    if (!recovered) {
+      return {
+        host,
+        fixedReason: null,
+        error: createFailed
+          ? `Could not set up ${host.hostname} with edge provider: ${createFailed}`
+          : `Could not set up ${host.hostname} with edge provider.`,
+      };
+    }
+
+    await this.updateHostname(host.id, {
+      ...this.providerColumns(recovered),
+      cname_target: host.cnameTarget || expectedTarget,
+      status_reason: null,
+      next_poll_at: this.now().toISOString(),
+    });
+    const updated = await this.loadHostname(host.id);
+    return {
+      host: updated,
+      fixedReason: host.providerId
+        ? `Recreated missing edge configuration for ${host.hostname}.`
+        : `Linked edge configuration for ${host.hostname}.`,
+      error: null,
+    };
+  }
+
+  async validateAndFixDomain(
+    domainId: string,
+    options: { actor?: "admin" | "owner" } = {},
+  ): Promise<DomainValidationReport> {
+    const actor = options.actor ?? "owner";
+    const fixed: string[] = [];
+    const issues: string[] = [];
+
+    let domain = await this.loadDomain(domainId);
+    const initialStatus = domain.status;
+
+    const loadHosts = async (): Promise<DomainHostname[]> => {
+      const { data } = await this.supabase
+        .from("domain_hostnames")
+        .select(HOSTNAME_COLUMNS)
+        .eq("domain_id", domainId)
+        .neq("status", "removed");
+      return (data ?? []).map(asHostname);
+    };
+
+    if (domain.status === "removed") {
+      return {
+        domain,
+        hostnames: [],
+        verified: Boolean(domain.verifiedAt),
+        fixed,
+        issues: ["This domain has been removed."],
+        summary: { checkedHostnames: 0, fixedCount: 0, issueCount: 1, liveCount: 0 },
+      };
+    }
+
+    if (domain.status === "failed" || domain.reviewState === "rejected") {
+      return {
+        domain,
+        hostnames: await loadHosts(),
+        verified: Boolean(domain.verifiedAt),
+        fixed,
+        issues: ["This domain was blocked or rejected and cannot connect automatically."],
+        summary: { checkedHostnames: 0, fixedCount: 0, issueCount: 1, liveCount: 0 },
+      };
+    }
+
+    if (domain.status === "paused") {
+      const hosts = await loadHosts();
+      if (domain.projectId) {
+        for (const host of hosts) {
+          if (host.status === "live") {
+            await this.pointers
+              .writeHostPointer(host.hostname, domain.projectId, { supportPaused: true })
+              .catch(() => undefined);
+          }
+        }
+        await this.refreshPrimaryAddress(domain.projectId);
+      }
+      return {
+        domain,
+        hostnames: hosts,
+        verified: Boolean(domain.verifiedAt),
+        fixed,
+        issues: ["This domain is paused by support."],
+        summary: {
+          checkedHostnames: hosts.length,
+          fixedCount: fixed.length,
+          issueCount: 1,
+          liveCount: hosts.filter((h) => h.status === "live").length,
+        },
+      };
+    }
+
+    if (domain.status === "plan_lapsed") {
+      if (domain.statusReason === "plan") {
+        await this.enforcePlan(domain.teamId).catch(() => undefined);
+        domain = await this.loadDomain(domainId);
+        if (domain.status !== "plan_lapsed") {
+          fixed.push("Restored domain after confirming an eligible team plan.");
+        }
+      }
+      if (domain.status === "plan_lapsed") {
+        const hosts = await loadHosts();
+        return {
+          domain,
+          hostnames: hosts,
+          verified: Boolean(domain.verifiedAt),
+          fixed,
+          issues: ["This domain is paused because the current plan does not include it."],
+          summary: {
+            checkedHostnames: hosts.length,
+            fixedCount: fixed.length,
+            issueCount: 1,
+            liveCount: 0,
+          },
+        };
+      }
+    }
+
+    if (domain.reviewState === "pending") {
+      const hosts = await loadHosts();
+      return {
+        domain,
+        hostnames: hosts,
+        verified: Boolean(domain.verifiedAt),
+        fixed,
+        issues: ["This domain is waiting for a quick team review before it can verify."],
+        summary: {
+          checkedHostnames: hosts.length,
+          fixedCount: fixed.length,
+          issueCount: 1,
+          liveCount: 0,
+        },
+      };
+    }
+
+    if (!domain.verifiedAt || domain.status === "draft" || domain.status === "awaiting_txt") {
+      if (domain.verifiedAt) {
+        await this.refreshDomainStatus(domain.id, this.now());
+        domain = await this.loadDomain(domainId);
+        fixed.push("Updated domain status to match existing ownership verification.");
+      } else {
+        const verify = await this.verifyDomain(domainId).catch(() => null);
+        domain = await this.loadDomain(domainId);
+        if (domain.verifiedAt) {
+          fixed.push("Verified domain ownership TXT record.");
+        } else if (verify?.status === "wrong") {
+          issues.push(
+            `Verification TXT record at ${verificationName(domain.registrable)} has a different value than expected.`,
+          );
+        } else {
+          issues.push(
+            `Verification TXT record not found yet at ${verificationName(domain.registrable)}.`,
+          );
+        }
+      }
+    }
+
+    let hosts = await loadHosts();
+    if (domain.verifiedAt && hosts.length === 0) {
+      if (domain.status !== "verified") {
+        await this.refreshDomainStatus(domain.id, this.now());
+        domain = await this.loadDomain(domainId);
+        fixed.push("Synced domain status to verified.");
+      }
+      issues.push("No website addresses (such as www or @) have been added to this domain yet.");
+    }
+
+    const expectedTarget = this.cnameTarget();
+    const updatedHosts: DomainHostname[] = [];
+
+    for (let host of hosts) {
+      const beforeStatus = host.status;
+
+      if (!host.cnameTarget || host.cnameTarget !== expectedTarget) {
+        await this.updateHostname(host.id, { cname_target: expectedTarget });
+        host = await this.loadHostname(host.id);
+        fixed.push(`Updated connection target for ${host.hostname}.`);
+      }
+
+      const ensured = await this.ensureProviderHostname(host, expectedTarget);
+      host = ensured.host;
+      if (ensured.fixedReason) fixed.push(ensured.fixedReason);
+      if (ensured.error) issues.push(ensured.error);
+
+      const prepareChecks = await checkPrepareTxtRecords(this.resolver, [
+        {
+          id: host.id,
+          ownershipTxt: host.ownershipTxt,
+          validationTxt: host.validationTxt,
+        },
+      ]).catch(() => []);
+      const txtCheck = prepareChecks[0];
+      const hasPrepareTxt =
+        txtCheck?.ownership === "found" || txtCheck?.validation === "found";
+
+      const dnsCheck = await checkHostnameDns(
+        this.resolver,
+        host.hostname,
+        expectedTarget,
+      ).catch(() => null);
+
+      const providerWaiting =
+        host.providerId != null &&
+        host.status !== "live" &&
+        host.status !== "blocked" &&
+        host.providerStatus !== "active";
+      if (
+        host.providerId &&
+        (providerWaiting || host.status === "error" || host.status === "moved") &&
+        (dnsCheck?.cname === expectedTarget.toLowerCase() ||
+          hasPrepareTxt ||
+          host.sslStatus !== "active")
+      ) {
+        try {
+          const retried = await this.provider.retryValidation(host.providerId, host.mode);
+          const beforeProvider = `${host.providerStatus}/${host.sslStatus}`;
+          const afterProvider = `${retried.status}/${retried.sslStatus}`;
+          await this.updateHostname(host.id, {
+            ...this.providerColumns(retried),
+            status_reason: null,
+          });
+          host = await this.loadHostname(host.id);
+          if (beforeProvider !== afterProvider || host.sslStatus !== "active") {
+            fixed.push(`Retried validation with edge provider for ${host.hostname}.`);
+          }
+        } catch {
+          // Non-fatal: refreshAddress below will capture current state
+        }
+      }
+
+      host = await this.refreshAddress(host.id);
+
+      if (beforeStatus !== "live" && host.status === "live") {
+        fixed.push(`Connected ${host.hostname} and marked it live.`);
+      } else if (
+        (beforeStatus === "moved" || beforeStatus === "error") &&
+        host.status !== beforeStatus
+      ) {
+        fixed.push(`Cleared stale ${beforeStatus} state on ${host.hostname}.`);
+      }
+
+      const projectId = host.projectId ?? domain.projectId;
+      if (projectId && (host.status === "live" || (host.status === "active" && host.cnameSeen))) {
+        const pointer = await this.pointers.getPointer(host.hostname).catch(() => null);
+        if (
+          !pointer ||
+          pointer.siteId !== projectId ||
+          pointer.planLapsed ||
+          pointer.supportPaused
+        ) {
+          const project = await this.loadProject(projectId);
+          await this.linkSitePointer(host, project);
+          fixed.push(`Created or repaired routing pointer for ${host.hostname}.`);
+        }
+      }
+
+      if (host.status !== "live") {
+        const latestDns =
+          dnsCheck ??
+          (await checkHostnameDns(this.resolver, host.hostname, expectedTarget).catch(
+            () => null,
+          ));
+        const caaCheck = await checkCaaRecords(
+          this.resolver,
+          host.hostname,
+          domain.registrable,
+        ).catch(() => null);
+
+        if (latestDns?.wrongCname) {
+          issues.push(
+            `CNAME for ${host.hostname} points to ${latestDns.cname} instead of ${expectedTarget}.`,
+          );
+        } else if (latestDns && latestDns.conflicts.length > 0 && !host.cnameSeen) {
+          issues.push(
+            `Conflicting A/AAAA record (${latestDns.conflicts.join(", ")}) on ${host.hostname} blocks the CNAME.`,
+          );
+        } else if (!host.cnameSeen && host.mode === "switch_now") {
+          issues.push(
+            `Connection CNAME record missing for ${host.hostname} (point to ${expectedTarget}).`,
+          );
+        } else if (!host.cnameSeen && host.mode === "prepare_first" && host.status === "ready_to_switch") {
+          issues.push(
+            `HTTPS is ready for ${host.hostname} — add CNAME pointing to ${expectedTarget} to finish.`,
+          );
+        } else if (
+          host.mode === "prepare_first" &&
+          host.sslStatus !== "active" &&
+          txtCheck &&
+          (txtCheck.ownership === "missing" || txtCheck.validation === "missing")
+        ) {
+          issues.push(
+            `Prepare TXT records for ${host.hostname} are not visible in public DNS yet.`,
+          );
+        }
+
+        if (txtCheck?.ownership === "wrong" || txtCheck?.validation === "wrong") {
+          issues.push(
+            `A prepare TXT record for ${host.hostname} has an incorrect value.`,
+          );
+        }
+
+        if (caaCheck?.blocking) {
+          issues.push(
+            `CAA records on ${caaCheck.source ?? domain.registrable} block SSL certificate issuance.`,
+          );
+        }
+
+        if (host.verificationErrors.length > 0) {
+          issues.push(`${host.hostname}: ${host.verificationErrors[0]}`);
+        }
+
+        if (host.status === "active" && host.statusReason === "health_failed") {
+          issues.push(
+            `${host.hostname} is routed with HTTPS, but the reachability check has not passed yet.`,
+          );
+        }
+      }
+
+      updatedHosts.push(host);
+    }
+
+    hosts = updatedHosts;
+
+    if (domain.projectId) {
+      const { data: projectRow } = await this.supabase
+        .from("projects")
+        .select("id, status, primary_host")
+        .eq("id", domain.projectId)
+        .maybeSingle();
+      const prevPrimary =
+        typeof projectRow?.primary_host === "string" ? projectRow.primary_host : null;
+
+      await this.refreshPrimaryAddress(domain.projectId);
+      await this.refreshDomainStatus(domain.id, this.now());
+
+      const { data: afterProject } = await this.supabase
+        .from("projects")
+        .select("status, primary_host")
+        .eq("id", domain.projectId)
+        .maybeSingle();
+      const nextPrimary =
+        typeof afterProject?.primary_host === "string"
+          ? afterProject.primary_host
+          : null;
+      if (prevPrimary !== nextPrimary) {
+        fixed.push("Synced website primary domain and free-address redirect.");
+      }
+      if (
+        typeof afterProject?.status === "string" &&
+        afterProject.status !== "published" &&
+        hosts.some((h) => h.status === "live" || h.status === "active")
+      ) {
+        issues.push(
+          "Website is not published yet; publish your website so visitors see your pages.",
+        );
+      }
+    } else if (hosts.length > 0) {
+      await this.refreshDomainStatus(domain.id, this.now());
+    }
+
+    domain = await this.loadDomain(domainId);
+    if (initialStatus !== domain.status && domain.status === "live" && fixed.length === 0) {
+      fixed.push("Promoted domain status to live.");
+    }
+
+    await this.event(
+      domainId,
+      "validation_run",
+      actor === "admin"
+        ? "Admin ran full domain validation and repair"
+        : "Domain owner ran full validation and repair",
+      undefined,
+      {
+        actor,
+        checkedHostnames: hosts.length,
+        fixedCount: fixed.length,
+        issueCount: issues.length,
+        status: domain.status,
+      },
+    );
+
+    return {
+      domain,
+      hostnames: hosts,
+      verified: Boolean(domain.verifiedAt),
+      fixed,
+      issues,
+      summary: {
+        checkedHostnames: hosts.length,
+        fixedCount: fixed.length,
+        issueCount: issues.length,
+        liveCount: hosts.filter((h) => h.status === "live").length,
+      },
     };
   }
 

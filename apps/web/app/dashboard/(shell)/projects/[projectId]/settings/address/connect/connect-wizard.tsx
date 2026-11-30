@@ -25,7 +25,12 @@ import {
   verificationRecord,
 } from "@/lib/domains/records";
 import type { DnsRecord, Domain, DomainHostname, HostnameMode } from "@/lib/domains/types";
-import type { CaaCheck, HostnameDnsCheck } from "@/lib/domains/diagnostics";
+import type { DomainValidationReport } from "@/lib/domains/service";
+import type {
+  CaaCheck,
+  HostnameDnsCheck,
+  PrepareTxtCheck,
+} from "@/lib/domains/diagnostics";
 import { CaaNotice } from "../caa-notice";
 import { DnsChecks } from "../dns-checks";
 import { RecordCard } from "../record-card";
@@ -35,6 +40,7 @@ import {
   removeDomainAction,
   refreshAddressAction,
   startDomainAction,
+  validateDomainAction,
   verifyDomainAction,
 } from "../actions";
 
@@ -138,11 +144,26 @@ function StepIndicator({
   );
 }
 
-function Stepper({ verified, connected, live }: { verified: boolean; connected: boolean; live: boolean }) {
+function Stepper({
+  verified,
+  connected,
+  sslReady,
+  live,
+}: {
+  verified: boolean;
+  connected: boolean;
+  sslReady: boolean;
+  live: boolean;
+}) {
   const rows = [
     { title: "Verification record found", done: verified, waiting: !verified },
     { title: "Connection record found", done: connected, waiting: !connected },
-    { title: "Secure padlock (HTTPS) ready", done: live, waiting: !live, helper: "Usually a few minutes after your record is found." },
+    {
+      title: "Secure padlock (HTTPS) ready",
+      done: sslReady || live,
+      waiting: !sslReady && !live,
+      helper: "Usually a few minutes after your record is found.",
+    },
     { title: "Website connected", done: live, waiting: !live },
   ];
   return (
@@ -174,6 +195,7 @@ export function ConnectWizard({
   initialHosts,
   caa,
   dnsChecks,
+  prepareTxtChecks = [],
   autoPublish,
   freeUrl,
   published,
@@ -183,6 +205,7 @@ export function ConnectWizard({
   initialHosts: DomainHostname[];
   caa: CaaCheck | null;
   dnsChecks: HostnameDnsCheck[];
+  prepareTxtChecks?: PrepareTxtCheck[];
   autoPublish: "published" | "failed" | null;
   freeUrl: string;
   published: boolean;
@@ -193,6 +216,7 @@ export function ConnectWizard({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [domain, setDomain] = useState<Domain | null>(initialDomain);
   const [hosts, setHosts] = useState<DomainHostname[]>(initialHosts);
+  const hostsRef = useRef(hosts);
   const [step, setStep] = useState<Step>(() => initialStep(initialDomain, initialHosts));
   const [input, setInput] = useState(initialDomain?.displayName ?? "");
   const [choice, setChoice] = useState<Choice>(() => (initialCustomSubdomain ? "custom" : "www"));
@@ -202,6 +226,7 @@ export function ConnectWizard({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [validation, setValidation] = useState<DomainValidationReport | null>(null);
   const [lastChecked, setLastChecked] = useState<Date | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -209,6 +234,13 @@ export function ConnectWizard({
   const verified = Boolean(domain?.verifiedAt);
   const liveHost = hosts.find((host) => host.role === "main" && host.status === "live")
     ?? hosts.find((host) => host.status === "live");
+  const sslReady = hosts.some(
+    (host) =>
+      host.sslStatus === "active" ||
+      host.status === "active" ||
+      host.status === "ready_to_switch" ||
+      host.status === "live",
+  );
 
   function prepareRecords(host: DomainHostname): DnsRecord[] {
     return [host.ownershipTxt, host.validationTxt].filter(
@@ -220,9 +252,26 @@ export function ConnectWizard({
     );
   }
 
+  function prepareRecordStatus(
+    host: DomainHostname,
+    record: DnsRecord,
+  ): "found" | "wrong" | "missing" | "optional" {
+    if (sslReady) return "found";
+    const check = prepareTxtChecks.find((item) => item.hostnameId === host.id);
+    if (!check) return "optional";
+    if (host.ownershipTxt && host.ownershipTxt.name === record.name && check.ownership) {
+      return check.ownership;
+    }
+    if (host.validationTxt && host.validationTxt.name === record.name && check.validation) {
+      return check.validation;
+    }
+    return "optional";
+  }
+
   function cnameReady(host: DomainHostname): boolean {
     return (
       host.mode !== "prepare_first" ||
+      host.cnameSeen ||
       ["ready_to_switch", "active", "live", "moved"].includes(host.status)
     );
   }
@@ -258,16 +307,20 @@ export function ConnectWizard({
   }, [step, domain, projectId, hosts.length]);
 
   useEffect(() => {
+    hostsRef.current = hosts;
+  }, [hosts]);
+
+  useEffect(() => {
     if (step !== 4 || liveHost || hosts.length === 0) return;
     let cancelled = false;
     const started = Date.now();
-    const pendingIds = hosts
-      .filter((host) => host.status !== "live")
-      .map((host) => host.id);
-    if (pendingIds.length === 0) return;
 
     async function tick() {
       if (cancelled || Date.now() - started > 10 * 60 * 1000) return;
+      const pendingIds = hostsRef.current
+        .filter((host) => host.status !== "live")
+        .map((host) => host.id);
+      if (pendingIds.length === 0) return;
       let promoted = false;
       for (const hostId of pendingIds) {
         if (cancelled) return;
@@ -286,12 +339,14 @@ export function ConnectWizard({
       }
     }
 
-    const timer = window.setInterval(() => void tick(), 20_000);
+    const initialTimer = window.setTimeout(() => void tick(), 1500);
+    const timer = window.setInterval(() => void tick(), 12_000);
     return () => {
       cancelled = true;
+      window.clearTimeout(initialTimer);
       window.clearInterval(timer);
     };
-  }, [step, liveHost, hosts, projectId, router]);
+  }, [step, liveHost, hosts.length, projectId, router]);
 
   async function start() {
     const rawInput = stripInput(input);
@@ -418,6 +473,35 @@ export function ConnectWizard({
     }
     setBusy(null);
     setLastChecked(new Date());
+    router.refresh();
+  }
+
+  async function validateAndFix() {
+    if (!domain) return;
+    setBusy("validate");
+    setError(null);
+    setNotice(null);
+    const result = await validateDomainAction(projectId, domain.id);
+    setBusy(null);
+    setLastChecked(new Date());
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    const report = result.data;
+    setValidation(report);
+    setDomain(report.domain);
+    if (report.hostnames.length > 0) {
+      setHosts(report.hostnames);
+    }
+    if (step === 2 && report.domain.verifiedAt) {
+      setNotice("Domain verified");
+      setStep(report.hostnames.length === 0 ? 3 : 4);
+    } else if (report.summary.fixedCount > 0) {
+      toast(report.fixed[0] ?? "Domain issues repaired");
+    } else {
+      toast("Validation complete");
+    }
     router.refresh();
   }
 
@@ -592,6 +676,9 @@ export function ConnectWizard({
                 <div className="mt-4 flex flex-wrap items-center gap-3">
                   <Button type="button" onClick={checkTxt} loading={busy === "txt"} loadingLabel="Checking...">
                     Check now
+                  </Button>
+                  <Button type="button" variant="secondary" onClick={validateAndFix} loading={busy === "validate"} loadingLabel="Validating & fixing...">
+                    Taking too long? Validate &amp; fix
                   </Button>
                   <p className="text-sm text-text-muted" aria-live="polite">
                     Checking automatically. Last checked {formatTime(lastChecked)}.
@@ -844,7 +931,7 @@ export function ConnectWizard({
                             name={item.name}
                             fullName={recordFullName(item, domain.registrable)}
                             value={item.value}
-                            status="optional"
+                            status={prepareRecordStatus(host, item)}
                           />
                         </div>
                       ))}
@@ -865,6 +952,11 @@ export function ConnectWizard({
                           record for {host.hostname}.
                         </InfoBox>
                       )}
+                      {host.verificationErrors.length > 0 ? (
+                        <InfoBox variant="warning" className="mt-3">
+                          {host.verificationErrors[0]}
+                        </InfoBox>
+                      ) : null}
                       {record.name === "@" ? (
                         <InfoBox variant="info" className="mt-3">
                           Some providers call this an ALIAS or ANAME record. If your provider does not allow it, connect www instead and forward {domain.registrable} to www in your provider&apos;s forwarding settings.
@@ -874,15 +966,61 @@ export function ConnectWizard({
                   );
                 })}
               </div>
-              <Stepper verified={Boolean(domain.verifiedAt)} connected={hosts.some((host) => host.cnameSeen)} live={Boolean(liveHost)} />
+              <Stepper
+                verified={Boolean(domain.verifiedAt)}
+                connected={hosts.some((host) => host.cnameSeen || host.status === "active" || host.status === "live")}
+                sslReady={sslReady}
+                live={Boolean(liveHost)}
+              />
+              {hosts.some((host) => host.status === "active") ? (
+                <InfoBox variant="info" className="mt-4">
+                  Your DNS records and secure padlock (HTTPS) are ready. We are finishing the final reachability check on your new domain now.
+                </InfoBox>
+              ) : hosts.some((host) => host.cnameSeen && host.status === "preparing") ? (
+                <InfoBox variant="info" className="mt-4">
+                  Your connection record was detected. We are waiting for the SSL certificate authority to finish validating your secure padlock (HTTPS).
+                </InfoBox>
+              ) : null}
+              {!published ? (
+                <InfoBox variant="warning" className="mt-4">
+                  Remember to publish your website so visitors see your pages when opening {hosts[0]?.hostname ?? "this address"}.
+                </InfoBox>
+              ) : null}
               <div className="mt-5 flex flex-wrap items-center gap-3">
                 <Button type="button" variant="secondary" onClick={checkAll} loading={busy === "all"} loadingLabel="Checking...">
                   Check now
                 </Button>
+                <Button type="button" onClick={validateAndFix} loading={busy === "validate"} loadingLabel="Validating & fixing...">
+                  Taking too long? Validate &amp; fix
+                </Button>
                 <p className="text-sm text-text-muted" aria-live="polite">
-                  Last checked {formatTime(lastChecked)}.
+                  Checking automatically. Last checked {formatTime(lastChecked)}.
                 </p>
               </div>
+              {validation ? (
+                <div className="mt-4 grid gap-2">
+                  {validation.fixed.length > 0 ? (
+                    <InfoBox variant="success">
+                      <p className="font-semibold">Fixed automatically</p>
+                      <ul className="mt-1 grid gap-0.5">
+                        {validation.fixed.map((item) => (
+                          <li key={item}>• {item}</li>
+                        ))}
+                      </ul>
+                    </InfoBox>
+                  ) : null}
+                  {validation.issues.length > 0 ? (
+                    <InfoBox variant="warning">
+                      <p className="font-semibold">Remaining issues</p>
+                      <ul className="mt-1 grid gap-0.5">
+                        {validation.issues.map((item) => (
+                          <li key={item}>• {item}</li>
+                        ))}
+                      </ul>
+                    </InfoBox>
+                  ) : null}
+                </div>
+              ) : null}
               <InfoBox variant="info" className="mt-4">
                 It can take a few minutes for the connection to show up. The secure padlock is usually ready shortly after.
               </InfoBox>

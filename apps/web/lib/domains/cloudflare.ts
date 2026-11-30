@@ -102,15 +102,14 @@ function mapHostname(
     mode,
     status: raw.status ?? "pending",
     sslStatus: raw.ssl?.status ?? "initializing",
-    ownershipTxt: raw.ownership_verification
-      ? {
-          type: "TXT",
-          name:
-            raw.ownership_verification.name ??
-            `_cf-custom-hostname.${raw.hostname}`,
-          value: raw.ownership_verification.value ?? "",
-        }
-      : null,
+    ownershipTxt:
+      raw.ownership_verification?.name && raw.ownership_verification?.value
+        ? {
+            type: "TXT",
+            name: raw.ownership_verification.name,
+            value: raw.ownership_verification.value,
+          }
+        : null,
     validationTxt: txtRecord(validation),
     verificationErrors: errorsOf(
       raw.verification_errors,
@@ -204,6 +203,20 @@ export class CloudflareHostnameProvider implements HostnameProvider {
       { notFound: true },
     );
     return raw ? mapHostname(raw, mode) : null;
+  }
+
+  async findHostname(
+    hostname: string,
+    mode: HostnameMode = "switch_now",
+  ): Promise<ProviderHostname | null> {
+    const normalized = hostname.trim().toLowerCase();
+    const list = await this.request<CfHostname[]>(
+      `/zones/${encodeURIComponent(this.zoneId)}/custom_hostnames?hostname=${encodeURIComponent(normalized)}&per_page=10`,
+    );
+    const match = (list ?? []).find(
+      (item) => item.hostname?.toLowerCase() === normalized,
+    );
+    return match ? mapHostname(match, mode) : null;
   }
 
   async retryValidation(

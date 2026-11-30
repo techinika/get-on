@@ -13,6 +13,7 @@ import {
 import {
   checkCaaRecords,
   checkHostnameDns,
+  checkPrepareTxtRecords,
   evaluateCaa,
 } from "@/lib/domains/diagnostics";
 import { screenDomain } from "@/lib/domains/protected";
@@ -158,6 +159,87 @@ describe("CAA diagnostics", () => {
     expect(result.blocking).toBe(false);
     expect(calls).toContain("www.example.com");
     expect(calls).toContain("target.example.net");
+  });
+
+  it("matches the expected target across a chained CNAME answer", async () => {
+    const resolver = {
+      async lookup(name: string, type: string) {
+        if (type === "CNAME") {
+          return {
+            status: "ok" as const,
+            records: [
+              { type: "CNAME" as const, name, value: "alias.example.net" },
+              {
+                type: "CNAME" as const,
+                name: "alias.example.net",
+                value: "customers.get-on.tech.",
+              },
+            ],
+          };
+        }
+        return { status: "ok" as const, records: [] };
+      },
+    };
+
+    const result = await checkHostnameDns(
+      resolver,
+      "www.example.com",
+      "customers.get-on.tech",
+    );
+    expect(result.cname).toBe("customers.get-on.tech");
+    expect(result.wrongCname).toBe(false);
+    expect(result.conflicts).toEqual([]);
+  });
+
+  it("reports found, wrong, and missing statuses for prepare TXT records", async () => {
+    const resolver = {
+      async lookup(name: string, type: string) {
+        if (type !== "TXT") return { status: "ok" as const, records: [] };
+        if (name === "_cf-custom-hostname.www.example.com") {
+          return {
+            status: "ok" as const,
+            records: [{ type: "TXT" as const, name, value: "owner-ok" }],
+          };
+        }
+        if (name === "_acme-challenge.www.example.com") {
+          return {
+            status: "ok" as const,
+            records: [{ type: "TXT" as const, name, value: "wrong-token" }],
+          };
+        }
+        return { status: "ok" as const, records: [] };
+      },
+    };
+
+    const checks = await checkPrepareTxtRecords(resolver, [
+      {
+        id: "host-1",
+        ownershipTxt: {
+          type: "TXT",
+          name: "_cf-custom-hostname.www.example.com",
+          value: "owner-ok",
+        },
+        validationTxt: {
+          type: "TXT",
+          name: "_acme-challenge.www.example.com",
+          value: "expected-token",
+        },
+      },
+      {
+        id: "host-2",
+        ownershipTxt: {
+          type: "TXT",
+          name: "_cf-custom-hostname.shop.example.com",
+          value: "missing-owner",
+        },
+        validationTxt: null,
+      },
+    ]);
+
+    expect(checks).toEqual([
+      { hostnameId: "host-1", ownership: "found", validation: "wrong" },
+      { hostnameId: "host-2", ownership: "missing" },
+    ]);
   });
 });
 

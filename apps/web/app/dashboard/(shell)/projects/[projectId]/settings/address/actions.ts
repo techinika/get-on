@@ -5,7 +5,10 @@ import { createClient } from "@/lib/supabase/server";
 import { getCurrentTeam } from "@/lib/team";
 import { asDomainError } from "@/lib/domains/errors";
 import { can } from "@/lib/permissions";
-import { DomainService } from "@/lib/domains/service";
+import {
+  DomainService,
+  type DomainValidationReport,
+} from "@/lib/domains/service";
 import type { Domain, DomainHostname, HostnameMode, HostnameRole } from "@/lib/domains/types";
 
 export type AddressResult<T> =
@@ -150,6 +153,37 @@ export async function checkDomainAction(
     const result = await service(ctx.supabase).checkDomain(domainId);
     invalidate(projectId);
     return { ok: true, data: result.domain };
+  } catch (error) {
+    return { ok: false, error: messageFor(error) };
+  }
+}
+
+export async function validateDomainAction(
+  projectId: string,
+  domainId: string,
+): Promise<AddressResult<DomainValidationReport>> {
+  const ctx = await context(projectId);
+  if ("error" in ctx) return { ok: false, error: ctx.error ?? "Please try again." };
+
+  const { data: domainRow } = await ctx.supabase
+    .from("domains")
+    .select("id")
+    .eq("id", domainId)
+    .eq("project_id", projectId)
+    .eq("team_id", ctx.current.team.teamId)
+    .neq("status", "removed")
+    .maybeSingle();
+  if (!domainRow) {
+    return { ok: false, error: "We could not find that domain on this website." };
+  }
+
+  try {
+    const report = await service(ctx.supabase).validateAndFixDomain(domainId, {
+      actor: "owner",
+    });
+    invalidate(projectId);
+    revalidatePath(`/dashboard/projects/${projectId}/settings/address/domains/${domainId}`);
+    return { ok: true, data: report };
   } catch (error) {
     return { ok: false, error: messageFor(error) };
   }

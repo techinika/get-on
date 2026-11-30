@@ -6,16 +6,23 @@ import { PageHeader } from "@/components/app/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { canStaff, requireStaff } from "@/lib/admin/staff";
 import { domainMatches, loadAdminDomains } from "@/lib/admin/domain-rows";
 import { DomainStatusBadge, HostnameStatusBadge } from "@/app/dashboard/(shell)/projects/[projectId]/settings/address/address-status";
+import { ValidateAllDomainsPanel } from "./validate-all-domains";
 
 export const dynamic = "force-dynamic";
 
 type Props = { searchParams: Promise<{ q?: string; status?: string }> };
 
 export default async function AdminDomainsPage({ searchParams }: Props) {
-  const { q = "", status = "all" } = await searchParams;
-  const rows = (await loadAdminDomains()).filter((row) => domainMatches(row, q));
+  const [{ q = "", status = "all" }, staff, allRows] = await Promise.all([
+    searchParams,
+    requireStaff(),
+    loadAdminDomains(),
+  ]);
+  const rows = allRows.filter((row) => domainMatches(row, q));
+  const canValidate = canStaff(staff.role, "domain.recheck");
 
   const visible = rows.filter((row) => {
     if (status === "live") return row.domain.status === "live";
@@ -33,6 +40,10 @@ export default async function AdminDomainsPage({ searchParams }: Props) {
         description="Every customer domain, its addresses and current state."
         actions={<Link href="/admin"><Button type="button" variant="ghost">Back to admin</Button></Link>}
       />
+
+      {canValidate ? (
+        <ValidateAllDomainsPanel totalDomains={allRows.length} />
+      ) : null}
 
       <form method="get" className="mb-4 flex flex-wrap gap-2">
         <div className="relative min-w-[240px] flex-1">

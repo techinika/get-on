@@ -1,8 +1,30 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { DomainService } from "@/lib/domains/service";
-import type { DomainDiagnosticReport } from "@/lib/domains/service";
+import type {
+  DomainDiagnosticReport,
+  DomainValidationReport,
+} from "@/lib/domains/service";
 
 export type DomainActionResult = { ok: true } | { ok: false; error: string };
+
+export type AdminBatchValidationItem = {
+  domainId: string;
+  displayName: string;
+  beforeStatus: string;
+  afterStatus: string;
+  fixed: string[];
+  issues: string[];
+  error?: string;
+};
+
+export type AdminBatchValidationSummary = {
+  total: number;
+  live: number;
+  fixedDomains: number;
+  domainsWithIssues: number;
+  failed: number;
+  results: AdminBatchValidationItem[];
+};
 
 /**
  * Privileged domain operations. Provider calls and KV pointer writes need the
@@ -51,6 +73,98 @@ export async function diagnoseDomain(domainId: string): Promise<{
   if (!domain) return { ok: false, error: "We could not find that domain." };
   const report = await new DomainService({ supabase: admin }).diagnoseDomain(domainId);
   return { ok: true, report };
+}
+
+export async function validateDomain(domainId: string): Promise<
+  | { ok: true; report: DomainValidationReport }
+  | { ok: false; error: string }
+> {
+  const { admin, domain } = await domainRow(domainId);
+  if (!domain) return { ok: false, error: "We could not find that domain." };
+  const report = await new DomainService({ supabase: admin }).validateAndFixDomain(
+    domainId,
+    { actor: "admin" },
+  );
+  return { ok: true, report };
+}
+
+export async function validateAllDomains(
+  options: { scope?: "all" | "issues" } = {},
+): Promise<
+  | { ok: true; summary: AdminBatchValidationSummary }
+  | { ok: false; error: string }
+> {
+  const admin = createAdminClient();
+  const scope = options.scope === "issues" ? "issues" : "all";
+  let query = admin
+    .from("domains")
+    .select("id, display_name, registrable, status")
+    .neq("status", "removed")
+    .order("updated_at", { ascending: true })
+    .limit(200);
+
+  if (scope === "issues") {
+    query = query.in("status", [
+      "draft",
+      "awaiting_txt",
+      "verified",
+      "connecting",
+      "attention",
+      "stalled",
+      "plan_lapsed",
+    ]);
+  }
+
+  const { data, error } = await query;
+  if (error) {
+    return { ok: false, error: "Could not load domains to validate." };
+  }
+
+  const service = new DomainService({ supabase: admin });
+  const results: AdminBatchValidationItem[] = [];
+  let failed = 0;
+
+  for (const row of data ?? []) {
+    const domainId = String(row.id);
+    const displayName = String(row.display_name || row.registrable || domainId);
+    const beforeStatus = String(row.status ?? "unknown");
+    try {
+      const report = await service.validateAndFixDomain(domainId, {
+        actor: "admin",
+      });
+      results.push({
+        domainId,
+        displayName,
+        beforeStatus,
+        afterStatus: report.domain.status,
+        fixed: report.fixed,
+        issues: report.issues,
+      });
+    } catch (err) {
+      failed += 1;
+      results.push({
+        domainId,
+        displayName,
+        beforeStatus,
+        afterStatus: beforeStatus,
+        fixed: [],
+        issues: [],
+        error: err instanceof Error ? err.message : "Validation failed",
+      });
+    }
+  }
+
+  return {
+    ok: true,
+    summary: {
+      total: results.length,
+      live: results.filter((item) => item.afterStatus === "live").length,
+      fixedDomains: results.filter((item) => item.fixed.length > 0).length,
+      domainsWithIssues: results.filter((item) => item.issues.length > 0).length,
+      failed,
+      results,
+    },
+  };
 }
 export async function retryHostname(hostnameId: string): Promise<DomainActionResult & { domainId?: string }> {
   const { admin, host } = await hostRow(hostnameId);

@@ -10,9 +10,14 @@ import { getCurrentTeam, planLimits } from "@/lib/team";
 import { readPublishConfig, siteAddress } from "@/lib/publishing/config";
 import { DOMAIN_COLUMNS, HOSTNAME_COLUMNS, asDomain, asHostname } from "@/lib/domains/rows";
 import type { Domain, DomainHostname } from "@/lib/domains/types";
+import { can } from "@/lib/permissions";
 import { DomainStatusBadge } from "../projects/[projectId]/settings/address/address-status";
 import { AttachDomainButton } from "./attach-domain-button";
 import { ConnectDomainButton } from "./connect-domain-button";
+import {
+  TeamValidateAllButton,
+  ValidateRowDomainButton,
+} from "./validate-domains-button";
 
 type Props = { searchParams: Promise<{ filter?: string }> };
 type Filter = "all" | "live" | "attention" | "waiting";
@@ -84,6 +89,9 @@ export default async function DomainsPage({ searchParams }: Props) {
 
   const projects = new Map(websites.map((website) => [website.id, website]));
   const visible = domains.filter((domain) => inFilter(domain, filter));
+  const canManage = current
+    ? can(current.team.role as "owner" | "admin" | "editor" | "viewer", "site.domains")
+    : false;
   const limit = current ? planLimits(current.team.planId).customDomainsPerSite : 0;
   const counts = new Map<string, number>();
   for (const domain of domains) {
@@ -130,6 +138,9 @@ export default async function DomainsPage({ searchParams }: Props) {
         </AppCard>
       ) : (
         <>
+          {canManage ? (
+            <TeamValidateAllButton totalDomains={domains.length} />
+          ) : null}
           <div className="mb-4 flex flex-wrap gap-2">
             {filters.map((item) => (
               <Link
@@ -188,9 +199,21 @@ export default async function DomainsPage({ searchParams }: Props) {
                       </td>
                       <td className="px-4 py-3">
                         {project ? (
-                          <Link href={`/dashboard/projects/${project.id}/settings/address/domains/${domain.id}`} className="text-sm font-semibold text-primary hover:underline">Manage</Link>
+                          canManage ? (
+                            <ValidateRowDomainButton
+                              domainId={domain.id}
+                              manageHref={`/dashboard/projects/${project.id}/settings/address/domains/${domain.id}`}
+                            />
+                          ) : (
+                            <Link href={`/dashboard/projects/${project.id}/settings/address/domains/${domain.id}`} className="text-sm font-semibold text-primary hover:underline">Manage</Link>
+                          )
                         ) : (
-                          <AttachDomainButton domainId={domain.id} domainName={domain.displayName} websites={attachWebsites} />
+                          <div className="flex flex-wrap items-center gap-2">
+                            {canManage ? (
+                              <ValidateRowDomainButton domainId={domain.id} />
+                            ) : null}
+                            <AttachDomainButton domainId={domain.id} domainName={domain.displayName} websites={attachWebsites} />
+                          </div>
                         )}
                       </td>
                     </tr>
@@ -219,11 +242,21 @@ export default async function DomainsPage({ searchParams }: Props) {
                     {project ? project.name : "Not used"} · {domainHosts.length} address{domainHosts.length === 1 ? "" : "es"}
                   </p>
                   {project ? (
-                    <Link href={`/dashboard/projects/${project.id}/settings/address/domains/${domain.id}`} className="mt-3 inline-flex text-sm font-semibold text-primary hover:underline">
-                      Manage
-                    </Link>
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      {canManage ? (
+                        <ValidateRowDomainButton
+                          domainId={domain.id}
+                          manageHref={`/dashboard/projects/${project.id}/settings/address/domains/${domain.id}`}
+                        />
+                      ) : (
+                        <Link href={`/dashboard/projects/${project.id}/settings/address/domains/${domain.id}`} className="inline-flex text-sm font-semibold text-primary hover:underline">
+                          Manage
+                        </Link>
+                      )}
+                    </div>
                   ) : (
-                    <div className="mt-3">
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      {canManage ? <ValidateRowDomainButton domainId={domain.id} /> : null}
                       <AttachDomainButton domainId={domain.id} domainName={domain.displayName} websites={attachWebsites} />
                     </div>
                   )}

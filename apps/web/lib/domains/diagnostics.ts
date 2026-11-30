@@ -77,6 +77,12 @@ export type HostnameDnsCheck = {
   conflicts: string[];
 };
 
+export type PrepareTxtCheck = {
+  hostnameId: string;
+  ownership?: "found" | "wrong" | "missing";
+  validation?: "found" | "wrong" | "missing";
+};
+
 function normalizeHost(value: string): string {
   return value.toLowerCase().replace(/\.$/, "");
 }
@@ -92,9 +98,13 @@ export async function checkHostnameDns(
     resolver.lookup(hostname, "A").catch(() => empty),
     resolver.lookup(hostname, "AAAA").catch(() => empty),
   ]);
-  const cname =
-    cnameAnswer.records.find((record) => record.type === "CNAME")?.value ?? null;
-  const normalized = cname ? normalizeHost(cname) : null;
+  const cnames = cnameAnswer.records
+    .filter((record) => record.type === "CNAME")
+    .map((record) => normalizeHost(record.value))
+    .filter(Boolean);
+  const wanted = normalizeHost(target);
+  const matched = wanted ? cnames.find((value) => value === wanted) ?? null : null;
+  const normalized = matched ?? cnames[0] ?? null;
   const conflicts = normalized
     ? []
     : [...aAnswer.records, ...aaaaAnswer.records]
@@ -107,9 +117,47 @@ export async function checkHostnameDns(
     wrongCname:
       normalized != null &&
       target.trim() !== "" &&
-      normalized !== normalizeHost(target),
+      normalized !== wanted,
     conflicts,
   };
+}
+
+async function checkTxtValue(
+  resolver: DnsResolver,
+  record: DnsRecord | null | undefined,
+): Promise<"found" | "wrong" | "missing" | undefined> {
+  if (!record?.name || !record?.value) return undefined;
+  try {
+    const answer = await resolver.lookup(record.name, "TXT");
+    const values = answer.records.map((item) => item.value.trim());
+    if (values.includes(record.value.trim())) return "found";
+    return values.length > 0 ? "wrong" : "missing";
+  } catch {
+    return undefined;
+  }
+}
+
+export async function checkPrepareTxtRecords(
+  resolver: DnsResolver,
+  hosts: readonly {
+    id: string;
+    ownershipTxt: DnsRecord | null;
+    validationTxt: DnsRecord | null;
+  }[],
+): Promise<PrepareTxtCheck[]> {
+  return Promise.all(
+    hosts.map(async (host) => {
+      const [ownership, validation] = await Promise.all([
+        checkTxtValue(resolver, host.ownershipTxt),
+        checkTxtValue(resolver, host.validationTxt),
+      ]);
+      return {
+        hostnameId: host.id,
+        ...(ownership ? { ownership } : {}),
+        ...(validation ? { validation } : {}),
+      };
+    }),
+  );
 }
 
 export async function checkCaaRecords(

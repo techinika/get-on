@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -29,7 +29,12 @@ import {
   verificationRecord,
 } from "@/lib/domains/records";
 import type { DnsRecord, Domain, DomainHostname } from "@/lib/domains/types";
-import type { CaaCheck, HostnameDnsCheck } from "@/lib/domains/diagnostics";
+import type { DomainValidationReport } from "@/lib/domains/service";
+import type {
+  CaaCheck,
+  HostnameDnsCheck,
+  PrepareTxtCheck,
+} from "@/lib/domains/diagnostics";
 import { CaaNotice } from "../../caa-notice";
 import { DnsChecks } from "../../dns-checks";
 import { RecordCard } from "../../record-card";
@@ -46,6 +51,7 @@ import {
   saveAddressOptionsAction,
   saveAutoPublishAction,
   setMainAddressAction,
+  validateDomainAction,
 } from "../../actions";
 
 type Tab = "overview" | "settings" | "activity";
@@ -77,10 +83,19 @@ function statusTitle(domain: Domain, hosts: DomainHostname[]): string {
       return `Prove you own ${domain.registrable}`;
     case "verified":
       return hosts.length === 0 ? "Choose how people reach your website" : "Waiting for your connection record";
-    case "connecting":
-      return hosts.length === 0
-        ? "Choose how people reach your website"
-        : "Waiting for your connection record";
+    case "connecting": {
+      if (hosts.length === 0) return "Choose how people reach your website";
+      if (hosts.some((host) => host.status === "active")) {
+        return "Finishing your connection";
+      }
+      if (hosts.some((host) => host.cnameSeen && host.status === "preparing")) {
+        return "Connection record found — preparing HTTPS";
+      }
+      if (hosts.some((host) => host.status === "ready_to_switch")) {
+        return "Ready to switch — add your connection record";
+      }
+      return "Waiting for your connection record";
+    }
     case "live":
       return "Your website is live";
     case "attention":
@@ -124,6 +139,8 @@ export function DomainDetail({
   autoPublish: initialAutoPublish,
   caa,
   dnsChecks,
+  prepareTxtChecks = [],
+  published = true,
   websites,
   canManage,
   tab,
@@ -137,6 +154,8 @@ export function DomainDetail({
   autoPublish: boolean;
   caa: CaaCheck | null;
   dnsChecks: HostnameDnsCheck[];
+  prepareTxtChecks?: PrepareTxtCheck[];
+  published?: boolean;
   websites: { id: string; name: string }[];
   canManage: boolean;
   tab: Tab;
@@ -145,6 +164,7 @@ export function DomainDetail({
   const { toast } = useToast();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [validation, setValidation] = useState<DomainValidationReport | null>(null);
   const [pendingMain, setPendingMain] = useState<DomainHostname | null>(null);
   const [detachOpen, setDetachOpen] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
@@ -197,12 +217,55 @@ export function DomainDetail({
     );
   }
 
+  function prepareRecordStatus(
+    host: DomainHostname,
+    record: DnsRecord,
+  ): "found" | "wrong" | "missing" | "optional" {
+    if (
+      host.sslStatus === "active" ||
+      host.status === "active" ||
+      host.status === "ready_to_switch" ||
+      host.status === "live"
+    ) {
+      return "found";
+    }
+    const check = prepareTxtChecks.find((item) => item.hostnameId === host.id);
+    if (!check) return "optional";
+    if (host.ownershipTxt && host.ownershipTxt.name === record.name && check.ownership) {
+      return check.ownership;
+    }
+    if (host.validationTxt && host.validationTxt.name === record.name && check.validation) {
+      return check.validation;
+    }
+    return "optional";
+  }
+
   function cnameReady(host: DomainHostname): boolean {
     return (
       host.mode !== "prepare_first" ||
+      host.cnameSeen ||
       ["ready_to_switch", "active", "live", "moved"].includes(host.status)
     );
   }
+
+  useEffect(() => {
+    if (domain.status !== "connecting" || hosts.length === 0 || liveHost || !canManage) return;
+    let cancelled = false;
+    const started = Date.now();
+    async function tick() {
+      if (cancelled || Date.now() - started > 10 * 60 * 1000) return;
+      const result = await checkDomainAction(projectId, domain.id);
+      if (cancelled) return;
+      if (result.ok) {
+        router.refresh();
+      }
+    }
+    const timer = window.setInterval(() => void tick(), 15_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [domain.status, domain.id, hosts.length, liveHost, canManage, projectId, router]);
 
   async function checkDomain() {
     setBusy("domain");
@@ -214,6 +277,26 @@ export function DomainDetail({
       return;
     }
     toast("Checked");
+    router.refresh();
+  }
+
+  async function validateAndFix() {
+    setBusy("validate");
+    setError(null);
+    const result = await validateDomainAction(projectId, domain.id);
+    setBusy(null);
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    setValidation(result.data);
+    if (result.data.summary.fixedCount > 0) {
+      toast(result.data.fixed[0] ?? "Domain issues repaired");
+    } else if (result.data.issues.length > 0) {
+      toast("Validation finished with notices");
+    } else {
+      toast("All domain checks passed");
+    }
     router.refresh();
   }
 
@@ -367,7 +450,14 @@ export function DomainDetail({
 
   function recordStatus(host: DomainHostname): "found" | "wrong" | "missing" {
     if (host.status === "moved") return "wrong";
-    if (host.cnameSeen || host.status === "live") return "found";
+    if (
+      host.cnameSeen ||
+      host.status === "live" ||
+      host.status === "active" ||
+      host.status === "ready_to_switch"
+    ) {
+      return "found";
+    }
     return "missing";
   }
 
@@ -424,7 +514,13 @@ export function DomainDetail({
                       : domain.status === "connecting"
                         ? hosts.length === 0
                           ? "Choose the address people will use for your website."
-                          : "Add the connection record below. We check it automatically."
+                          : hosts.some((host) => host.status === "active")
+                            ? "Your DNS records and secure padlock (HTTPS) are ready. We are verifying live reachability automatically."
+                            : hosts.some((host) => host.cnameSeen && host.status === "preparing")
+                              ? "Your connection record was detected. We are waiting for your secure padlock (HTTPS) certificate to finish issuing."
+                              : hosts.some((host) => host.status === "ready_to_switch")
+                                ? "Your secure padlock is ready. Add the connection record below to finish connecting."
+                                : "Add the connection record below. We check it automatically."
                         : domain.status === "live"
                           ? liveHost ? `${liveHost.hostname} is connected.` : "This domain is connected."
                           : domain.status === "plan_lapsed"
@@ -474,7 +570,7 @@ export function DomainDetail({
                               name={item.name}
                               fullName={recordFullName(item, domain.registrable)}
                               value={item.value}
-                              status="optional"
+                              status={prepareRecordStatus(host, item)}
                             />
                           ))}
                           {cnameReady(host) ? (
@@ -494,6 +590,16 @@ export function DomainDetail({
                               record for {host.hostname}.
                             </InfoBox>
                           )}
+                          {host.verificationErrors.length > 0 ? (
+                            <InfoBox variant="warning">
+                              {host.verificationErrors[0]}
+                            </InfoBox>
+                          ) : null}
+                          {host.status === "active" && host.statusReason === "health_failed" ? (
+                            <InfoBox variant="info">
+                              {host.hostname} is routed to your website and HTTPS is active, but the edge reachability check has not responded yet. We keep retrying automatically.
+                            </InfoBox>
+                          ) : null}
                         </div>
                       );
                     })}
@@ -501,10 +607,28 @@ export function DomainDetail({
                       <CaaNotice records={caa.suggested} registrable={domain.registrable} />
                     ) : null}
                     <DnsChecks checks={dnsChecks} />
-                    <div>
+                    <div className="flex flex-wrap items-center gap-2">
                       <Button type="button" size="sm" variant="secondary" onClick={checkDomain} loading={busy === "domain"} loadingLabel="Checking...">
                         Check now
                       </Button>
+                      {canManage ? (
+                        <Button type="button" size="sm" onClick={validateAndFix} loading={busy === "validate"} loadingLabel="Validating & fixing...">
+                          Taking too long? Validate &amp; fix
+                        </Button>
+                      ) : null}
+                      {hosts.some((host) => host.status === "active") ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            const target = hosts.find((host) => host.status === "active");
+                            if (target) window.open(`https://${target.hostname}`, "_blank", "noopener,noreferrer");
+                          }}
+                        >
+                          <ExternalLink className="h-4 w-4" aria-hidden /> Test address
+                        </Button>
+                      ) : null}
                     </div>
                   </div>
                 ) : null}
@@ -538,16 +662,59 @@ export function DomainDetail({
                 ) : null}
 
                 {hosts.some(
-                  (host) => host.status !== "live" && host.mode === "prepare_first",
+                  (host) =>
+                    host.status !== "live" &&
+                    host.status !== "active" &&
+                    host.mode === "prepare_first" &&
+                    !host.cnameSeen,
                 ) ? (
                   <InfoBox variant="info" className="mt-4">
-                    We are preparing another address. Add its TXT records under Your
-                    records below. We will tell you when it is ready to switch.
+                    We are preparing your secure connection. Add the TXT records under Your
+                    records below and we will keep checking automatically.
+                  </InfoBox>
+                ) : null}
+
+                {!published ? (
+                  <InfoBox variant="warning" className="mt-4">
+                    Your website is not published yet.{" "}
+                    <Link href={`/dashboard/projects/${projectId}/publish`} className="font-semibold underline">
+                      Publish your website
+                    </Link>{" "}
+                    so visitors see your pages on this domain.
                   </InfoBox>
                 ) : null}
 
                 {domain.status === "plan_lapsed" ? (
                   <Link href="/dashboard/plan"><Button type="button" size="sm" className="mt-4">See plans</Button></Link>
+                ) : null}
+
+                {validation ? (
+                  <div className="mt-4 grid gap-2">
+                    {validation.fixed.length > 0 ? (
+                      <InfoBox variant="success">
+                        <p className="font-semibold">Fixed automatically</p>
+                        <ul className="mt-1 grid gap-0.5">
+                          {validation.fixed.map((item) => (
+                            <li key={item}>• {item}</li>
+                          ))}
+                        </ul>
+                      </InfoBox>
+                    ) : null}
+                    {validation.issues.length > 0 ? (
+                      <InfoBox variant="warning">
+                        <p className="font-semibold">What still needs attention</p>
+                        <ul className="mt-1 grid gap-0.5">
+                          {validation.issues.map((item) => (
+                            <li key={item}>• {item}</li>
+                          ))}
+                        </ul>
+                      </InfoBox>
+                    ) : (
+                      <InfoBox variant="success">
+                        All domain checks passed cleanly.
+                      </InfoBox>
+                    )}
+                  </div>
                 ) : null}
               </div>
             </div>
@@ -583,7 +750,7 @@ export function DomainDetail({
                             name={item.name}
                             fullName={recordFullName(item, domain.registrable)}
                             value={item.value}
-                            status="optional"
+                            status={prepareRecordStatus(host, item)}
                           />
                         ))
                       : null}
@@ -717,6 +884,11 @@ export function DomainDetail({
             <Button type="button" variant="secondary" onClick={checkDomain} loading={busy === "domain"} loadingLabel="Checking...">
               Check now
             </Button>
+            {canManage ? (
+              <Button type="button" variant="secondary" onClick={validateAndFix} loading={busy === "validate"} loadingLabel="Validating & fixing...">
+                Validate &amp; fix all issues
+              </Button>
+            ) : null}
             <Button
               type="button"
               variant="secondary"
