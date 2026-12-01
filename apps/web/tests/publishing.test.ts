@@ -563,5 +563,86 @@ describe("publisher v5 & plugin runtime", () => {
     expect(portableHtml).not.toContain("<iframe");
     expect(portableHtml).not.toContain("<script");
   });
+
+  it("outputs SEO meta tags, CSP-safe Google Analytics runtime, and uploaded video assets", async () => {
+    const { buildSite, assertStyledHtml } = await import("@get-on/publisher");
+    const { pageFromBlocks } = await import("@get-on/blocks");
+
+    const v5Page = pageFromBlocks([
+      { id: "hero-ga", type: "hero", props: { heading: "Rose Bakery", subheading: "Fresh bread" } },
+      { id: "vid-1", type: "video", props: { videoId: "77777777-7777-4777-8777-777777777777" } },
+    ]);
+
+    const videoBytes = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]);
+    const input = buildSiteInput({
+      project,
+      projectSettings: {
+        theme: { palette: "ocean", fontPair: "classic", corners: "round" },
+        seo_site_title: "Rose Bakery",
+        seo_description: "Fresh bread in Nairobi",
+        seo_title_format: "{page} | {site}",
+        twitter_handle: "@rosebakery",
+        verification: { gscTag: "gsc-verify-123" },
+        ga: { enabled: true, measurementId: "G-R0QNFGTEX0", consent: "all" },
+      },
+      pages: [{ ...page, title: "Home", seo_title: "Home", blocks: v5Page }],
+      media: [
+        {
+          id: "77777777-7777-4777-8777-777777777777",
+          path: "project/tour.mp4",
+          alt: "Bakery tour",
+          mime: "video/mp4",
+        },
+      ],
+      imageBytes: new Map([["77777777-7777-4777-8777-777777777777", videoBytes]]),
+      planId: "starter",
+      publishId: "88888888-8888-4888-8888-888888888888",
+      rootDomain: "get-on.tech",
+    });
+
+    const built = buildSite(input);
+    const html = new TextDecoder().decode(built.files["index.html"]!.body);
+    assertStyledHtml(html);
+
+    // SEO meta tags & title formatting
+    expect(html).toContain("<title>Home | Rose Bakery</title>");
+    expect(html).toContain('name="google-site-verification" content="gsc-verify-123"');
+    expect(html).toContain('name="twitter:site" content="@rosebakery"');
+
+    // GA direct-load mode + no non-empty inline scripts
+    expect(html).toContain('data-gs-ga="G-R0QNFGTEX0"');
+    expect(html).toContain('data-gs-ga-consent="all"');
+    expect(html).toContain('<script async src="https://www.googletagmanager.com/gtag/js?id=G-R0QNFGTEX0"></script>');
+    const scriptBodies = Array.from(html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)).map((m) =>
+      m[1]!.trim(),
+    );
+    expect(scriptBodies.every((body) => body === "")).toBe(true);
+
+    const jsEntry = Object.entries(built.files).find(([k]) => /^assets\/site-[a-f0-9]+\.js$/.test(k));
+    expect(jsEntry).toBeTruthy();
+    const jsText = new TextDecoder().decode(jsEntry![1].body);
+    expect(jsText).toContain("data-gs-ga");
+    expect(jsText).toContain("googletagmanager.com/gtag/js");
+    expect(jsText).not.toContain("innerHTML");
+    expect(jsText).not.toContain("eval(");
+
+    // Video asset bundling + markup
+    expect(built.files["media/77777777-7777-4777-8777-777777777777.mp4"]?.contentType).toBe("video/mp4");
+    expect(html).toContain('src="/media/77777777-7777-4777-8777-777777777777.mp4"');
+
+    // Consent "ask" mode does not auto-load external gtag before visitor accepts
+    const askBuilt = buildSite({
+      ...input,
+      settings: {
+        ...input.settings,
+        ga: { enabled: true, measurementId: "G-R0QNFGTEX0", consent: "ask" },
+      },
+    });
+    const askHtml = new TextDecoder().decode(askBuilt.files["index.html"]!.body);
+    expect(askHtml).toContain('data-gs-ga="G-R0QNFGTEX0"');
+    expect(askHtml).toContain('data-gs-ga-consent="ask"');
+    expect(askHtml).not.toContain("https://www.googletagmanager.com/gtag/js?id=G-R0QNFGTEX0");
+  });
 });
+
 

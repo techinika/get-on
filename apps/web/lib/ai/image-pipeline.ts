@@ -16,6 +16,7 @@ import sharp from "sharp";
 import { PLAN_BY_ID } from "@/lib/plans";
 import { touchProject } from "@/lib/project-activity";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { ensureBucket } from "@/lib/supabase/storage";
 import { aiConfig } from "./config";
 import type { AiFlags } from "./guards";
 import {
@@ -441,6 +442,7 @@ export async function runImageTask(
     }
 
     storagePath = `${input.projectId}/${randomUUID()}-ai.webp`;
+    await ensureBucket(admin, BUCKET, { public: false });
     const { error: uploadError } = await admin.storage
       .from(BUCKET)
       .upload(storagePath, processed.data, {

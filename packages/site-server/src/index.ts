@@ -133,6 +133,11 @@ const MIME_BY_EXT: Record<string, string> = {
   ".woff2": "font/woff2",
   ".txt": "text/plain; charset=utf-8",
   ".xml": "application/xml; charset=utf-8",
+  ".mp4": "video/mp4",
+  ".m4v": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
+  ".ogg": "video/ogg",
 };
 
 export function contentTypeFor(filePath: string): string {
@@ -271,7 +276,7 @@ export type HandleSiteRequestOptions = {
 const FORM_ID_RE = /^[A-Za-z0-9_-]{6,32}$/;
 const MAX_FORM_BODY_BYTES = 16 * 1024;
 const SITE_CSP =
-  "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://cloudflareinsights.com; frame-src 'self' https://www.youtube-nocookie.com https://player.vimeo.com; form-action 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'";
+  "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: https:; font-src 'self' data: https://fonts.gstatic.com; media-src 'self' data: blob: https:; connect-src 'self' https://cloudflareinsights.com https://www.google-analytics.com https://region1.google-analytics.com https://analytics.google.com; frame-src 'self' https://www.youtube-nocookie.com https://player.vimeo.com; form-action 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'";
 const PLUGIN_SANDBOX_HTML_RE = /^_plugins\/[a-z0-9_-]+\/(index|net)\.html$/i;
 const PLUGIN_SANDBOX_JS_RE = /^_plugins\/[a-z0-9_-]+\/plugin-[a-f0-9]+\.js$/i;
 

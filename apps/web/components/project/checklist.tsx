@@ -14,6 +14,8 @@ type ChecklistProps = {
   subdomain: string;
   /** True when any of phone, email, address or logo exists in project settings. */
   detailsDone: boolean;
+  searchDone?: boolean;
+  analyticsDone?: boolean;
   customDomainAllowed: boolean;
   customDomainLive: boolean;
   homepageId: string | null;
@@ -52,6 +54,8 @@ export function Checklist({
   projectId,
   subdomain,
   detailsDone,
+  searchDone = false,
+  analyticsDone = false,
   customDomainAllowed,
   customDomainLive,
   homepageId,
@@ -108,7 +112,9 @@ export function Checklist({
       id: "search",
       title: "Add a title and description for Google",
       description: "Help people find you in search results.",
-      soon: true,
+      href: `/dashboard/projects/${projectId}/settings/search`,
+      completable: true,
+      done: searchDone,
     },
     {
       id: "domain",
@@ -126,8 +132,10 @@ export function Checklist({
     {
       id: "analytics",
       title: "Connect Google Analytics",
-      description: "See how many people visit.",
-      soon: true,
+      description: "See how many people visit with your Measurement ID.",
+      href: `/dashboard/projects/${projectId}/settings/analytics`,
+      completable: true,
+      done: analyticsDone,
     },
     {
       id: "publish",

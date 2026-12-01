@@ -1,12 +1,25 @@
 import { NextResponse } from "next/server";
 import { requireProject } from "../pages/_lib";
 import { touchProject } from "@/lib/project-activity";
+import { planLimits } from "@/lib/team";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { ensureBucket } from "@/lib/supabase/storage";
 
 type Params = { params: Promise<{ projectId: string }> };
 
 const BUCKET = "project-media";
-const ALLOWED = ["image/webp", "image/jpeg", "image/png"];
-const MAX_BYTES = 5 * 1024 * 1024;
+const IMAGE_TYPES: Record<string, string> = {
+  "image/webp": "webp",
+  "image/jpeg": "jpg",
+  "image/png": "png",
+};
+const VIDEO_TYPES: Record<string, string> = {
+  "video/mp4": "mp4",
+  "video/webm": "webm",
+  "video/quicktime": "mov",
+};
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
 
 function slug(input: string): string {
   return (
@@ -16,11 +29,11 @@ function slug(input: string): string {
       .replace(/\.[a-z0-9]+$/, "")
       .replace(/[^a-z0-9-]+/g, "-")
       .replace(/-+/g, "-")
-      .replace(/^-|-$/g, "") || "picture"
+      .replace(/^-|-$/g, "") || "asset"
   );
 }
 
-/** Upload a picture to the project media bucket. */
+/** Upload a picture or video asset to the project media bucket. */
 export async function POST(request: Request, { params }: Params) {
   const { projectId } = await params;
   const guard = await requireProject(projectId);
@@ -36,23 +49,57 @@ export async function POST(request: Request, { params }: Params) {
   if (!(file instanceof File)) {
     return NextResponse.json({ error: "UNKNOWN" }, { status: 400 });
   }
-  if (!ALLOWED.includes(file.type)) {
+  const imageExt = IMAGE_TYPES[file.type];
+  const videoExt = VIDEO_TYPES[file.type];
+  const ext = imageExt ?? videoExt;
+  if (!ext) {
     return NextResponse.json({ error: "UNSUPPORTED_FILE" }, { status: 415 });
   }
-  if (file.size > MAX_BYTES) {
+  const maxBytes = videoExt ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES;
+  if (file.size <= 0 || file.size > maxBytes) {
     return NextResponse.json({ error: "FILE_TOO_LARGE" }, { status: 413 });
   }
 
-  const width = Number(form?.get("width") ?? 0) || null;
-  const height = Number(form?.get("height") ?? 0) || null;
-  const name = `${projectId}/${crypto.randomUUID()}-${slug(file.name)}.${file.type.split("/")[1]}`;
+  // Enforce team storage quota against active media across the team's projects.
+  const limitMb = planLimits(ctx.current.team.planId).storageMb;
+  if (limitMb != null && Number.isFinite(limitMb) && limitMb > 0) {
+    const { data: teamProjects } = await ctx.supabase
+      .from("projects")
+      .select("id")
+      .eq("team_id", ctx.current.team.teamId);
+    const teamProjectIds = (teamProjects ?? []).map((row) => row.id);
+    if (teamProjectIds.length > 0) {
+      const { data: mediaSizes } = await ctx.supabase
+        .from("media")
+        .select("size_bytes")
+        .in("project_id", teamProjectIds)
+        .is("deleted_at", null);
+      const usedBytes = (mediaSizes ?? []).reduce(
+        (sum, row) => sum + (typeof row.size_bytes === "number" ? row.size_bytes : 0),
+        0,
+      );
+      if (usedBytes + file.size > limitMb * 1024 * 1024) {
+        return NextResponse.json({ error: "STORAGE_LIMIT_REACHED" }, { status: 413 });
+      }
+    }
+  }
+
+  const rawWidth = Number(form?.get("width") ?? 0);
+  const rawHeight = Number(form?.get("height") ?? 0);
+  const width = Number.isFinite(rawWidth) && rawWidth > 0 ? Math.round(rawWidth) : null;
+  const height = Number.isFinite(rawHeight) && rawHeight > 0 ? Math.round(rawHeight) : null;
+  const name = `${projectId}/${crypto.randomUUID()}-${slug(file.name)}.${ext}`;
+
+  const storageAdmin = createAdminClient();
+  await ensureBucket(storageAdmin, BUCKET, { public: false });
 
   const buffer = await file.arrayBuffer();
-  const { error: uploadError } = await ctx.supabase.storage
+  const { error: uploadError } = await storageAdmin.storage
     .from(BUCKET)
     .upload(name, buffer, { contentType: file.type, upsert: false });
   if (uploadError) {
-    return NextResponse.json({ error: "UNKNOWN" }, { status: 500 });
+    console.error("[media] storage upload failed:", uploadError.message);
+    return NextResponse.json({ error: "UPLOAD_FAILED" }, { status: 500 });
   }
 
   const { data: media, error: insertError } = await ctx.supabase
@@ -71,13 +118,14 @@ export async function POST(request: Request, { params }: Params) {
     .single();
 
   if (insertError || !media) {
-    await ctx.supabase.storage.from(BUCKET).remove([name]);
+    console.error("[media] db insert failed:", insertError?.message);
+    await storageAdmin.storage.from(BUCKET).remove([name]);
     return NextResponse.json({ error: "UNKNOWN" }, { status: 500 });
   }
 
   await touchProject(ctx.supabase, projectId);
 
-  const { data: signed } = await ctx.supabase.storage.from(BUCKET).createSignedUrl(name, 3600);
+  const { data: signed } = await storageAdmin.storage.from(BUCKET).createSignedUrl(name, 3600);
   return NextResponse.json({ media: { ...media, url: signed?.signedUrl ?? null } });
 }
 
@@ -146,7 +194,8 @@ export async function DELETE(request: Request, { params }: Params) {
   }
 
   if (ctx.current.team.role === "owner" || ctx.current.team.role === "admin") {
-    await ctx.supabase.storage.from(BUCKET).remove([media.path]);
+    const storageAdmin = createAdminClient();
+    await storageAdmin.storage.from(BUCKET).remove([media.path]);
     const { error } = await ctx.supabase.from("media").delete().eq("id", media.id);
     if (error) {
       return NextResponse.json({ error: "UNKNOWN" }, { status: 500 });

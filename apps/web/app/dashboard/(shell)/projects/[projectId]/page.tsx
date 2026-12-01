@@ -88,6 +88,22 @@ export default async function OverviewPage({ params, searchParams }: Params) {
     .eq("project_id", projectId)
     .eq("status", "new");
 
+  const { data: projectSettingsRow } = await supabase
+    .from("project_settings")
+    .select("seo_site_title, seo_description, ga")
+    .eq("project_id", projectId)
+    .maybeSingle();
+
+  const searchDone = Boolean(
+    (projectSettingsRow?.seo_site_title ?? "").trim() ||
+      (projectSettingsRow?.seo_description ?? "").trim(),
+  );
+  const gaConfig =
+    projectSettingsRow?.ga && typeof projectSettingsRow.ga === "object"
+      ? (projectSettingsRow.ga as { enabled?: boolean; measurementId?: string | null })
+      : null;
+  const analyticsDone = Boolean(gaConfig?.enabled && (gaConfig.measurementId ?? "").trim());
+
   const pageRows = pages ?? [];
   const homepage = pageRows.find((page) => page.is_homepage) ?? pageRows[0] ?? null;
   const plan = planLimits(data.currentTeam.planId);
@@ -187,6 +203,8 @@ export default async function OverviewPage({ params, searchParams }: Params) {
             projectId={project.id}
             subdomain={project.subdomain}
             detailsDone={detailsDone}
+            searchDone={searchDone}
+            analyticsDone={analyticsDone}
             customDomainAllowed={plan.customDomainAllowed}
             customDomainLive={Boolean(project.primary_host)}
             homepageId={homepage?.id ?? null}

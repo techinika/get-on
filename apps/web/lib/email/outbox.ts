@@ -9,6 +9,7 @@ import {
 } from "@get-on/email";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
+  getEmailProvider,
   isSuppressed,
   isTransient,
   nextAttempt,
@@ -279,6 +280,7 @@ async function deliverRow(
   row: OutboxRow,
   result: OutboxResult,
   marketing: Awaited<ReturnType<typeof marketingStatus>>,
+  overrideTransport?: Awaited<ReturnType<typeof getEmailProvider>>,
 ): Promise<void> {
   const trace = row.trace_id ?? randomUUID();
   result.processed += 1;
@@ -452,7 +454,7 @@ async function deliverRow(
     fromIdentity: built.message.replyTo ?? undefined,
   });
   try {
-    const sent = await sendWithTimeout(built.message);
+    const sent = await sendWithTimeout(built.message, overrideTransport);
     const durationMs = Date.now() - sendStart;
     await recordTrace({
       traceId: trace,
@@ -580,10 +582,13 @@ export async function processNotificationOutbox(limit = 50): Promise<OutboxResul
     });
     return result;
   }
-  const marketing = await marketingStatus(admin);
+  const [marketing, overrideTransport] = await Promise.all([
+    marketingStatus(admin),
+    getEmailProvider(admin).catch(() => null),
+  ]);
   for (const row of rows) {
     try {
-      await deliverRow(admin, row, result, marketing);
+      await deliverRow(admin, row, result, marketing, overrideTransport);
     } catch (error) {
       console.error(`[notifications] row ${row.id} failed unexpectedly`, error);
       await recordTrace({

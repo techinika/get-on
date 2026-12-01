@@ -12,10 +12,12 @@ import {
   type RenderImage,
 } from "@get-on/renderer";
 import {
+  acceptsChild,
   createNode,
   defaultSmartProps,
   isContainerType,
   richTextFromPlain,
+  themeGoogleFontsUrl,
   type NodeType,
   type PageContentV5,
   type Theme,
@@ -41,6 +43,11 @@ body{min-height:100vh}
 .gs-editor-selected{outline:2px solid #0b6b4f!important;outline-offset:-2px}
 .gs-editor-hover{outline:1px dashed rgba(11,107,79,.6)!important;outline-offset:-1px}
 .gs-editor-part-selected{outline:2px dashed #0b6b4f!important;outline-offset:2px}
+.gs-editor-dragging{opacity:0.45!important}
+.gs-editor-drop-inside{outline:2px dashed #0b6b4f!important;outline-offset:-2px;background-color:rgba(11,107,79,0.06)!important}
+.gs-editor-drop-before{box-shadow:inset 0 3px 0 0 #0b6b4f!important}
+.gs-editor-drop-after{box-shadow:inset 0 -3px 0 0 #0b6b4f!important}
+header.gs-header:hover,footer.gs-footer:hover{outline:1px dashed rgba(11,107,79,.55)!important;outline-offset:-2px;cursor:pointer}
 [contenteditable="true"]{outline:2px solid #f5a524!important;outline-offset:-2px;cursor:text}
 `;
 
@@ -79,6 +86,7 @@ export const EditorCanvas = React.memo(function EditorCanvas({
   nav,
   protect,
   reportHref,
+  onSelectChrome,
 }: {
   content: PageContentV5;
   theme: Theme;
@@ -87,6 +95,7 @@ export const EditorCanvas = React.memo(function EditorCanvas({
   nav: { label: string; href: string; pageId: string }[];
   protect: boolean;
   reportHref: string;
+  onSelectChrome?: (area: "header" | "footer") => void;
 }) {
   const iframeRef = React.useRef<HTMLIFrameElement>(null);
   const areaRef = React.useRef<HTMLDivElement>(null);
@@ -282,6 +291,20 @@ export const EditorCanvas = React.memo(function EditorCanvas({
       doc.head.appendChild(style);
     }
     style.textContent = `@layer gs-protect,gs-base,gs-theme,gs-nodes,gs-user;@layer gs-base{${RENDERER_CSS}}${compiled.css}${EDITOR_CSS}`;
+
+    const fontsUrl = themeGoogleFontsUrl(theme);
+    let fontLink = doc.getElementById("gs-editor-fonts") as HTMLLinkElement | null;
+    if (fontsUrl) {
+      if (!fontLink) {
+        fontLink = doc.createElement("link");
+        fontLink.id = "gs-editor-fonts";
+        fontLink.rel = "stylesheet";
+        doc.head.appendChild(fontLink);
+      }
+      if (fontLink.href !== fontsUrl) fontLink.href = fontsUrl;
+    } else if (fontLink) {
+      fontLink.remove();
+    }
   }, [doc, compiled, theme]);
 
   React.useEffect(() => {
@@ -296,7 +319,18 @@ export const EditorCanvas = React.memo(function EditorCanvas({
     const onClick = (event: MouseEvent) => {
       const target = event.target as Element | null;
       const nodeEl = target?.closest?.("[data-gs-node]");
-      if (!nodeEl) return;
+      if (!nodeEl) {
+        const headerEl = target?.closest?.("header.gs-header");
+        const footerEl = target?.closest?.("footer.gs-footer");
+        if (headerEl || footerEl) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (useEditorStore.getState().mode === "preview") return;
+          select("page");
+          onSelectChrome?.(headerEl ? "header" : "footer");
+        }
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       const store = useEditorStore.getState();
@@ -390,12 +424,123 @@ export const EditorCanvas = React.memo(function EditorCanvas({
       setEditing(null);
     };
 
+    const clearDropHighlights = () => {
+      for (const el of Array.from(
+        doc.querySelectorAll(".gs-editor-drop-inside,.gs-editor-drop-before,.gs-editor-drop-after,.gs-editor-dragging"),
+      )) {
+        el.classList.remove("gs-editor-drop-inside", "gs-editor-drop-before", "gs-editor-drop-after", "gs-editor-dragging");
+      }
+    };
+
+    const resolveCanvasDrop = (event: DragEvent) => {
+      const store = useEditorStore.getState();
+      const dragId = store.draggingId;
+      if (!dragId || store.mode !== "edit") return null;
+      const treeIndex = getTreeIndex(store.content.root);
+      const draggedNode = treeIndex.nodesById.get(dragId);
+      if (!draggedNode || draggedNode.type === "page" || draggedNode.locked) return null;
+
+      const rawTarget = (event.target as Element | null)?.closest?.("[data-gs-node]");
+      if (!rawTarget) return null;
+      const targetId = rawTarget.getAttribute("data-gs-node");
+      if (!targetId || targetId === dragId) return null;
+      const targetNode = treeIndex.nodesById.get(targetId);
+      if (!targetNode) return null;
+
+      // Prevent dropping a node inside itself/descendants
+      let cursor: string | undefined = targetId;
+      while (cursor) {
+        if (cursor === dragId) return null;
+        cursor = treeIndex.parentById.get(cursor)?.parentId;
+      }
+
+      const rect = rawTarget.getBoundingClientRect();
+      const relY = (event.clientY - rect.top) / Math.max(1, rect.height);
+      const containerTarget = isContainerType(targetNode.type) && acceptsChild(targetNode, draggedNode);
+      if (targetNode.type === "page" || (containerTarget && relY > 0.22 && relY < 0.78)) {
+        return {
+          element: rawTarget,
+          position: "inside" as const,
+          parentId: targetNode.id,
+          index: targetNode.children?.length ?? 0,
+        };
+      }
+
+      const parentInfo = treeIndex.parentById.get(targetId);
+      if (!parentInfo) return null;
+      const position = relY < 0.5 ? ("before" as const) : ("after" as const);
+      let insertIdx = position === "after" ? parentInfo.index + 1 : parentInfo.index;
+      const fromInfo = treeIndex.parentById.get(dragId);
+      if (fromInfo && fromInfo.parentId === parentInfo.parentId && fromInfo.index < insertIdx) {
+        insertIdx -= 1;
+      }
+      return {
+        element: rawTarget,
+        position,
+        parentId: parentInfo.parentId,
+        index: insertIdx,
+      };
+    };
+
+    const onDragStart = (event: DragEvent) => {
+      const store = useEditorStore.getState();
+      if (store.mode !== "edit" || store.editingId) return;
+      const nodeEl = (event.target as Element | null)?.closest?.("[data-gs-node]");
+      const id = nodeEl?.getAttribute("data-gs-node");
+      if (!nodeEl || !id || id === store.content.root.id) return;
+      const found = getTreeIndex(store.content.root).nodesById.get(id);
+      if (!found || found.locked) return;
+      event.stopPropagation();
+      event.dataTransfer?.setData("text/plain", id);
+      if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+      store.setDragging(id);
+      nodeEl.classList.add("gs-editor-dragging");
+    };
+
+    const onDragOver = (event: DragEvent) => {
+      const store = useEditorStore.getState();
+      if (!store.draggingId || store.mode !== "edit") return;
+      const resolved = resolveCanvasDrop(event);
+      clearDropHighlights();
+      if (!resolved) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+      resolved.element.classList.add(`gs-editor-drop-${resolved.position}`);
+    };
+
+    const onDrop = (event: DragEvent) => {
+      const store = useEditorStore.getState();
+      const dragId = store.draggingId || event.dataTransfer?.getData("text/plain") || null;
+      if (!dragId || store.mode !== "edit") {
+        clearDropHighlights();
+        store.setDragging(null);
+        return;
+      }
+      if (!store.draggingId && dragId) store.setDragging(dragId);
+      const resolved = resolveCanvasDrop(event);
+      clearDropHighlights();
+      store.setDragging(null);
+      if (!resolved) return;
+      event.preventDefault();
+      event.stopPropagation();
+      store.move(dragId, resolved.parentId, resolved.index);
+    };
+
+    const onDragEnd = () => {
+      clearDropHighlights();
+      useEditorStore.getState().setDragging(null);
+    };
+
     doc.addEventListener("click", onClick, true);
     doc.addEventListener("mousemove", onMove);
     doc.addEventListener("mouseleave", onLeave);
     doc.addEventListener("dblclick", onDoubleClick, true);
     doc.addEventListener("keydown", onKeyDown, true);
     doc.addEventListener("blur", onBlur, true);
+    doc.addEventListener("dragstart", onDragStart, true);
+    doc.addEventListener("dragover", onDragOver, true);
+    doc.addEventListener("drop", onDrop, true);
+    doc.addEventListener("dragend", onDragEnd, true);
     return () => {
       if (leaveTimer) window.clearTimeout(leaveTimer);
       doc.removeEventListener("click", onClick, true);
@@ -404,8 +549,12 @@ export const EditorCanvas = React.memo(function EditorCanvas({
       doc.removeEventListener("dblclick", onDoubleClick, true);
       doc.removeEventListener("keydown", onKeyDown, true);
       doc.removeEventListener("blur", onBlur, true);
+      doc.removeEventListener("dragstart", onDragStart, true);
+      doc.removeEventListener("dragover", onDragOver, true);
+      doc.removeEventListener("drop", onDrop, true);
+      doc.removeEventListener("dragend", onDragEnd, true);
     };
-  }, [doc, select, selectPart, setEditing, updateProps, updateInsertionPoint]);
+  }, [doc, select, selectPart, setEditing, updateProps, updateInsertionPoint, onSelectChrome]);
 
   // Direct store subscription for hover outline -> zero React re-renders during pointer hover
   React.useEffect(() => {
@@ -450,7 +599,17 @@ export const EditorCanvas = React.memo(function EditorCanvas({
         if (partEl) partEl.classList.add("gs-editor-part-selected");
       }
     }
-  }, [doc, selectedId, selectedPart, mode]);
+    const index = getTreeIndex(content.root);
+    for (const el of Array.from(doc.querySelectorAll("[data-gs-node]"))) {
+      const id = el.getAttribute("data-gs-node");
+      const node = id ? index.nodesById.get(id) : undefined;
+      if (mode === "edit" && id && id !== content.root.id && node && !node.locked) {
+        el.setAttribute("draggable", "true");
+      } else {
+        el.removeAttribute("draggable");
+      }
+    }
+  }, [doc, selectedId, selectedPart, mode, content]);
 
   React.useEffect(() => {
     if (!doc) return;
@@ -645,7 +804,21 @@ export const EditorCanvas = React.memo(function EditorCanvas({
           role="toolbar"
           aria-label="Selected block actions"
         >
-          <span className="flex h-8 w-6 items-center justify-center text-text-muted" aria-hidden>
+          <span
+            draggable={!selectedId || selectedId !== content.root.id}
+            onDragStart={(event) => {
+              if (!selectedId || selectedId === content.root.id) return;
+              event.dataTransfer.setData("text/plain", selectedId);
+              event.dataTransfer.effectAllowed = "move";
+              useEditorStore.getState().setDragging(selectedId);
+            }}
+            onDragEnd={() => {
+              useEditorStore.getState().setDragging(null);
+            }}
+            className="flex h-8 w-6 cursor-grab items-center justify-center text-text-muted hover:text-text active:cursor-grabbing"
+            title="Drag to move into another section or container"
+            aria-label="Drag handle"
+          >
             <GripVertical size={16} />
           </span>
           <ToolbarButton label="Move up" onClick={() => moveSibling(selectedId, -1)}>

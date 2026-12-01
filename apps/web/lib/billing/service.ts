@@ -678,12 +678,20 @@ export async function createDebtInvoice(input: {
   return result.invoice;
 }
 
+function formatPesapalDate(value: Date): string {
+  const day = String(value.getUTCDate()).padStart(2, "0");
+  const month = String(value.getUTCMonth() + 1).padStart(2, "0");
+  const year = value.getUTCFullYear();
+  return `${day}-${month}-${year}`;
+}
+
 export async function createInvoiceForCheckout(input: {
   teamId: string;
   actorId: string;
   planId: PlanId;
   months: TermMonths;
   couponCode?: string | null;
+  autoRenew?: boolean;
 }): Promise<{ invoice: BillingInvoice; checkout: CheckoutQuote }> {
   const checkout = await buildCheckoutQuote(input);
   if (checkout.debtCents > 0) {
@@ -708,6 +716,7 @@ export async function createInvoiceForCheckout(input: {
   const expiresAt = new Date(
     Date.now() + settings.invoiceExpiryDays * 24 * 60 * 60 * 1000,
   );
+  const autoRenew = input.autoRenew !== false;
   const description = `${checkout.planName} plan, ${checkout.termLabel}`;
   const { data, error } = await admin.rpc("billing_create_invoice", {
     p_team: input.teamId,
@@ -734,6 +743,7 @@ export async function createInvoiceForCheckout(input: {
       plan_name: checkout.planName,
       term_label: checkout.termLabel,
       debt_cents_at_creation: checkout.debtCents,
+      auto_renew: autoRenew,
     },
   });
   if (error) throw new BillingError("INVOICE_CREATE_FAILED", error.message);
@@ -749,6 +759,7 @@ export async function startInvoicePayment(input: {
   actorId: string;
   email?: string | null;
   name?: string | null;
+  autoRenew?: boolean;
 }): Promise<{ redirectUrl: string; merchantReference: string }> {
   const admin = createAdminClient();
   const invoice = await getInvoice(input.teamId, input.invoiceId);
@@ -763,6 +774,37 @@ export async function startInvoicePayment(input: {
   const settings = await getBillingSettings();
   const provider = getPaymentProvider(settings.pesapalIpnId);
   const merchantReference = `${string(raw.number).replace(/[^A-Za-z0-9]/g, "")}-${randomBytes(4).toString("hex").toUpperCase()}`;
+  const rawMeta = (raw.metadata && typeof raw.metadata === "object" ? raw.metadata : {}) as Row;
+  const autoRenew =
+    typeof input.autoRenew === "boolean"
+      ? input.autoRenew
+      : rawMeta.auto_renew === true;
+  const planId = nullableString(raw.plan_id);
+  const months = number(raw.months);
+  let recurring:
+    | {
+        accountNumber: string;
+        startDate: string;
+        endDate: string;
+        frequency: "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY";
+      }
+    | null = null;
+  if (autoRenew && planId && planId !== "free" && months > 0) {
+    const parsedStart = raw.coverage_start ? new Date(string(raw.coverage_start)) : new Date();
+    const start = Number.isFinite(parsedStart.getTime()) ? parsedStart : new Date();
+    const parsedEnd = raw.coverage_end ? new Date(string(raw.coverage_end)) : null;
+    const end =
+      parsedEnd && Number.isFinite(parsedEnd.getTime())
+        ? parsedEnd
+        : new Date(Date.UTC(start.getUTCFullYear() + 5, start.getUTCMonth(), start.getUTCDate()));
+    recurring = {
+      accountNumber: `GETON-${input.teamId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 12).toUpperCase()}`,
+      startDate: formatPesapalDate(start),
+      endDate: formatPesapalDate(end),
+      frequency: months >= 12 ? "YEARLY" : "MONTHLY",
+    };
+  }
+
   const attempt = await admin
     .from("payment_attempts")
     .insert({
@@ -774,7 +816,10 @@ export async function startInvoicePayment(input: {
       currency: string(raw.currency),
       status: "pending",
       created_by: input.actorId,
-      metadata: { invoice_number: string(raw.number) },
+      metadata: {
+        invoice_number: string(raw.number),
+        recurring: Boolean(recurring),
+      },
     })
     .select("id")
     .single();
@@ -794,6 +839,7 @@ export async function startInvoicePayment(input: {
       cancellationUrl: `${appOrigin()}/dashboard/plan?payment=cancelled`,
       email: input.email ?? nullableString(raw.billing_email),
       name: input.name ?? nullableString(raw.billing_name),
+      recurring,
     });
     await Promise.all([
       admin

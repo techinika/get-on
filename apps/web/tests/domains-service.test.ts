@@ -1860,4 +1860,90 @@ describe("domain service", () => {
       lapsedReport.issues.some((i) => i.includes("current plan does not include it")),
     ).toBe(true);
   });
+
+  it("never resets an active or deploying SSL certificate back to preparing when validating or refreshing", async () => {
+    const db = new FakeSupabase();
+    db.rows.projects!.push({
+      id: "project-1",
+      name: "Ubuhanga",
+      team_id: "team-1",
+      subdomain: "ubuhanga",
+      redirect_free_address: true,
+      primary_host: null,
+    });
+    const provider = new FakeHostnameProvider();
+    const resolver = new FakeResolver();
+    const pointers = memoryPointers(null);
+    let retried = 0;
+    const origRetry = provider.retryValidation.bind(provider);
+    provider.retryValidation = async (id, mode) => {
+      retried += 1;
+      return origRetry(id, mode);
+    };
+
+    const service = new DomainService({
+      supabase: db as unknown as SupabaseClient,
+      provider,
+      resolver,
+      config: domainsConfig,
+      pointers: pointers.store,
+      publishConfig,
+      probeHealth: async () => ({
+        ok: false,
+        httpStatus: 522,
+        cloudflareErrorCode: 522,
+        errorKind: "cloudflare_origin_error",
+        detail: "Cloudflare returned HTTP 522",
+      }),
+      now: () => new Date(iso()),
+    });
+
+    const started = await service.startDomain({
+      projectId: "project-1",
+      domain: "geton.ubuhanga.tech",
+    });
+    resolver.txt = [
+      {
+        type: "TXT",
+        name: "_geton-verify.ubuhanga.tech",
+        value: started.verificationValue,
+      },
+    ];
+    await service.verifyDomain(started.id);
+    await service.addAddress({
+      domainId: started.id,
+      label: "geton",
+      role: "main",
+      mode: "switch_now",
+    });
+
+    // Simulate Cloudflare having SSL active while hostname.status is still pending
+    provider.markDnsReady("geton.ubuhanga.tech");
+    const origGet = provider.getHostname.bind(provider);
+    provider.getHostname = async (id, mode) => {
+      const base = await origGet(id, mode);
+      if (!base) return null;
+      return { ...base, status: "pending", sslStatus: "active" };
+    };
+    resolver.cname = [
+      {
+        type: "CNAME",
+        name: "geton.ubuhanga.tech",
+        value: "customers.get-on.tech",
+      },
+    ];
+
+    const ownerReport = await service.validateAndFixDomain(started.id, {
+      actor: "owner",
+    });
+    expect(retried).toBe(0);
+    expect(ownerReport.hostnames[0]?.status).toBe("active");
+    expect(ownerReport.issues.some((i) => i.includes("Error 522"))).toBe(true);
+
+    const adminReport = await service.validateAndFixDomain(started.id, {
+      actor: "admin",
+    });
+    expect(retried).toBe(0);
+    expect(adminReport.issues.some((i) => i.includes("*/*"))).toBe(true);
+  });
 });

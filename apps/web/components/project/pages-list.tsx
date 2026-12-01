@@ -83,15 +83,22 @@ export function PagesList({ project, teamName, planName, pageLimit, pages }: Pag
     page: PageRow,
     title: string,
     path?: string,
+    showInMenu?: boolean,
   ): Promise<string | null> {
     const snapshot = items;
     const nextPath = path && path !== page.path ? path : page.path;
+    const nextShowInMenu = showInMenu ?? page.show_in_menu ?? true;
     setItems(
-      items.map((row) => (row.id === page.id ? { ...row, title, path: nextPath } : row)),
+      items.map((row) =>
+        row.id === page.id
+          ? { ...row, title, path: nextPath, show_in_menu: nextShowInMenu }
+          : row,
+      ),
     );
     const result = await patchPage(page.id, {
       title,
       ...(path && path !== page.path ? { path } : {}),
+      ...(typeof showInMenu === "boolean" ? { showInMenu } : {}),
     });
     if (!result.ok) {
       setItems(snapshot);
@@ -314,6 +321,11 @@ export function PagesList({ project, teamName, planName, pageLimit, pages }: Pag
                           Home
                         </Badge>
                       ) : null}
+                      {page.show_in_menu === false ? (
+                        <Badge variant="draft" className="shrink-0">
+                          Hidden from menu
+                        </Badge>
+                      ) : null}
                     </div>
                     <p className="mt-0.5 truncate text-[13px] text-text-muted">{page.path}</p>
                     {page.updated_at ? (
@@ -357,7 +369,7 @@ export function PagesList({ project, teamName, planName, pageLimit, pages }: Pag
                       </button>
                     )}
                   >
-                    <MenuItem onClick={() => setRenameId(page.id)}>Rename</MenuItem>
+                    <MenuItem onClick={() => setRenameId(page.id)}>Rename &amp; menu settings</MenuItem>
                     {page.is_homepage ? null : (
                       <MenuItem onClick={() => void setHomepage(page)}>Set as homepage</MenuItem>
                     )}

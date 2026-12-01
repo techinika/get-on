@@ -39,7 +39,13 @@ export function AnalyticsForm({ projectId, initial = {} }: { projectId: string; 
   }
 
   return (
-    <form action={onSubmit} className="flex flex-col gap-6">
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        void onSubmit(new FormData(event.currentTarget));
+      }}
+      className="flex flex-col gap-6"
+    >
       <AppCard className="max-w-[760px] p-6">
         <div className="flex flex-col gap-4">
           <div>

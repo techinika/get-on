@@ -26,7 +26,8 @@ import { getShellData } from "@/lib/dashboard";
 import { PLAN_BY_ID } from "@/lib/plans";
 import { COMPARE_ROWS, PLAN_COPY } from "@/lib/plan-copy";
 import { cn } from "@/lib/utils";
-import { checkoutAction, payDebtAction, payInvoiceAction } from "./actions";
+import { payDebtAction, payInvoiceAction } from "./actions";
+import { CheckoutPlanForm } from "./checkout-plan-form";
 
 const PLAN_ORDER: PlanId[] = ["free", "basic", "pro", "enterprise"];
 const PAID_PLANS: PlanId[] = ["basic", "pro"];
@@ -174,7 +175,7 @@ export default async function PlanPage({
         </InfoBox>
       ) : null}
 
-      <AppCard className="p-6">
+      <AppCard className="mb-8 p-6">
         <div className="grid grid-cols-1 gap-6 min-[768px]:grid-cols-12">
           <div className="min-[768px]:col-span-7">
             <p className="text-label-caps">Your plan</p>
@@ -204,7 +205,7 @@ export default async function PlanPage({
               </div>
               <div>
                 <dt className="text-text-muted">Billing</dt>
-                <dd className="mt-1 font-medium text-text">Prepaid, no auto-renewal</dd>
+                <dd className="mt-1 font-medium text-text">Prepaid or Pesapal auto-renewal</dd>
               </div>
               <div>
                 <dt className="text-text-muted">Open invoices</dt>
@@ -285,40 +286,16 @@ export default async function PlanPage({
                   ))}
                 </ul>
                 {canPay ? (
-                  <form action={checkoutAction} className="mt-5 flex flex-col gap-3">
-                    <input type="hidden" name="plan" value={planId} />
-                    <label className="flex flex-col gap-1.5 text-sm font-medium text-text">
-                      Payment period
-                      <select
-                        name="months"
-                        defaultValue="12"
-                        className="h-11 rounded-md border border-border bg-surface px-3 text-sm text-text"
-                      >
-                        {prices.map((term) => (
-                          <option key={term.months} value={term.months}>
-                            {term.label} — {formatMoney(term.totalCents)} total
-                            {term.savingsCents > 0
-                              ? ` (save ${formatMoney(term.savingsCents)})`
-                              : ""}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="flex flex-col gap-1.5 text-sm font-medium text-text">
-                      Discount code (optional)
-                      <input
-                        name="coupon"
-                        autoComplete="off"
-                        className="h-11 rounded-md border border-border bg-surface px-3 text-sm text-text"
-                      />
-                    </label>
-                    <button
-                      type="submit"
-                      className={cn(buttonVariants({ variant: "primary", size: "md" }), "w-full")}
-                    >
-                      Continue to payment
-                    </button>
-                  </form>
+                  <CheckoutPlanForm
+                    planId={planId}
+                    termOptions={prices.map((term) => ({
+                      months: term.months,
+                      label: term.label,
+                      totalLabel: formatMoney(term.totalCents),
+                      savingsLabel:
+                        term.savingsCents > 0 ? formatMoney(term.savingsCents) : null,
+                    }))}
+                  />
                 ) : (
                   <p className="mt-5 text-sm text-text-muted">
                     Only the team owner can pay or change the plan.
@@ -422,7 +399,7 @@ export default async function PlanPage({
         )}
       </Section>
 
-      <AppCard className="mt-4 p-5">
+      <AppCard className="mb-8 p-5">
         <div className="flex flex-col gap-4 min-[640px]:flex-row min-[640px]:items-center min-[640px]:justify-between">
           <div className="flex items-start gap-3">
             <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary-soft text-primary">
@@ -542,7 +519,9 @@ export default async function PlanPage({
             </div>
             <div>
               <dt className="text-text-muted">Auto-renewal</dt>
-              <dd className="mt-1 font-medium text-text">Off. We never charge you automatically.</dd>
+              <dd className="mt-1 font-medium text-text">
+                Available during checkout with Pesapal recurring payments.
+              </dd>
             </div>
             <div>
               <dt className="text-text-muted">Invoice expiry</dt>

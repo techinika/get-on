@@ -1,6 +1,6 @@
 import { zipSync } from "fflate";
 import sharp from "sharp";
-import { collectContentBlocks, isPageContentV5, validateContent } from "@get-on/blocks";
+import { blockWithIdSchema, collectContentBlocks, isPageContentV5, validateContent, type Block } from "@get-on/blocks";
 import {
   SITE_PACKAGE_CONTENT_SCHEMA_VERSION,
   SITE_PACKAGE_FORMAT,
@@ -15,6 +15,7 @@ import {
   type SitePage,
 } from "@get-on/site-package";
 import type { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { primaryAddress, readPublishConfig } from "@/lib/publishing/config";
 import {
   buildSiteInput,
@@ -106,16 +107,32 @@ export function buildContentDocument(source: PackageSource): SiteDocument {
   const config = readPublishConfig();
   const settings = source.settings ?? {};
   const pages: SitePage[] = source.pages.map((page) => {
-    const rawForValidation = isPageContentV5(page.blocks)
-      ? collectContentBlocks(page.blocks).map((b, idx) => ({
-          id: b.id || `blk_${idx + 1}`,
-          type: b.type,
-          props: b.props,
-        }))
-      : page.blocks;
-    const parsed = validateContent(rawForValidation);
-    if (!parsed.ok) {
-      throw new SitePackageError("EXPORT_NOT_VALID", "A page has content we cannot export.");
+    let blocks: Block[];
+    if (isPageContentV5(page.blocks)) {
+      const collected = collectContentBlocks(page.blocks).map((b, idx) => ({
+        id: b.id || `blk_${idx + 1}`,
+        type: b.type,
+        props: b.props ?? {},
+      }));
+      blocks = collected.map((item, idx) => {
+        const check = blockWithIdSchema.safeParse(item);
+        if (check.success) return check.data as Block;
+        return {
+          id: item.id || `blk_${idx + 1}`,
+          type: typeof item.type === "string" && item.type ? item.type : "text",
+          props: item.props ?? {},
+        } as Block;
+      });
+    } else {
+      const rawBlocks =
+        page.blocks && typeof page.blocks === "object" && !Array.isArray(page.blocks) && Array.isArray((page.blocks as { blocks?: unknown }).blocks)
+          ? (page.blocks as { blocks: unknown[] }).blocks
+          : page.blocks;
+      const parsed = validateContent(rawBlocks);
+      if (!parsed.ok) {
+        throw new SitePackageError("EXPORT_NOT_VALID", "A page has content we cannot export.");
+      }
+      blocks = parsed.content.blocks;
     }
     return {
       pageKey: page.id,
@@ -123,7 +140,7 @@ export function buildContentDocument(source: PackageSource): SiteDocument {
       path: page.path,
       position: page.position,
       is_homepage: page.is_homepage,
-      blocks: parsed.content.blocks,
+      blocks,
       show_in_menu: page.show_in_menu !== false,
       is_hidden: Boolean(page.is_hidden),
       seo_title: page.seo_title ?? null,
@@ -219,17 +236,42 @@ async function readMediaBytes(
   media: SourceMedia[],
 ): Promise<Map<string, Uint8Array>> {
   const out = new Map<string, Uint8Array>();
+  let storageClient: Supabase | ReturnType<typeof createAdminClient> = supabase;
+  try {
+    storageClient = createAdminClient();
+  } catch {
+    storageClient = supabase;
+  }
   let cursor = 0;
   const workers = Array.from({ length: Math.min(4, media.length) }, async () => {
     while (cursor < media.length) {
       const item = media[cursor]!;
       cursor += 1;
-      const { data, error } = await supabase.storage.from("project-media").download(item.path);
-      if (!error && data) out.set(item.id, new Uint8Array(await data.arrayBuffer()));
+      const { data, error } = await storageClient.storage.from("project-media").download(item.path);
+      if (!error && data) {
+        out.set(item.id, new Uint8Array(await data.arrayBuffer()));
+      } else if (storageClient !== supabase) {
+        const fallback = await supabase.storage.from("project-media").download(item.path);
+        if (!fallback.error && fallback.data) {
+          out.set(item.id, new Uint8Array(await fallback.data.arrayBuffer()));
+        }
+      }
     }
   });
   await Promise.all(workers);
   return out;
+}
+
+function extForMime(mime: string | null | undefined, path: string): string {
+  const lower = (mime ?? "").toLowerCase();
+  if (lower === "video/mp4") return "mp4";
+  if (lower === "video/webm") return "webm";
+  if (lower === "video/quicktime") return "mov";
+  if (lower === "image/png") return "png";
+  if (lower === "image/jpeg") return "jpg";
+  if (lower === "image/webp") return "webp";
+  const match = /\.([a-z0-9]+)$/i.exec(path);
+  return match ? match[1]!.toLowerCase() : "bin";
 }
 
 async function normaliseImage(bytes: Uint8Array): Promise<{ bytes: Uint8Array; mime: string; width: number | null; height: number | null }> {
@@ -275,22 +317,42 @@ export async function buildBackup(
 
   for (const item of media) {
     const bytes = bytesById.get(item.id);
-    if (!bytes) continue;
-    const normalised = await normaliseImage(bytes);
-    const sha256 = sha256Hex(normalised.bytes);
-    const filePath = `media/files/${sha256}.webp`;
+    if (!bytes || bytes.byteLength === 0) continue;
+    const isVideo = Boolean(item.mime?.startsWith("video/"));
+    let assetBytes = bytes;
+    let assetMime = item.mime ?? "application/octet-stream";
+    let assetExt = extForMime(item.mime, item.path);
+    let width: number | null = item.width ?? null;
+    let height: number | null = item.height ?? null;
+
+    if (!isVideo) {
+      try {
+        const normalised = await normaliseImage(bytes);
+        assetBytes = normalised.bytes;
+        assetMime = normalised.mime;
+        assetExt = "webp";
+        width = normalised.width;
+        height = normalised.height;
+      } catch (err) {
+        if (err instanceof SitePackageError) throw err;
+        // Fallback to raw image bytes if sharp fails to re-encode an unusual image
+      }
+    }
+
+    const sha256 = sha256Hex(assetBytes);
+    const filePath = `media/files/${sha256}.${assetExt}`;
     if (!files[filePath]) {
-      files[filePath] = normalised.bytes;
-      mediaBytes += normalised.bytes.byteLength;
+      files[filePath] = assetBytes;
+      mediaBytes += assetBytes.byteLength;
     }
     mediaEntries.push({
       id: item.id,
       path: filePath,
       sha256,
-      mime: normalised.mime,
-      bytes: normalised.bytes.byteLength,
-      width: normalised.width,
-      height: normalised.height,
+      mime: assetMime,
+      bytes: assetBytes.byteLength,
+      width,
+      height,
       alt: item.alt ?? null,
     });
   }

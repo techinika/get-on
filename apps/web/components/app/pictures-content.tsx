@@ -2,7 +2,8 @@
 
 import * as React from "react";
 import Image from "next/image";
-import { ImagePlus, MoreVertical, Sparkles, Upload } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Film, ImagePlus, MoreVertical, Sparkles, Upload } from "lucide-react";
 import { AppCard } from "@/components/app/card";
 import { AppEmptyState } from "@/components/app/empty-state";
 import { AppPage } from "@/components/app/app-page";
@@ -46,6 +47,7 @@ export function PicturesContent({
   items,
   imagesEnabled = false,
 }: PicturesContentProps) {
+  const router = useRouter();
   const { toast } = useToast();
   const [media, setMedia] = React.useState<MediaItem[]>(items);
   const [uploading, setUploading] = React.useState(false);
@@ -65,22 +67,42 @@ export function PicturesContent({
   async function upload(file: File) {
     setUploading(true);
     try {
-      const processed = await processImageForUpload(file);
+      const isVideo = file.type.startsWith("video/");
       const body = new FormData();
-      body.append("file", new File([processed.blob], file.name, { type: processed.blob.type }));
-      body.append("width", String(processed.width));
-      body.append("height", String(processed.height));
+      if (isVideo) {
+        if (!["video/mp4", "video/webm", "video/quicktime"].includes(file.type)) {
+          toast("Use an MP4, WebM or MOV video.", "error");
+          return;
+        }
+        if (file.size > 25 * 1024 * 1024) {
+          toast("Use a video of 25 MB or less.", "error");
+          return;
+        }
+        body.append("file", file);
+      } else {
+        const processed = await processImageForUpload(file);
+        body.append("file", new File([processed.blob], file.name, { type: processed.blob.type }));
+        body.append("width", String(processed.width));
+        body.append("height", String(processed.height));
+      }
 
       const res = await fetch(`/api/projects/${projectId}/media`, { method: "POST", body });
-      const json = (await res.json().catch(() => null)) as { media?: MediaItem } | null;
+      const json = (await res.json().catch(() => null)) as { media?: MediaItem; error?: string } | null;
       if (!res.ok || !json?.media) {
-        toast("We could not upload that picture. Please try again.", "error");
+        if (json?.error === "STORAGE_LIMIT_REACHED") {
+          toast("Your team storage limit has been reached. Upgrade your plan or delete unused assets.", "error");
+        } else if (json?.error === "FILE_TOO_LARGE") {
+          toast(isVideo ? "That video is larger than 25 MB." : "That picture is larger than 5 MB.", "error");
+        } else {
+          toast("We could not upload that asset. Please try again.", "error");
+        }
         return;
       }
       setMedia((prev) => [json.media as MediaItem, ...prev]);
-      toast("Picture added.", "success");
+      router.refresh();
+      toast("Asset added.", "success");
     } catch {
-      toast("That picture could not be added. Use a JPEG, PNG or WebP under 5 MB.", "error");
+      toast("That asset could not be added. Use a JPEG, PNG, WebP (up to 5 MB) or MP4, WebM, MOV video (up to 25 MB).", "error");
     } finally {
       setUploading(false);
     }
@@ -99,12 +121,13 @@ export function PicturesContent({
     const res = await fetch(`/api/projects/${projectId}/media?id=${deleteId}`, { method: "DELETE" });
     setDeleting(false);
     if (!res.ok) {
-      toast("We could not remove that picture. Please try again.", "error");
+      toast("We could not remove that asset. Please try again.", "error");
       return;
     }
     setMedia((prev) => prev.filter((item) => item.id !== deleteId));
     setDeleteId(null);
-    toast("Picture removed.", "success");
+    router.refresh();
+    toast("Asset removed.", "success");
   }
 
   async function describe(item: MediaItem) {
@@ -168,6 +191,7 @@ export function PicturesContent({
       setMedia((prev) => [result.media, ...prev]);
       setAiOpen(false);
       setAiPrompt("");
+      router.refresh();
       toast("Picture added.", "success");
     } catch {
       setAiError("We could not create that picture. Please try again.");
@@ -187,10 +211,10 @@ export function PicturesContent({
         breadcrumbs={[
           { label: teamName, href: "/dashboard" },
           { label: projectName, href: `/dashboard/projects/${projectId}` },
-          { label: "Pictures" },
+          { label: "Assets" },
         ]}
-        title="Pictures"
-        description="Add and manage the pictures on your website."
+        title="Assets"
+        description="Upload and manage pictures and videos for your website."
         actions={
           <div className="flex flex-wrap gap-2">
             {imagesEnabled ? (
@@ -214,7 +238,7 @@ export function PicturesContent({
               onClick={() => inputRef.current?.click()}
             >
               <Upload size={20} strokeWidth={1.75} aria-hidden />
-              Upload picture
+              Upload asset
             </Button>
           </div>
         }
@@ -223,7 +247,7 @@ export function PicturesContent({
       <input
         ref={inputRef}
         type="file"
-        accept="image/jpeg,image/png,image/webp"
+        accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime"
         className="sr-only"
         onChange={(event) => {
           const file = event.target.files?.[0];
@@ -250,8 +274,8 @@ export function PicturesContent({
         >
           <ImagePlus size={28} strokeWidth={1.75} />
         </span>
-        <p className="mt-4 text-base font-semibold text-text">Drag a picture here</p>
-        <p className="mt-1 text-sm text-text-muted">JPEG, PNG or WebP up to 5 MB</p>
+        <p className="mt-4 text-base font-semibold text-text">Drag a photo or video here</p>
+        <p className="mt-1 text-sm text-text-muted">JPEG, PNG or WebP up to 5 MB — or MP4, WebM, MOV video up to 25 MB</p>
         <Button
           variant="secondary"
           size="sm"
@@ -268,76 +292,97 @@ export function PicturesContent({
           <AppEmptyState
             compact
             icon={<ImagePlus size={32} strokeWidth={1.75} aria-hidden />}
-            title="No pictures yet"
-            description="Upload your first picture and it will show up here."
+            title="No assets yet"
+            description="Upload your first picture or video and it will show up here."
           />
         </div>
       ) : (
         <ul className="mt-6 grid grid-cols-1 gap-4 min-[480px]:grid-cols-2 min-[1024px]:grid-cols-3">
-          {media.map((item) => (
-            <li key={item.id}>
-              <AppCard className="p-0">
-                <div className="relative aspect-[4/3] w-full overflow-hidden rounded-t-card bg-surface-muted">
-                  <Image
-                    src={publicMediaUrl(item.path)}
-                    alt={item.filename ?? "Picture"}
-                    fill
-                    unoptimized
-                    sizes="(min-width: 1024px) 320px, (min-width: 480px) 50vw, 100vw"
-                    className="object-cover"
-                  />
-                </div>
-                <div className="flex items-center gap-2 p-3">
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[15px] font-semibold text-text">
-                      {item.filename ?? "Picture"}
-                    </p>
-                    <p className="text-xs text-text-muted">{formatBytes(item.size_bytes)}</p>
-                  </div>
-                  <Menu
-                    label={`Actions for ${item.filename ?? "picture"}`}
-                    trigger={(triggerProps) => (
-                      <button
-                        type="button"
-                        {...triggerProps}
-                        aria-label={`More actions for ${item.filename ?? "picture"}`}
-                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-input text-text-muted transition-colors hover:bg-surface-muted"
-                      >
-                        <MoreVertical size={20} strokeWidth={1.75} aria-hidden />
-                      </button>
+          {media.map((item) => {
+            const isVideo = Boolean(item.mime?.startsWith("video/"));
+            return (
+              <li key={item.id}>
+                <AppCard className="p-0">
+                  <div className="relative aspect-[4/3] w-full overflow-hidden rounded-t-card bg-surface-muted">
+                    {isVideo ? (
+                      <>
+                        <video
+                          src={publicMediaUrl(item.path)}
+                          controls
+                          muted
+                          playsInline
+                          preload="metadata"
+                          className="h-full w-full object-cover"
+                        />
+                        <span className="pointer-events-none absolute left-2 top-2 inline-flex items-center gap-1 rounded-pill bg-scrim px-2 py-0.5 text-[11px] font-semibold text-white">
+                          <Film size={12} aria-hidden /> Video
+                        </span>
+                      </>
+                    ) : (
+                      <Image
+                        src={publicMediaUrl(item.path)}
+                        alt={item.filename ?? "Asset"}
+                        fill
+                        unoptimized
+                        sizes="(min-width: 1024px) 320px, (min-width: 480px) 50vw, 100vw"
+                        className="object-cover"
+                      />
                     )}
-                  >
-                    <MenuItem
-                      onClick={() => {
-                        setDescription(item.alt ?? "");
-                        setDescribeId(item.id);
-                      }}
+                  </div>
+                  <div className="flex items-center gap-2 p-3">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[15px] font-semibold text-text">
+                        {item.filename ?? (isVideo ? "Video" : "Picture")}
+                      </p>
+                      <p className="text-xs text-text-muted">{formatBytes(item.size_bytes)}</p>
+                    </div>
+                    <Menu
+                      label={`Actions for ${item.filename ?? "asset"}`}
+                      trigger={(triggerProps) => (
+                        <button
+                          type="button"
+                          {...triggerProps}
+                          aria-label={`More actions for ${item.filename ?? "asset"}`}
+                          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-input text-text-muted transition-colors hover:bg-surface-muted"
+                        >
+                          <MoreVertical size={20} strokeWidth={1.75} aria-hidden />
+                        </button>
+                      )}
                     >
-                      Edit description
-                    </MenuItem>
-                    <MenuItem
-                      onClick={() => void describe(item)}
-                      disabled={describing}
-                    >
-                      <Sparkles size={16} strokeWidth={1.75} aria-hidden />
-                      Describe with AI
-                    </MenuItem>
-                    <MenuItem
-                      onClick={() =>
-                        toast("Add images to pages from the editor view or Images library.", "info")
-                      }
-                    >
-                      Use on page
-                    </MenuItem>
-                    <MenuSeparator />
-                    <MenuItem destructive onClick={() => setDeleteId(item.id)}>
-                      Delete
-                    </MenuItem>
-                  </Menu>
-                </div>
-              </AppCard>
-            </li>
-          ))}
+                      <MenuItem
+                        onClick={() => {
+                          setDescription(item.alt ?? "");
+                          setDescribeId(item.id);
+                        }}
+                      >
+                        Edit description
+                      </MenuItem>
+                      {!isVideo ? (
+                        <MenuItem
+                          onClick={() => void describe(item)}
+                          disabled={describing}
+                        >
+                          <Sparkles size={16} strokeWidth={1.75} aria-hidden />
+                          Describe with AI
+                        </MenuItem>
+                      ) : null}
+                      <MenuItem
+                        onClick={() =>
+                          toast("Use this asset directly from any Picture or Video block in the Page Editor.", "info")
+                        }
+                      >
+                        Use on page
+                      </MenuItem>
+                      <MenuSeparator />
+                      <MenuItem destructive onClick={() => setDeleteId(item.id)}>
+                        Delete
+                      </MenuItem>
+                    </Menu>
+                  </div>
+                </AppCard>
+              </li>
+            );
+          })}
         </ul>
       )}
 
@@ -472,13 +517,13 @@ export function PicturesContent({
 
       <ConfirmDialog
         open={target !== null}
-        title="Delete this picture?"
+        title="Delete this asset?"
         description={
           target
-            ? `“${target.filename ?? "This picture"}” will be removed from your website.`
+            ? `“${target.filename ?? "This asset"}” will be removed from your website.`
             : undefined
         }
-        confirmLabel="Delete picture"
+        confirmLabel="Delete asset"
         destructive
         loading={deleting}
         onConfirm={() => void remove()}

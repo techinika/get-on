@@ -154,7 +154,7 @@ async function loadSite(
       supabase
         .from("project_settings")
         .select(
-          "theme, show_watermark, stats_enabled, seo_site_title, seo_description, seo_title_format, social_image_url, search_indexing, tagline, timezone, theme_color, twitter_handle, address_parts, verification, maintenance, custom_404",
+          "theme, show_watermark, stats_enabled, seo_site_title, seo_description, seo_title_format, social_image_url, search_indexing, tagline, timezone, theme_color, twitter_handle, address_parts, verification, maintenance, custom_404, ga",
         )
         .eq("project_id", projectId)
         .maybeSingle(),

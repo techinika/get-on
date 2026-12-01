@@ -103,7 +103,13 @@ export function PublishingForm({ projectId, initial = {} }: { projectId: string;
       </AppCard>
 
       <AppCard className="max-w-[760px] p-6">
-        <form action={onSaveNotFound} className="flex flex-col gap-4">
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void onSaveNotFound(new FormData(event.currentTarget));
+          }}
+          className="flex flex-col gap-4"
+        >
           <div>
             <h2 className="text-[17px] font-semibold text-text">Page not found message</h2>
             <p className="mt-1 text-[14px] text-text-muted">What people see when a page is missing.</p>

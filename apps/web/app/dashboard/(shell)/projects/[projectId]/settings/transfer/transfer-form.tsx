@@ -61,7 +61,13 @@ export function TransferForm({
   return (
     <div className="flex flex-col gap-6">
       <AppCard className="max-w-[760px] p-6">
-        <form action={onMove} className="flex flex-col gap-4">
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void onMove(new FormData(event.currentTarget));
+          }}
+          className="flex flex-col gap-4"
+        >
           <div>
             <h2 className="text-[17px] font-semibold text-text">Move to another of my teams</h2>
             <p className="mt-1 text-[14px] text-text-muted">
@@ -115,7 +121,13 @@ export function TransferForm({
             </div>
           </div>
         ) : (
-          <form action={onSend} className="flex flex-col gap-4">
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void onSend(new FormData(event.currentTarget));
+            }}
+            className="flex flex-col gap-4"
+          >
             <div>
               <h2 className="text-[17px] font-semibold text-text">Send to someone else</h2>
               <p className="mt-1 text-[14px] text-text-muted">

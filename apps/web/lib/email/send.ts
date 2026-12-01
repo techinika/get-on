@@ -169,7 +169,7 @@ export function nextAttempt(attempts: number): string {
   return new Date(Date.now() + minutes * 60 * 1000).toISOString();
 }
 
-async function getEmailProvider(admin: ReturnType<typeof createAdminClient>): Promise<EmailTransport | null> {
+export async function getEmailProvider(admin: ReturnType<typeof createAdminClient>): Promise<EmailTransport | null> {
   const { data, error } = await admin
     .from('email_settings')
     .select('email_provider')
@@ -177,7 +177,7 @@ async function getEmailProvider(admin: ReturnType<typeof createAdminClient>): Pr
     .maybeSingle();
   if (error || !data?.email_provider) return null;
   if (data.email_provider === 'auto') return null;
-  if (['resend', 'ses', 'smtp', 'console', 'memory'].includes(data.email_provider)) {
+  if (['resend', 'worker', 'ses', 'smtp', 'console', 'memory'].includes(data.email_provider)) {
     return data.email_provider as EmailTransport;
   }
   return null;
@@ -251,7 +251,7 @@ export async function sendEmail(input: SendEmailInput): Promise<SendEmailResult>
   }
 
   try {
-    const result = await sendWithTimeout(message);
+    const result = await sendWithTimeout(message, transport);
     await admin
       .from("email_log")
       .update({

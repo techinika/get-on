@@ -225,3 +225,33 @@ describe("marketing campaign email", () => {
     expect(rendered.text).toContain("Turn off marketing email");
   });
 });
+
+describe("ApiWorkerSender", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("signs and delivers email requests through the Cloudflare api-worker", async () => {
+    const { ApiWorkerSender } = await import("@get-on/email");
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ id: "worker_email_1" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const sender = new ApiWorkerSender({
+      workerUrl: "https://api.get-on.tech",
+      sharedSecret: "worker-secret-123",
+    });
+    const res = await sender.send(messageFor("transactional"));
+    expect(res.id).toBe("worker_email_1");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://api.get-on.tech/email/send");
+    const headers = init.headers as Record<string, string>;
+    expect(headers["x-gs-host"]).toBe("api.get-on.tech");
+    expect(headers["x-gs-sig"]).toMatch(/^[a-f0-9]{64}$/);
+  });
+});

@@ -106,6 +106,7 @@ async function sendVerification(
   projectId: string,
   email: string,
   token: string,
+  opts?: { resend?: boolean },
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const admin = createAdminClient();
   const { data: project } = await admin
@@ -123,7 +124,9 @@ async function sendVerification(
     toEmail: email,
     relatedType: "contact_project",
     relatedId: projectId,
-    dedupeKey: `verify:${projectId}:${email}`,
+    dedupeKey: opts?.resend
+      ? `verify:${projectId}:${email}:${Date.now()}`
+      : `verify:${projectId}:${email}`,
     payload: {
       subject: rendered.subject,
       text: rendered.text,
@@ -202,7 +205,7 @@ export async function resendRecipient(
     .eq("id", recipientId);
   if (error) return { ok: false, error: codeOf(error) };
 
-  const sent = await sendVerification(projectId, recipient.email, token);
+  const sent = await sendVerification(projectId, recipient.email, token, { resend: true });
   return sent.ok ? { ok: true } : sent;
 }
 

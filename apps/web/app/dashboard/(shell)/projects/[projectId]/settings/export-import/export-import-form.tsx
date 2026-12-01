@@ -9,11 +9,14 @@ import { useToast } from "@/components/ui/toast";
 export function ExportImportForm({ projectId }: { projectId: string }) {
   const { toast } = useToast();
   const [downloadState, setDownloadState] = useState<"idle" | "working" | "done">("idle");
+  const [exportingKind, setExportingKind] = useState<"content" | "backup" | "site_zip" | null>(null);
+  const [reading, setReading] = useState(false);
   const [importFile, setImportFile] = useState<File | null>(null);
   const importRef = useRef<HTMLInputElement>(null);
 
   async function handleDownload(kind: "content" | "backup" | "site_zip") {
     setDownloadState("working");
+    setExportingKind(kind);
     try {
       const res = await fetch(`/api/projects/${projectId}/exports`, {
         method: "POST",
@@ -23,6 +26,7 @@ export function ExportImportForm({ projectId }: { projectId: string }) {
       if (res.status === 403) {
         toast(kind === "site_zip" ? "Your plan does not include downloading your full website." : "Not allowed.");
         setDownloadState("idle");
+        setExportingKind(null);
         return;
       }
       if (!res.ok) throw new Error("EXPORT_FAILED");
@@ -32,10 +36,12 @@ export function ExportImportForm({ projectId }: { projectId: string }) {
       link.download = data.fileName ?? "download";
       link.click();
       setDownloadState("done");
+      setExportingKind(null);
       toast("Download started.");
       window.setTimeout(() => setDownloadState("idle"), 3000);
     } catch {
       setDownloadState("idle");
+      setExportingKind(null);
       toast("Something went wrong. Please try again.");
     }
   }
@@ -53,6 +59,7 @@ export function ExportImportForm({ projectId }: { projectId: string }) {
       toast("That file is too big. The limit is 10 MB.");
       return;
     }
+    setReading(true);
     try {
       const text = await importFile.text();
       let parsed: unknown;
@@ -75,6 +82,8 @@ export function ExportImportForm({ projectId }: { projectId: string }) {
       }
     } catch {
       toast("Something went wrong.");
+    } finally {
+      setReading(false);
     }
   }
 
@@ -87,17 +96,44 @@ export function ExportImportForm({ projectId }: { projectId: string }) {
           <div className="rounded-info border border-border bg-surface-muted p-4">
             <div className="text-sm font-semibold text-text">Content (JSON)</div>
             <p className="mt-1 text-xs text-text-muted">Pages, text, settings and design.</p>
-            <Button size="sm" className="mt-3" onClick={() => handleDownload("content")}>Download content</Button>
+            <Button
+              size="sm"
+              className="mt-3"
+              onClick={() => handleDownload("content")}
+              loading={exportingKind === "content"}
+              loadingLabel="Preparing..."
+              disabled={downloadState === "working"}
+            >
+              Download content
+            </Button>
           </div>
           <div className="rounded-info border border-border bg-surface-muted p-4">
             <div className="text-sm font-semibold text-text">Full backup (ZIP)</div>
             <p className="mt-1 text-xs text-text-muted">Everything: content, pictures and files.</p>
-            <Button size="sm" className="mt-3" onClick={() => handleDownload("backup")}>Download backup</Button>
+            <Button
+              size="sm"
+              className="mt-3"
+              onClick={() => handleDownload("backup")}
+              loading={exportingKind === "backup"}
+              loadingLabel="Preparing..."
+              disabled={downloadState === "working"}
+            >
+              Download backup
+            </Button>
           </div>
           <div className="rounded-info border border-border bg-surface-muted p-4">
             <div className="text-sm font-semibold text-text">Website ZIP (paid)</div>
             <p className="mt-1 text-xs text-text-muted">A ready-to-host copy of your published website.</p>
-            <Button size="sm" className="mt-3" onClick={() => handleDownload("site_zip")}>Download ZIP</Button>
+            <Button
+              size="sm"
+              className="mt-3"
+              onClick={() => handleDownload("site_zip")}
+              loading={exportingKind === "site_zip"}
+              loadingLabel="Preparing..."
+              disabled={downloadState === "working"}
+            >
+              Download ZIP
+            </Button>
           </div>
         </div>
         {downloadState === "working" && (
@@ -122,7 +158,9 @@ export function ExportImportForm({ projectId }: { projectId: string }) {
               onChange={(e) => setImportFile(e.target.files?.[0] ?? null)}
             />
           </div>
-          <Button size="md" onClick={handleImport}>Read file</Button>
+          <Button size="md" onClick={handleImport} loading={reading} loadingLabel="Reading...">
+            Read file
+          </Button>
         </div>
         <p className="mt-2 text-xs text-text-muted">Up to 10 MB. We check the file before changing anything.</p>
       </AppCard>

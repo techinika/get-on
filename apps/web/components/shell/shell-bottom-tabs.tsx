@@ -88,7 +88,7 @@ export function ShellBottomTabs({
     ? [
         { key: "overview", label: "Overview", icon: LayoutDashboard, href: base },
         { key: "pages", label: "Pages", icon: FileText, href: `${base}/pages` },
-        { key: "pictures", label: "Pictures", icon: ImageIcon, href: `${base}/images` },
+        { key: "pictures", label: "Assets", icon: ImageIcon, href: `${base}/assets` },
         { key: "templates", label: "Templates", icon: LayoutTemplate, href: `${base}/templates` },
         { key: "more", label: "More", icon: Ellipsis },
       ]
@@ -111,11 +111,14 @@ export function ShellBottomTabs({
       >
         <ul className={cn(project ? "grid-cols-5" : "grid-cols-5", "grid")}>
           {tabs.map((tab) => {
+            const legacyHref = project && tab.key === "pictures" ? `${base}/images` : null;
             const active =
               tab.href === "/dashboard" || tab.href === base
                 ? pathname === tab.href
                 : tab.href
-                  ? pathname === tab.href || pathname.startsWith(`${tab.href}/`)
+                  ? pathname === tab.href ||
+                    pathname.startsWith(`${tab.href}/`) ||
+                    Boolean(legacyHref && (pathname === legacyHref || pathname.startsWith(`${legacyHref}/`)))
                   : moreOpen;
             const Icon = tab.icon;
             const content = (

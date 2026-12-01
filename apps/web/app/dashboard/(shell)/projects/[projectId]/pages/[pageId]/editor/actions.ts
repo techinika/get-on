@@ -1,13 +1,15 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { blockSchema, countNodes, customCodeLimits, migrateV4ToV5, preparePageContentForSave, smartNodeFromBlock, validateContentV5, type ContentNode, type PageContentV5 } from "@get-on/blocks";
+import { blockSchema, countNodes, customCodeLimits, migrateV4ToV5, preparePageContentForSave, resolveThemeColors, smartNodeFromBlock, validateContentV5, type ContentNode, type PageContentV5, type Theme } from "@get-on/blocks";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentTeam } from "@/lib/team";
 import { publicMediaUrl } from "@/lib/media";
 import { generatePageWithAi, generateSectionsWithAi, writeWithAi } from "@/lib/ai/actions";
 import { materializeTemplate, requireSystemTemplate } from "@get-on/templates";
 import { templatesForPlan } from "@/lib/templates/catalog";
+import { parseTheme } from "@/lib/publishing/build-input";
+import { touchProject } from "@/lib/project-activity";
 
 export type EditorTemplateItem = {
   slug: string;
@@ -204,6 +206,7 @@ export type EditorMediaItem = {
   alt: string;
   width?: number;
   height?: number;
+  mime?: string | null;
 };
 
 export async function listEditorMedia(projectId: string): Promise<EditorMediaItem[]> {
@@ -212,7 +215,7 @@ export async function listEditorMedia(projectId: string): Promise<EditorMediaIte
   const supabase = await createClient();
   const { data } = await supabase
     .from("media")
-    .select("id, path, width, height, alt")
+    .select("id, path, mime, width, height, alt")
     .eq("project_id", projectId)
     .is("deleted_at", null)
     .order("created_at", { ascending: false })
@@ -223,11 +226,12 @@ export async function listEditorMedia(projectId: string): Promise<EditorMediaIte
     alt: String(row.alt ?? ""),
     width: row.width ? Number(row.width) : undefined,
     height: row.height ? Number(row.height) : undefined,
+    mime: row.mime ? String(row.mime) : null,
   }));
 }
 
 export type PageBasicsResult =
-  | { ok: true }
+  | { ok: true; title?: string; path?: string; showInMenu?: boolean }
   | { ok: false; code: string; message: string };
 
 function slugPagePath(input: string): string {
@@ -248,6 +252,7 @@ export async function updatePageBasics(input: {
   pageId: string;
   title?: string | null;
   path?: string | null;
+  showInMenu?: boolean;
 }): Promise<PageBasicsResult> {
   const current = await getCurrentTeam();
   if (!current) return { ok: false, code: "AUTH", message: "Please sign in again." };
@@ -262,7 +267,7 @@ export async function updatePageBasics(input: {
   if (path !== undefined && path !== "/" && !/^\/[a-z0-9-]+$/.test(path)) {
     return { ok: false, code: "INVALID", message: "That page address is not valid." };
   }
-  if (title === undefined && path === undefined) {
+  if (title === undefined && path === undefined && typeof input.showInMenu !== "boolean") {
     return { ok: true };
   }
 
@@ -277,6 +282,7 @@ export async function updatePageBasics(input: {
 
   const updates: Record<string, unknown> = {};
   if (title !== undefined) updates.title = title;
+  if (typeof input.showInMenu === "boolean") updates.show_in_menu = input.showInMenu;
   if (path !== undefined) {
     if (path !== page.path) {
       const { data: clash } = await supabase
@@ -312,6 +318,172 @@ export async function updatePageBasics(input: {
   if (error) return { ok: false, code: "UNKNOWN", message: "The page settings could not be saved." };
   revalidatePath(`/dashboard/projects/${input.projectId}/pages`);
   revalidatePath(`/dashboard/projects/${input.projectId}/pages/${input.pageId}`);
+  return {
+    ok: true,
+    ...(title !== undefined ? { title } : {}),
+    ...(path !== undefined ? { path } : {}),
+    ...(typeof input.showInMenu === "boolean" ? { showInMenu: input.showInMenu } : {}),
+  };
+}
+
+export async function saveEditorSiteSettings(input: {
+  projectId: string;
+  theme?: Theme;
+  business?: {
+    name?: string;
+    tagline?: string;
+    phone?: string;
+    email?: string;
+    address?: string;
+    hours?: string;
+    socialLinks?: { network: string; url: string }[];
+  };
+}): Promise<{ ok: true } | { ok: false; code: string; message: string }> {
+  const current = await getCurrentTeam();
+  if (!current) return { ok: false, code: "AUTH", message: "Please sign in again." };
+  if (!["owner", "admin", "editor"].includes(current.team.role)) {
+    return { ok: false, code: "FORBIDDEN", message: "Only editors, admins and the owner can change site style or header/footer." };
+  }
+
+  const supabase = await createClient();
+  const { data: project } = await supabase
+    .from("projects")
+    .select("id, name, settings")
+    .eq("id", input.projectId)
+    .eq("team_id", current.team.teamId)
+    .maybeSingle();
+  if (!project) {
+    return { ok: false, code: "NOT_FOUND", message: "We could not find that website." };
+  }
+
+  const business = input.business;
+  if (business) {
+    const cleanName = typeof business.name === "string" ? business.name.trim().slice(0, 60) : "";
+    if (cleanName && cleanName.length < 2) {
+      return { ok: false, code: "INVALID", message: "Business name should be at least 2 characters." };
+    }
+    const cleanEmail = typeof business.email === "string" ? business.email.trim().slice(0, 200) : "";
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return { ok: false, code: "INVALID", message: "Enter a valid contact email address." };
+    }
+    const existingSettings =
+      project.settings && typeof project.settings === "object"
+        ? (project.settings as Record<string, unknown>)
+        : {};
+    const existingContact =
+      existingSettings.contact && typeof existingSettings.contact === "object"
+        ? (existingSettings.contact as Record<string, unknown>)
+        : {};
+
+    const cleanLinks = Array.isArray(business.socialLinks)
+      ? business.socialLinks
+          .map((item) => ({
+            network: String(item.network ?? "website").trim().slice(0, 32) || "website",
+            url: String(item.url ?? "").trim().slice(0, 300),
+          }))
+          .filter((item) => /^https?:\/\//i.test(item.url))
+          .slice(0, 8)
+      : undefined;
+
+    const nextSettings: Record<string, unknown> = {
+      ...existingSettings,
+      contact: {
+        ...existingContact,
+        phone: typeof business.phone === "string" ? business.phone.trim().slice(0, 40) : existingContact.phone,
+        email: cleanEmail,
+        address: typeof business.address === "string" ? business.address.trim().slice(0, 200) : existingContact.address,
+      },
+      hours: typeof business.hours === "string" ? business.hours.trim().slice(0, 120) : existingSettings.hours,
+      ...(cleanLinks !== undefined ? { socialLinks: cleanLinks } : {}),
+    };
+
+    const { error: projectErr } = await supabase
+      .from("projects")
+      .update({
+        ...(cleanName ? { name: cleanName } : {}),
+        settings: nextSettings,
+      })
+      .eq("id", input.projectId)
+      .eq("team_id", current.team.teamId);
+
+    if (projectErr) {
+      return { ok: false, code: "UNKNOWN", message: "Could not save header & footer details." };
+    }
+
+    if (typeof business.tagline === "string") {
+      const { error: taglineErr } = await supabase
+        .from("project_settings")
+        .upsert(
+          { project_id: input.projectId, tagline: business.tagline.trim().slice(0, 120) },
+          { onConflict: "project_id" },
+        );
+      if (taglineErr) {
+        return { ok: false, code: "UNKNOWN", message: "Could not save tagline." };
+      }
+    }
+  }
+
+  if (input.theme) {
+    const { data: settingsRow } = await supabase
+      .from("project_settings")
+      .select("theme")
+      .eq("project_id", input.projectId)
+      .maybeSingle();
+    const existingTheme =
+      settingsRow?.theme && typeof settingsRow.theme === "object"
+        ? (settingsRow.theme as Record<string, unknown>)
+        : {};
+    const resolvedBase = resolveThemeColors(existingTheme as Theme);
+    const mergedRaw = {
+      ...existingTheme,
+      ...input.theme,
+      version: 2,
+      colors: {
+        primary: resolvedBase.primary,
+        accent: resolvedBase.accent,
+        background: resolvedBase.background,
+        text: resolvedBase.text,
+        soft: resolvedBase.soft,
+        ...(existingTheme.colors && typeof existingTheme.colors === "object"
+          ? (existingTheme.colors as Record<string, unknown>)
+          : {}),
+        ...(input.theme.colors ?? {}),
+      },
+      fonts: {
+        ...(existingTheme.fonts && typeof existingTheme.fonts === "object"
+          ? (existingTheme.fonts as Record<string, unknown>)
+          : {}),
+        ...(input.theme.fonts ?? {}),
+      },
+      header: {
+        ...(existingTheme.header && typeof existingTheme.header === "object"
+          ? (existingTheme.header as Record<string, unknown>)
+          : {}),
+        ...(input.theme.header ?? {}),
+      },
+      design: {
+        ...(existingTheme.design && typeof existingTheme.design === "object"
+          ? (existingTheme.design as Record<string, unknown>)
+          : {}),
+        ...(input.theme.design ?? {}),
+      },
+    };
+    const sanitizedTheme = parseTheme(mergedRaw);
+    const { error: themeErr } = await supabase
+      .from("project_settings")
+      .upsert(
+        { project_id: input.projectId, theme: sanitizedTheme },
+        { onConflict: "project_id" },
+      );
+    if (themeErr) {
+      return { ok: false, code: "UNKNOWN", message: "Could not save site style." };
+    }
+  }
+
+  await touchProject(supabase, input.projectId);
+  revalidatePath(`/dashboard/projects/${input.projectId}`);
+  revalidatePath(`/dashboard/projects/${input.projectId}/pages`);
+  revalidatePath(`/dashboard/projects/${input.projectId}/settings`, "layout");
   return { ok: true };
 }
 

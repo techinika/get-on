@@ -166,15 +166,42 @@ export class CloudflareHostnameProvider implements HostnameProvider {
     const problems: string[] = [];
     if (!this.cnameTarget) problems.push("The connection target is not set.");
     try {
-      const result = await this.request<{ status?: string }>(
+      const result = await this.request<{ status?: string; origin?: string }>(
         `/zones/${encodeURIComponent(this.zoneId)}/custom_hostnames/fallback_origin`,
       );
       if (result?.status !== "active") {
-        problems.push("The fallback origin is not active.");
+        problems.push(
+          result?.origin
+            ? `The fallback origin (${result.origin}) is not active (status: ${result.status ?? "unknown"}).`
+            : "The fallback origin is not active.",
+        );
       }
     } catch {
       problems.push("We could not check the fallback origin.");
     }
+
+    try {
+      const routes = await this.request<
+        { id?: string; pattern?: string; script?: string }[]
+      >(`/zones/${encodeURIComponent(this.zoneId)}/workers/routes`);
+      if (Array.isArray(routes)) {
+        const hasCatchAll = routes.some((route) => {
+          const pattern = (route.pattern ?? "").trim();
+          return (
+            Boolean(route.script) &&
+            (pattern === "*/*" || pattern === "https://*/*" || pattern === "http://*/*")
+          );
+        });
+        if (!hasCatchAll) {
+          problems.push(
+            "No catch-all Worker route (*/*) is active on the Cloudflare zone to serve custom hostnames (custom domains will hit 522 timeout on the fallback origin).",
+          );
+        }
+      }
+    } catch {
+      // Optional check: ignore if the domains API token does not include Workers Routes Read scope.
+    }
+
     return { ok: problems.length === 0, problems };
   }
 

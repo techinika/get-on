@@ -270,6 +270,16 @@ export class PesapalPaymentProvider implements PaymentProvider {
           callback_url: input.callbackUrl,
           cancellation_url: input.cancellationUrl ?? input.callbackUrl,
           notification_id: notificationId,
+          ...(input.recurring
+            ? {
+                account_number: input.recurring.accountNumber,
+                subscription_details: {
+                  start_date: input.recurring.startDate,
+                  end_date: input.recurring.endDate,
+                  frequency: input.recurring.frequency,
+                },
+              }
+            : {}),
           billing_address: {
             email_address: input.email ?? undefined,
             phone_number: input.phone ?? undefined,

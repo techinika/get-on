@@ -146,7 +146,13 @@ export function WritingStyleForm({
   }
 
   return (
-    <form action={onSubmit} className="flex max-w-[760px] flex-col gap-6">
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        void onSubmit(new FormData(event.currentTarget));
+      }}
+      className="flex max-w-[760px] flex-col gap-6"
+    >
       <InfoBox>
         AI uses these details when it writes for you. It never makes up reviews, awards,
         prices or numbers.

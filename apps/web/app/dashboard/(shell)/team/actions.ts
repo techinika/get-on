@@ -1,8 +1,10 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { cookies } from "next/headers";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { getShellData, TEAM_COOKIE } from "@/lib/dashboard";
 import { getCurrentTeam } from "@/lib/team";
 import { can, type Action, type Role } from "@/lib/permissions";
 import { logTeamActivity } from "@/lib/activity/log";
@@ -453,4 +455,76 @@ export async function transferOwnership(userId: string, confirmEmail: string): P
   revalidatePath("/dashboard/team");
   revalidatePath("/dashboard");
   return { ok: true };
+}
+
+export async function createEnterpriseTeam(
+  rawName: string,
+): Promise<{ ok: true; teamId: string } | { ok: false; error: string }> {
+  const name = rawName.trim();
+  if (name.length < 2) {
+    return { ok: false, error: "Please use at least 2 characters for the team name." };
+  }
+  if (name.length > 60) {
+    return { ok: false, error: "Please use 60 characters or fewer for the team name." };
+  }
+
+  const shell = await getShellData();
+  if (!shell) return { ok: false, error: "Please sign in again." };
+
+  const hasEnterprise = shell.teams.some((team) => team.planId === "enterprise");
+  if (!hasEnterprise) {
+    return {
+      ok: false,
+      error: "Only Enterprise accounts can create extra teams right now.",
+    };
+  }
+
+  const admin = createAdminClient();
+  const { data: created, error: teamError } = await admin
+    .from("teams")
+    .insert({
+      name,
+      owner_id: shell.user.id,
+      plan_id: "free",
+      is_personal: false,
+    })
+    .select("id")
+    .single();
+
+  if (teamError || !created) {
+    return { ok: false, error: "We could not create that team. Please try again." };
+  }
+
+  const teamId = String(created.id);
+  const { error: memberError } = await admin.from("team_members").insert({
+    team_id: teamId,
+    user_id: shell.user.id,
+    role: "owner",
+    status: "active",
+  });
+
+  if (memberError) {
+    await admin.from("teams").delete().eq("id", teamId);
+    return { ok: false, error: "We could not finish creating that team. Please try again." };
+  }
+
+  const store = await cookies();
+  store.set(TEAM_COOKIE, teamId, {
+    path: "/",
+    maxAge: 31536000,
+    sameSite: "lax",
+    httpOnly: false,
+    secure: process.env.NODE_ENV === "production",
+  });
+
+  await logTeamActivity({
+    teamId,
+    actor: { userId: shell.user.id, role: "owner" },
+    event: "team_created",
+    summary: `${shell.user.email || shell.user.name || "Someone"} created ${name} on the Free plan`,
+    meta: { planId: "free" },
+  });
+
+  revalidatePath("/dashboard", "layout");
+  return { ok: true, teamId };
 }

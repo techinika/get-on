@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import {
   AlignCenter,
   AlignLeft,
@@ -9,29 +10,39 @@ import {
   ArrowUp,
   ChevronDown,
   Copy,
+  Film,
   Image as ImageIcon,
   Lock,
   Monitor,
+  Palette,
   Plus,
   Smartphone,
   SplitSquareVertical,
   Tablet,
   Trash2,
+  Type,
   Undo2,
+  Upload,
 } from "lucide-react";
 import {
+  DESIGN_OPTIONS,
+  GOOGLE_FONT_CATALOG,
   STYLE_GROUPS,
   STYLE_SELECT_OPTIONS,
   THEME_TOKENS,
   customCodeLimits,
+  resolveThemeColors,
   richTextFromPlain,
   richTextToPlain,
   type ContentNode,
   type LinkTarget,
   type PageDiagnostic,
   type RichNode,
+  type Theme,
 } from "@get-on/blocks";
 import { templateImageById } from "@get-on/templates";
+import { processImageForUpload } from "@/lib/images/process";
+import { publicMediaUrl } from "@/lib/media";
 import { cn } from "@/lib/utils";
 import {
   SMART_LAYOUT_OPTIONS,
@@ -48,7 +59,14 @@ import {
   type StateKey,
 } from "@/lib/editor/v5-store";
 import { RichTextEditor } from "./rich-text";
-import { improveEditorText, listEditorMedia, updatePageBasics, type EditorMediaItem } from "./actions";
+import {
+  improveEditorText,
+  listEditorMedia,
+  saveEditorSiteSettings,
+  updatePageBasics,
+  type EditorMediaItem,
+} from "./actions";
+import type { CanvasBusiness } from "./canvas";
 
 type Tab = "settings" | "style" | "advanced";
 export type NavPageOption = { label: string; href: string; pageId: string };
@@ -75,13 +93,31 @@ const STATES: { id: StateKey; label: string }[] = [
 export const Inspector = React.memo(function Inspector({
   projectId,
   pageId,
+  pageTitle = "",
   pagePath,
+  initialShowInMenu = true,
   navPages = [],
+  theme,
+  business,
+  chromeFocus = null,
+  onMediaUploaded,
+  onPageBasicsUpdated,
+  onThemeChange,
+  onBusinessChange,
 }: {
   projectId: string;
   pageId: string;
+  pageTitle?: string;
   pagePath: string;
+  initialShowInMenu?: boolean;
   navPages?: NavPageOption[];
+  theme?: Theme;
+  business?: CanvasBusiness;
+  chromeFocus?: { area: "header" | "footer" | "site"; seq: number } | null;
+  onMediaUploaded?: (item: EditorMediaItem) => void;
+  onPageBasicsUpdated?: (patch: { title: string; path: string; showInMenu: boolean }) => void;
+  onThemeChange?: (next: Theme) => void;
+  onBusinessChange?: (next: CanvasBusiness) => void;
 }) {
   const open = useEditorStore((state) => state.rightOpen);
   const toggle = useEditorStore((state) => state.toggleRight);
@@ -207,13 +243,27 @@ export const Inspector = React.memo(function Inspector({
 
       <div className="min-h-0 flex-1 overflow-auto p-3">
         {!node || node.type === "page" ? (
-          <PagePanel projectId={projectId} pageId={pageId} pagePath={pagePath} diagnostics={diagnostics} />
+          <PagePanel
+            projectId={projectId}
+            pageId={pageId}
+            pageTitle={pageTitle}
+            pagePath={pagePath}
+            initialShowInMenu={initialShowInMenu}
+            theme={theme}
+            business={business}
+            chromeFocus={chromeFocus}
+            diagnostics={diagnostics}
+            onPageBasicsUpdated={onPageBasicsUpdated}
+            onThemeChange={onThemeChange}
+            onBusinessChange={onBusinessChange}
+          />
         ) : activeTab === "settings" ? (
           <SettingsTab
             node={node}
             projectId={projectId}
             navPages={navPages}
             selectedPart={selectedPart?.nodeId === node.id ? selectedPart : null}
+            onAssetUploaded={onMediaUploaded}
           />
         ) : activeTab === "style" ? (
           <StyleTab node={node} />
@@ -228,13 +278,29 @@ export const Inspector = React.memo(function Inspector({
 const PagePanel = React.memo(function PagePanel({
   projectId,
   pageId,
+  pageTitle,
   pagePath,
+  initialShowInMenu,
+  theme,
+  business,
+  chromeFocus,
   diagnostics,
+  onPageBasicsUpdated,
+  onThemeChange,
+  onBusinessChange,
 }: {
   projectId: string;
   pageId: string;
+  pageTitle: string;
   pagePath: string;
+  initialShowInMenu: boolean;
+  theme?: Theme;
+  business?: CanvasBusiness;
+  chromeFocus?: { area: "header" | "footer" | "site"; seq: number } | null;
   diagnostics: PageDiagnostic[];
+  onPageBasicsUpdated?: (patch: { title: string; path: string; showInMenu: boolean }) => void;
+  onThemeChange?: (next: Theme) => void;
+  onBusinessChange?: (next: CanvasBusiness) => void;
 }) {
   const content = useEditorStore((state) => state.content);
   const setContent = useEditorStore((state) => state.setContent);
@@ -245,7 +311,25 @@ const PagePanel = React.memo(function PagePanel({
 
   return (
     <div className="space-y-4">
-      <PageBasicsPanel key={`${pageId}:${pagePath}`} projectId={projectId} pageId={pageId} pagePath={pagePath} />
+      <PageBasicsPanel
+        key={`${pageId}:${pagePath}:${initialShowInMenu ? "1" : "0"}`}
+        projectId={projectId}
+        pageId={pageId}
+        pageTitle={pageTitle}
+        pagePath={pagePath}
+        initialShowInMenu={initialShowInMenu}
+        onUpdated={onPageBasicsUpdated}
+      />
+      {theme && business ? (
+        <SiteStyleAndChromePanel
+          projectId={projectId}
+          theme={theme}
+          business={business}
+          chromeFocus={chromeFocus}
+          onThemeChange={onThemeChange}
+          onBusinessChange={onBusinessChange}
+        />
+      ) : null}
       <section>
         <div className="mb-1 flex items-center justify-between">
           <h3 className="text-sm font-semibold text-text">Page health check</h3>
@@ -339,11 +423,13 @@ const SettingsTab = React.memo(function SettingsTab({
   projectId,
   navPages,
   selectedPart,
+  onAssetUploaded,
 }: {
   node: ContentNode;
   projectId: string;
   navPages: NavPageOption[];
   selectedPart: SelectedPart | null;
+  onAssetUploaded?: (item: EditorMediaItem) => void;
 }) {
   const updateProps = useEditorStore((state) => state.updateProps);
   const duplicate = useEditorStore((state) => state.duplicate);
@@ -456,13 +542,16 @@ const SettingsTab = React.memo(function SettingsTab({
 
       {node.type === "image" ? (
         <>
-          <ImagePickerField
+          <AssetPickerField
             projectId={projectId}
             label="Picture"
+            kind="image"
             currentId={String(node.props?.imageId ?? "")}
             onPick={(imageId, altFallback) =>
               updateProps(node.id, { imageId, alt: String(node.props?.alt ?? "") || altFallback })
             }
+            onClear={() => updateProps(node.id, { imageId: null })}
+            onAssetUploaded={onAssetUploaded}
           />
           <Field label="Short picture description (for accessibility)">
             <input
@@ -505,21 +594,32 @@ const SettingsTab = React.memo(function SettingsTab({
       ) : null}
 
       {node.type === "video" ? (
-        <Field label="Video link (YouTube or Vimeo)">
-          <input
-            type="url"
-            value={videoUrl}
-            onChange={(event) => updateProps(node.id, { url: event.target.value }, { group: `url:${node.id}` })}
-            placeholder="https://youtube.com/watch?v=..."
-            className={cn(
-              "h-9 w-full rounded-input border bg-surface px-2 text-sm",
-              videoInvalid ? "border-danger" : "border-border",
-            )}
+        <div className="space-y-3">
+          <AssetPickerField
+            projectId={projectId}
+            label="Uploaded video"
+            kind="video"
+            currentId={String(node.props?.videoId ?? "")}
+            onPick={(videoId) => updateProps(node.id, { videoId })}
+            onClear={() => updateProps(node.id, { videoId: null })}
+            onAssetUploaded={onAssetUploaded}
           />
-          {videoInvalid ? (
-            <p className="mt-1 text-[11px] text-danger-text">Enter a full YouTube or Vimeo link starting with https://.</p>
-          ) : null}
-        </Field>
+          <Field label="Or embed a YouTube or Vimeo link">
+            <input
+              type="url"
+              value={videoUrl}
+              onChange={(event) => updateProps(node.id, { url: event.target.value }, { group: `url:${node.id}` })}
+              placeholder="https://youtube.com/watch?v=..."
+              className={cn(
+                "h-9 w-full rounded-input border bg-surface px-2 text-sm",
+                videoInvalid ? "border-danger" : "border-border",
+              )}
+            />
+            {videoInvalid ? (
+              <p className="mt-1 text-[11px] text-danger-text">Enter a full YouTube or Vimeo link starting with https://.</p>
+            ) : null}
+          </Field>
+        </div>
       ) : null}
 
       {node.type === "icon" ? (
@@ -584,7 +684,13 @@ const SettingsTab = React.memo(function SettingsTab({
       ) : null}
 
       {node.type === "smart" ? (
-        <SmartFields node={node} projectId={projectId} navPages={navPages} selectedPart={selectedPart} />
+        <SmartFields
+          node={node}
+          projectId={projectId}
+          navPages={navPages}
+          selectedPart={selectedPart}
+          onAssetUploaded={onAssetUploaded}
+        />
       ) : null}
 
       {["container", "stack", "columns", "column", "grid", "accordion", "page"].includes(node.type) ? (
@@ -654,36 +760,146 @@ function AiTextActions({ node, projectId }: { node: ContentNode; projectId: stri
   );
 }
 
-function ImagePickerField({
+function isVideoAssetItem(item: EditorMediaItem): boolean {
+  return Boolean(item.mime?.startsWith("video/")) || /\.(mp4|webm|mov|m4v)(\?.*)?$/i.test(item.src);
+}
+
+function AssetPickerField({
   projectId,
   label,
   currentId,
+  kind = "image",
   onPick,
   onClear,
+  onAssetUploaded,
 }: {
   projectId: string;
   label: string;
   currentId: string;
-  onPick: (imageId: string, altFallback: string) => void;
+  kind?: "image" | "video";
+  onPick: (assetId: string, altFallback: string) => void;
   onClear?: () => void;
+  onAssetUploaded?: (item: EditorMediaItem) => void;
 }) {
   const [open, setOpen] = React.useState(false);
   const [media, setMedia] = React.useState<EditorMediaItem[]>([]);
   const [loading, setLoading] = React.useState(false);
+  const [uploading, setUploading] = React.useState(false);
+  const [uploadError, setUploadError] = React.useState<string | null>(null);
+  const [dragging, setDragging] = React.useState(false);
+  const fileInputRef = React.useRef<HTMLInputElement>(null);
+
+  React.useEffect(() => {
+    if (!currentId || media.some((item) => item.id === currentId) || templateImageById(currentId)) return;
+    let active = true;
+    void listEditorMedia(projectId).then((items) => {
+      if (active) setMedia(items);
+    });
+    return () => {
+      active = false;
+    };
+  }, [currentId, projectId, media]);
 
   async function openPicker() {
     setOpen(true);
-    if (media.length > 0) return;
+    setUploadError(null);
     setLoading(true);
     const items = await listEditorMedia(projectId);
     setMedia(items);
     setLoading(false);
   }
 
+  async function uploadAsset(file: File) {
+    if (uploading) return;
+    setUploading(true);
+    setUploadError(null);
+    try {
+      const fileIsVideo = file.type.startsWith("video/");
+      if (kind === "video" && !fileIsVideo) {
+        setUploadError("Please choose an MP4, WebM, or MOV video file.");
+        return;
+      }
+      if (kind === "image" && fileIsVideo) {
+        setUploadError("This slot accepts pictures (JPEG, PNG, or WebP). Use a Video block for videos.");
+        return;
+      }
+
+      const body = new FormData();
+      let width: number | undefined;
+      let height: number | undefined;
+      if (fileIsVideo) {
+        if (!["video/mp4", "video/webm", "video/quicktime"].includes(file.type)) {
+          setUploadError("Use an MP4, WebM, or MOV video.");
+          return;
+        }
+        if (file.size > 25 * 1024 * 1024) {
+          setUploadError("Use a video of 25 MB or less.");
+          return;
+        }
+        body.append("file", file);
+      } else {
+        const processed = await processImageForUpload(file);
+        width = processed.width;
+        height = processed.height;
+        body.append("file", new File([processed.blob], file.name, { type: processed.blob.type }));
+        body.append("width", String(processed.width));
+        body.append("height", String(processed.height));
+      }
+
+      const res = await fetch(`/api/projects/${projectId}/media`, { method: "POST", body });
+      const json = (await res.json().catch(() => null)) as {
+        media?: {
+          id: string;
+          path: string;
+          alt?: string | null;
+          width?: number | null;
+          height?: number | null;
+          mime?: string | null;
+        };
+        error?: string;
+      } | null;
+
+      if (!res.ok || !json?.media) {
+        if (json?.error === "STORAGE_LIMIT_REACHED") {
+          setUploadError("Your team storage limit has been reached. Upgrade your plan or remove unused assets.");
+        } else if (json?.error === "FILE_TOO_LARGE") {
+          setUploadError(fileIsVideo ? "That video is larger than 25 MB." : "That picture is larger than 5 MB.");
+        } else {
+          setUploadError("Could not upload that asset. Check the file format and try again.");
+        }
+        return;
+      }
+
+      const created: EditorMediaItem = {
+        id: String(json.media.id),
+        src: publicMediaUrl(String(json.media.path)),
+        alt: String(json.media.alt ?? file.name.replace(/\.[a-z0-9]+$/i, "")),
+        width: json.media.width ?? width,
+        height: json.media.height ?? height,
+        mime: json.media.mime ?? file.type,
+      };
+      setMedia((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
+      onAssetUploaded?.(created);
+      onPick(created.id, created.alt);
+      setOpen(false);
+    } catch {
+      setUploadError(
+        kind === "video"
+          ? "Could not add that video. Use an MP4, WebM, or MOV file up to 25 MB."
+          : "Could not add that picture. Use a JPEG, PNG, or WebP file up to 5 MB.",
+      );
+    } finally {
+      setUploading(false);
+    }
+  }
+
   const current = media.find((item) => item.id === currentId);
-  const builtin = currentId ? templateImageById(currentId) : null;
+  const builtin = kind === "image" && currentId ? templateImageById(currentId) : null;
   const previewSrc = current?.src ?? builtin?.src;
   const previewAlt = current?.alt || builtin?.alt || "";
+  const visibleMedia = media.filter((item) => (kind === "video" ? isVideoAssetItem(item) : !isVideoAssetItem(item)));
+  const titleText = kind === "video" ? "Choose or upload a video" : "Choose or upload a picture";
+  const acceptAttr = kind === "video" ? "video/mp4,video/webm,video/quicktime" : "image/jpeg,image/png,image/webp";
 
   return (
     <Field label={label}>
@@ -695,17 +911,31 @@ function ImagePickerField({
         >
           <span className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-input bg-surface-muted text-text-muted">
             {previewSrc ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={previewSrc} alt={previewAlt} className="h-full w-full object-cover" />
+              kind === "video" || (current && isVideoAssetItem(current)) ? (
+                <Film size={18} />
+              ) : (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={previewSrc} alt={previewAlt} className="h-full w-full object-cover" />
+              )
+            ) : kind === "video" ? (
+              <Film size={18} />
             ) : (
               <ImageIcon size={18} />
             )}
           </span>
           <span className="min-w-0">
             <span className="block truncate text-xs font-semibold text-text">
-              {current ? current.alt || "Picture selected" : builtin ? "Included picture" : "Choose a picture"}
+              {current
+                ? current.alt || (kind === "video" ? "Video selected" : "Picture selected")
+                : builtin
+                  ? "Included picture"
+                  : kind === "video"
+                    ? "Choose a video"
+                    : "Choose a picture"}
             </span>
-            <span className="block text-[11px] text-text-muted">{currentId ? "Change picture" : "From your library"}</span>
+            <span className="block text-[11px] text-text-muted">
+              {currentId ? "Change or upload new" : "From Assets or upload now"}
+            </span>
           </span>
         </button>
         {currentId && onClear ? (
@@ -713,57 +943,172 @@ function ImagePickerField({
             type="button"
             onClick={onClear}
             className="flex h-11 w-9 shrink-0 items-center justify-center rounded-input border border-border text-text-muted hover:bg-surface-muted hover:text-danger-text"
-            aria-label="Remove picture"
-            title="Remove picture"
+            aria-label={kind === "video" ? "Remove video" : "Remove picture"}
+            title={kind === "video" ? "Remove video" : "Remove picture"}
           >
             <Trash2 size={14} />
           </button>
         ) : null}
       </div>
       {currentId && !current && !builtin ? (
-        <p className="mt-1 text-[11px] text-text-muted">This picture is not in your library yet. Choose another one.</p>
+        <p className="mt-1 text-[11px] text-text-muted">
+          {kind === "video"
+            ? "Loading video or missing from Assets. Choose or upload another one."
+            : "This picture is not in your Assets yet. Choose or upload one."}
+        </p>
       ) : null}
 
       {open ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4" role="dialog" aria-modal="true" aria-labelledby="choose-picture-title">
-          <div className="flex max-h-[80vh] w-full max-w-3xl flex-col rounded-card border border-border bg-surface p-4 shadow-card">
-            <div className="flex items-center justify-between gap-2">
-              <h2 id="choose-picture-title" className="text-h2">Choose a picture</h2>
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                className="h-9 rounded-input border border-border px-3 text-sm font-semibold text-text hover:bg-surface-muted"
-              >
-                Close
-              </button>
-            </div>
-            <div className="mt-3 min-h-0 flex-1 overflow-auto">
-              {loading ? (
-                <p className="text-sm text-text-muted">Loading your pictures…</p>
-              ) : media.length === 0 ? (
-                <p className="text-sm text-text-muted">
-                  You have not uploaded any pictures yet. Add them in the Images area first.
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="choose-asset-title"
+          onClick={() => setOpen(false)}
+        >
+          <div
+            className="flex max-h-[84vh] w-full max-w-3xl flex-col rounded-card border border-border bg-surface p-4 shadow-card"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+              <div>
+                <h2 id="choose-asset-title" className="text-h2">{titleText}</h2>
+                <p className="text-xs text-text-muted">
+                  Anything uploaded here is automatically saved to your website&apos;s Assets library.
                 </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept={acceptAttr}
+                  className="hidden"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    if (file) void uploadAsset(file);
+                    event.target.value = "";
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-input bg-primary px-3 text-sm font-semibold text-on-primary hover:bg-primary-hover disabled:opacity-50"
+                >
+                  <Upload size={15} />
+                  {uploading ? "Uploading…" : kind === "video" ? "Upload video" : "Upload picture"}
+                </button>
+                <Link
+                  href={`/dashboard/projects/${projectId}/assets`}
+                  className="inline-flex h-9 items-center rounded-input border border-border px-3 text-sm font-semibold text-text hover:bg-surface-muted"
+                >
+                  Open Assets
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  className="h-9 rounded-input border border-border px-3 text-sm font-semibold text-text hover:bg-surface-muted"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+
+            {uploadError ? (
+              <p role="alert" className="mt-3 rounded-input border border-danger bg-danger-soft px-3 py-2 text-xs font-medium text-danger-text">
+                {uploadError}
+              </p>
+            ) : null}
+
+            <div
+              className="mt-3 min-h-0 flex-1 overflow-auto"
+              onDragOver={(event) => {
+                event.preventDefault();
+                setDragging(true);
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={(event) => {
+                event.preventDefault();
+                setDragging(false);
+                const file = event.dataTransfer.files?.[0];
+                if (file) void uploadAsset(file);
+              }}
+            >
+              {loading ? (
+                <p className="py-8 text-center text-sm text-text-muted">Loading your Assets…</p>
+              ) : visibleMedia.length === 0 ? (
+                <div
+                  className={cn(
+                    "flex flex-col items-center justify-center rounded-card border-2 border-dashed px-6 py-12 text-center transition-colors",
+                    dragging ? "border-primary bg-primary-soft/50" : "border-border bg-surface-muted",
+                  )}
+                >
+                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-surface text-primary shadow-card">
+                    <Upload size={22} />
+                  </div>
+                  <h3 className="mt-3 text-base font-semibold text-text">
+                    {kind === "video" ? "No videos uploaded yet" : "No pictures uploaded yet"}
+                  </h3>
+                  <p className="mt-1 max-w-sm text-xs text-text-muted">
+                    {kind === "video"
+                      ? "Upload an MP4, WebM, or MOV video here (up to 25 MB). It will be saved to Assets and added straight to this block."
+                      : "Upload a JPEG, PNG, or WebP picture here (up to 5 MB). It will be saved to Assets and placed on your page right away."}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={uploading}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="mt-4 inline-flex h-10 items-center gap-2 rounded-input bg-primary px-4 text-sm font-semibold text-on-primary hover:bg-primary-hover disabled:opacity-50"
+                  >
+                    <Upload size={16} />
+                    {uploading ? "Uploading…" : kind === "video" ? "Choose a video to upload" : "Choose a picture to upload"}
+                  </button>
+                </div>
               ) : (
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4">
-                  {media.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        onPick(item.id, item.alt);
-                        setOpen(false);
-                      }}
-                      className={cn(
-                        "overflow-hidden rounded-input border bg-surface-muted text-left hover:border-primary",
-                        item.id === currentId ? "border-primary ring-2 ring-primary" : "border-border",
-                      )}
-                    >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={item.src} alt={item.alt} className="aspect-[4/3] w-full object-cover" />
-                      <span className="block truncate px-2 py-1 text-xs text-text">{item.alt || "Picture"}</span>
-                    </button>
-                  ))}
+                <div className="space-y-3">
+                  <div
+                    className={cn(
+                      "rounded-input border border-dashed px-3 py-2 text-center text-xs text-text-muted transition-colors",
+                      dragging ? "border-primary bg-primary-soft/40 text-text" : "border-border bg-surface-muted/60",
+                    )}
+                  >
+                    Drag and drop a {kind === "video" ? "video (MP4, WebM, MOV up to 25 MB)" : "picture (JPEG, PNG, WebP up to 5 MB)"} anywhere here to upload and select it.
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4">
+                    {visibleMedia.map((item) => {
+                      const isVid = isVideoAssetItem(item);
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            onPick(item.id, item.alt);
+                            setOpen(false);
+                          }}
+                          className={cn(
+                            "overflow-hidden rounded-input border bg-surface-muted text-left hover:border-primary",
+                            item.id === currentId ? "border-primary ring-2 ring-primary" : "border-border",
+                          )}
+                        >
+                          {isVid ? (
+                            <video
+                              src={item.src}
+                              muted
+                              playsInline
+                              preload="metadata"
+                              className="aspect-[4/3] w-full bg-black object-cover"
+                            />
+                          ) : (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img src={item.src} alt={item.alt} className="aspect-[4/3] w-full object-cover" />
+                          )}
+                          <span className="block truncate px-2 py-1 text-xs text-text">
+                            {item.alt || (isVid ? "Video" : "Picture")}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>
@@ -774,14 +1119,29 @@ function ImagePickerField({
   );
 }
 
-function PageBasicsPanel({ projectId, pageId, pagePath }: { projectId: string; pageId: string; pagePath: string }) {
+function PageBasicsPanel({
+  projectId,
+  pageId,
+  pageTitle,
+  pagePath,
+  initialShowInMenu,
+  onUpdated,
+}: {
+  projectId: string;
+  pageId: string;
+  pageTitle: string;
+  pagePath: string;
+  initialShowInMenu: boolean;
+  onUpdated?: (patch: { title: string; path: string; showInMenu: boolean }) => void;
+}) {
   const content = useEditorStore((state) => state.content);
-  const [title, setTitle] = React.useState(() => String(content.meta?.title ?? "").trim());
+  const [title, setTitle] = React.useState(() => pageTitle || String(content.meta?.title ?? "").trim());
   const [path, setPath] = React.useState(pagePath);
+  const [showInMenu, setShowInMenu] = React.useState(initialShowInMenu);
   const [busy, setBusy] = React.useState(false);
   const [feedback, setFeedback] = React.useState<{ ok: boolean; text: string } | null>(null);
 
-  async function save() {
+  async function save(nextShowInMenu = showInMenu) {
     if (busy) return;
     const trimmedTitle = title.trim();
     if (!trimmedTitle) {
@@ -790,21 +1150,33 @@ function PageBasicsPanel({ projectId, pageId, pagePath }: { projectId: string; p
     }
     setBusy(true);
     setFeedback(null);
-    const result = await updatePageBasics({ projectId, pageId, title: trimmedTitle, path });
+    const result = await updatePageBasics({
+      projectId,
+      pageId,
+      title: trimmedTitle,
+      path,
+      showInMenu: nextShowInMenu,
+    });
     setBusy(false);
     if (!result.ok) {
       setFeedback({ ok: false, text: result.message });
       return;
     }
+    const resolvedTitle = result.title ?? trimmedTitle;
+    const resolvedPath = result.path ?? path;
+    const resolvedMenu = result.showInMenu ?? nextShowInMenu;
+    setPath(resolvedPath);
+    setShowInMenu(resolvedMenu);
+    onUpdated?.({ title: resolvedTitle, path: resolvedPath, showInMenu: resolvedMenu });
     setFeedback({ ok: true, text: "Page settings saved." });
     setTimeout(() => setFeedback(null), 2500);
   }
 
   return (
-    <section>
-      <h3 className="text-sm font-semibold text-text">Page name & web address</h3>
+    <section className="rounded-input border border-border bg-surface p-2.5">
+      <h3 className="text-sm font-semibold text-text">Page name & top menu</h3>
       <div className="mt-2 space-y-2">
-        <Field label="Page title">
+        <Field label="Page title (also shown in top menu)">
           <input
             value={title}
             onChange={(event) => setTitle(event.target.value)}
@@ -823,19 +1195,549 @@ function PageBasicsPanel({ projectId, pageId, pagePath }: { projectId: string; p
             />
           </div>
         </Field>
+        <Switch
+          label="Show in top navigation menu"
+          checked={showInMenu}
+          onChange={(checked) => {
+            setShowInMenu(checked);
+            void save(checked);
+          }}
+        />
         <button
           type="button"
-          onClick={() => void save()}
+          onClick={() => void save(showInMenu)}
           disabled={busy}
           className="h-8 rounded-input border border-border bg-surface px-3 text-xs font-semibold text-text hover:bg-surface-muted disabled:opacity-50"
         >
-          {busy ? "Saving…" : "Save page name & address"}
+          {busy ? "Saving…" : "Save page settings"}
         </button>
         {feedback ? (
           <p className={cn("mt-1 text-[11px]", feedback.ok ? "text-primary" : "text-danger-text")}>{feedback.text}</p>
         ) : null}
       </div>
     </section>
+  );
+}
+
+const FONT_GROUPS: Array<{ category: "sans" | "display" | "serif" | "mono"; label: string }> = [
+  { category: "sans", label: "Clean & Modern Sans" },
+  { category: "display", label: "Display & Expressive" },
+  { category: "serif", label: "Editorial & Classic Serif" },
+  { category: "mono", label: "Monospace" },
+];
+
+const HEADER_STYLE_OPTIONS = [
+  { id: "classic", label: "Classic (logo left, menu right)" },
+  { id: "centered", label: "Centered (stacked logo & menu)" },
+  { id: "split", label: "Split bar (tinted menu pill)" },
+  { id: "minimal", label: "Minimal (compact uppercase)" },
+  { id: "overlay", label: "Frosted bar (translucent blur)" },
+];
+
+const SOCIAL_NETWORK_OPTIONS = [
+  "Instagram",
+  "Facebook",
+  "LinkedIn",
+  "X",
+  "YouTube",
+  "TikTok",
+  "WhatsApp",
+  "Website",
+];
+
+function FontCatalogSelect({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (fontId: string) => void;
+}) {
+  const known = GOOGLE_FONT_CATALOG.some((item) => item.id === value);
+  return (
+    <Field label={label}>
+      <select
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className="h-9 w-full rounded-input border border-border bg-surface px-2 text-xs font-medium text-text outline-none focus:border-primary"
+      >
+        {!known && value ? <option value={value}>{value}</option> : null}
+        {FONT_GROUPS.map((group) => (
+          <optgroup key={group.category} label={group.label}>
+            {GOOGLE_FONT_CATALOG.filter((item) => item.category === group.category).map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.id}
+              </option>
+            ))}
+          </optgroup>
+        ))}
+      </select>
+    </Field>
+  );
+}
+
+function SiteStyleAndChromePanel({
+  projectId,
+  theme,
+  business,
+  chromeFocus,
+  onThemeChange,
+  onBusinessChange,
+}: {
+  projectId: string;
+  theme: Theme;
+  business: CanvasBusiness;
+  chromeFocus?: { area: "header" | "footer" | "site"; seq: number } | null;
+  onThemeChange?: (next: Theme) => void;
+  onBusinessChange?: (next: CanvasBusiness) => void;
+}) {
+  const [manualTab, setManualTab] = React.useState<{ seq: number; tab: "chrome" | "style" } | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  const [dirty, setDirty] = React.useState(false);
+  const [feedback, setFeedback] = React.useState<{ ok: boolean; text: string } | null>(null);
+  const detailsRef = React.useRef<HTMLDetailsElement>(null);
+  const headerRef = React.useRef<HTMLDivElement>(null);
+  const footerRef = React.useRef<HTMLDivElement>(null);
+
+  const focusSeq = chromeFocus?.seq ?? 0;
+  const sectionTab: "chrome" | "style" =
+    manualTab?.seq === focusSeq
+      ? manualTab.tab
+      : chromeFocus?.area === "site"
+        ? "style"
+        : "chrome";
+
+  React.useEffect(() => {
+    if (!chromeFocus) return;
+    if (detailsRef.current) detailsRef.current.open = true;
+    const target = chromeFocus.area === "footer" ? footerRef.current : headerRef.current;
+    window.setTimeout(() => {
+      target?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }, 60);
+  }, [chromeFocus]);
+
+  const resolvedColors = resolveThemeColors(theme);
+  const headingFont = theme.fonts?.heading?.id || "Plus Jakarta Sans";
+  const bodyFont = theme.fonts?.body?.id || "Figtree";
+  const fontScale = theme.fonts?.scale ?? "comfortable";
+  const headerStyle = theme.header?.style ?? "classic";
+  const buttonShape = theme.design?.buttonShape ?? theme.buttons?.shape ?? "soft";
+  const rhythm = theme.design?.rhythm ?? "even";
+  const corners = theme.corners ?? "soft";
+  const density = theme.density ?? "comfortable";
+  const socialLinks = business.socialLinks ?? [];
+
+  function patchTheme(patch: Partial<Theme>) {
+    const next: Theme = {
+      ...theme,
+      version: 2,
+      colors: {
+        primary: resolvedColors.primary,
+        accent: resolvedColors.accent,
+        background: resolvedColors.background,
+        text: resolvedColors.text,
+        soft: resolvedColors.soft,
+        ...theme.colors,
+        ...patch.colors,
+      },
+      fonts: {
+        heading: patch.fonts?.heading ?? theme.fonts?.heading ?? { id: headingFont, weight: 700 },
+        body: patch.fonts?.body ?? theme.fonts?.body ?? { id: bodyFont, weight: 400 },
+        scale: patch.fonts?.scale ?? fontScale,
+      },
+      header: {
+        ...theme.header,
+        ...patch.header,
+      },
+      design: {
+        ...theme.design,
+        ...patch.design,
+      },
+      buttons: {
+        ...theme.buttons,
+        ...(patch.design?.buttonShape ? { shape: patch.design.buttonShape } : {}),
+        ...patch.buttons,
+      },
+      ...("corners" in patch ? { corners: patch.corners } : {}),
+      ...("density" in patch ? { density: patch.density } : {}),
+    };
+    setDirty(true);
+    onThemeChange?.(next);
+  }
+
+  function patchBusiness(patch: Partial<CanvasBusiness>) {
+    const next: CanvasBusiness = { ...business, ...patch };
+    setDirty(true);
+    onBusinessChange?.(next);
+  }
+
+  async function saveAll() {
+    if (busy) return;
+    setBusy(true);
+    setFeedback(null);
+    const result = await saveEditorSiteSettings({
+      projectId,
+      theme,
+      business: {
+        name: business.name,
+        tagline: business.tagline ?? "",
+        phone: business.phone ?? "",
+        email: business.email ?? "",
+        address: business.address ?? "",
+        hours: business.hours ?? "",
+        socialLinks,
+      },
+    });
+    setBusy(false);
+    if (!result.ok) {
+      setFeedback({ ok: false, text: result.message });
+      return;
+    }
+    setDirty(false);
+    setFeedback({ ok: true, text: "Site header, footer & style saved." });
+    setTimeout(() => setFeedback(null), 2500);
+  }
+
+  return (
+    <details ref={detailsRef} className="group rounded-input border border-border bg-surface" open={dirty || Boolean(chromeFocus)}>
+      <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-2 px-2.5 text-sm font-semibold text-text [&::-webkit-details-marker]:hidden">
+        <span className="flex items-center gap-1.5">
+          <Palette size={14} className="text-primary" />
+          Header, footer & site design
+        </span>
+        <span className="flex items-center gap-1.5">
+          {dirty ? <span className="text-[10px] font-bold text-primary">Unsaved</span> : null}
+          <ChevronDown size={14} className="-rotate-90 text-text-muted transition-transform group-open:rotate-0" />
+        </span>
+      </summary>
+
+      <div className="space-y-3 border-t border-border p-2.5">
+        <div className="grid grid-cols-2 gap-1 rounded-input border border-border bg-surface-muted p-0.5">
+          <button
+            type="button"
+            onClick={() => setManualTab({ seq: focusSeq, tab: "chrome" })}
+            className={cn(
+              "flex h-8 items-center justify-center gap-1 rounded text-xs font-semibold",
+              sectionTab === "chrome" ? "bg-surface text-text shadow-card" : "text-text-muted hover:text-text",
+            )}
+          >
+            Header & Footer
+          </button>
+          <button
+            type="button"
+            onClick={() => setManualTab({ seq: focusSeq, tab: "style" })}
+            className={cn(
+              "flex h-8 items-center justify-center gap-1 rounded text-xs font-semibold",
+              sectionTab === "style" ? "bg-surface text-text shadow-card" : "text-text-muted hover:text-text",
+            )}
+          >
+            <Type size={13} /> Fonts & Colors
+          </button>
+        </div>
+
+        {sectionTab === "chrome" ? (
+          <div className="space-y-3">
+            <div ref={headerRef} id="gs-header-layout" className="space-y-2 rounded-input border border-border p-2">
+              <p className="text-[11px] font-bold uppercase tracking-wide text-text-muted">Top navigation bar</p>
+              <Field label="Bar layout">
+                <select
+                  value={headerStyle}
+                  onChange={(event) => patchTheme({ header: { style: event.target.value } })}
+                  className="h-9 w-full rounded-input border border-border bg-surface px-2 text-xs font-medium text-text"
+                >
+                  {HEADER_STYLE_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <p className="text-[11px] text-text-muted">
+                Menu links follow your published pages. Hide or rename pages above, or{" "}
+                <Link href={`/dashboard/projects/${projectId}/pages`} className="font-semibold text-primary underline underline-offset-2">
+                  reorder all pages
+                </Link>
+                .
+              </p>
+            </div>
+
+            <div ref={footerRef} id="gs-footer-details" className="space-y-2 rounded-input border border-border p-2">
+              <p className="text-[11px] font-bold uppercase tracking-wide text-text-muted">Brand & footer info</p>
+              <Field label="Site / business name">
+                <input
+                  value={business.name}
+                  maxLength={60}
+                  onChange={(event) => patchBusiness({ name: event.target.value })}
+                  className="h-9 w-full rounded-input border border-border bg-surface px-2 text-sm text-text"
+                />
+              </Field>
+              <Field label="Short tagline (header & footer)">
+                <input
+                  value={business.tagline ?? ""}
+                  maxLength={120}
+                  onChange={(event) => patchBusiness({ tagline: event.target.value })}
+                  placeholder="e.g. Fresh pastries baked every morning"
+                  className="h-9 w-full rounded-input border border-border bg-surface px-2 text-sm text-text"
+                />
+              </Field>
+              <Field label="Phone">
+                <input
+                  value={business.phone ?? ""}
+                  maxLength={40}
+                  onChange={(event) => patchBusiness({ phone: event.target.value })}
+                  placeholder="+1 555 000 0000"
+                  className="h-9 w-full rounded-input border border-border bg-surface px-2 text-sm text-text"
+                />
+              </Field>
+              <Field label="Email">
+                <input
+                  type="email"
+                  value={business.email ?? ""}
+                  maxLength={200}
+                  onChange={(event) => patchBusiness({ email: event.target.value })}
+                  placeholder="hello@example.com"
+                  className="h-9 w-full rounded-input border border-border bg-surface px-2 text-sm text-text"
+                />
+              </Field>
+              <Field label="Address">
+                <input
+                  value={business.address ?? ""}
+                  maxLength={200}
+                  onChange={(event) => patchBusiness({ address: event.target.value })}
+                  placeholder="Street, city"
+                  className="h-9 w-full rounded-input border border-border bg-surface px-2 text-sm text-text"
+                />
+              </Field>
+              <Field label="Opening hours">
+                <input
+                  value={business.hours ?? ""}
+                  maxLength={120}
+                  onChange={(event) => patchBusiness({ hours: event.target.value })}
+                  placeholder="Mon–Sat 8am–6pm"
+                  className="h-9 w-full rounded-input border border-border bg-surface px-2 text-sm text-text"
+                />
+              </Field>
+
+              <div className="space-y-1.5 pt-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-text">Footer social links</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      patchBusiness({
+                        socialLinks: [...socialLinks, { network: "Instagram", url: "https://" }],
+                      })
+                    }
+                    className="inline-flex h-6 items-center gap-1 rounded border border-border bg-surface px-2 text-[11px] font-semibold text-primary hover:bg-surface-muted"
+                  >
+                    <Plus size={12} /> Add link
+                  </button>
+                </div>
+                {socialLinks.map((link, idx) => (
+                  <div key={idx} className="flex items-center gap-1">
+                    <select
+                      aria-label="Social network"
+                      value={link.network}
+                      onChange={(event) =>
+                        patchBusiness({
+                          socialLinks: socialLinks.map((item, i) =>
+                            i === idx ? { ...item, network: event.target.value } : item,
+                          ),
+                        })
+                      }
+                      className="h-8 w-24 shrink-0 rounded-input border border-border bg-surface px-1.5 text-xs"
+                    >
+                      {SOCIAL_NETWORK_OPTIONS.map((net) => (
+                        <option key={net} value={net}>
+                          {net}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      value={link.url}
+                      onChange={(event) =>
+                        patchBusiness({
+                          socialLinks: socialLinks.map((item, i) =>
+                            i === idx ? { ...item, url: event.target.value } : item,
+                          ),
+                        })
+                      }
+                      placeholder="https://..."
+                      className="h-8 min-w-0 flex-1 rounded-input border border-border bg-surface px-2 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        patchBusiness({
+                          socialLinks: socialLinks.filter((_, i) => i !== idx),
+                        })
+                      }
+                      aria-label="Remove social link"
+                      className="flex h-8 w-7 shrink-0 items-center justify-center rounded text-text-muted hover:bg-danger-soft hover:text-danger-text"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="space-y-2 rounded-input border border-border p-2">
+              <p className="text-[11px] font-bold uppercase tracking-wide text-text-muted">Google Fonts (56 fonts)</p>
+              <FontCatalogSelect
+                label="Heading font"
+                value={headingFont}
+                onChange={(id) =>
+                  patchTheme({
+                    fonts: {
+                      heading: { id, weight: 700 },
+                      body: theme.fonts?.body ?? { id: bodyFont, weight: 400 },
+                      scale: fontScale,
+                    },
+                  })
+                }
+              />
+              <FontCatalogSelect
+                label="Body font"
+                value={bodyFont}
+                onChange={(id) =>
+                  patchTheme({
+                    fonts: {
+                      heading: theme.fonts?.heading ?? { id: headingFont, weight: 700 },
+                      body: { id, weight: 400 },
+                      scale: fontScale,
+                    },
+                  })
+                }
+              />
+              <Field label="Text size scale">
+                <select
+                  value={fontScale}
+                  onChange={(event) =>
+                    patchTheme({
+                      fonts: {
+                        heading: theme.fonts?.heading ?? { id: headingFont, weight: 700 },
+                        body: theme.fonts?.body ?? { id: bodyFont, weight: 400 },
+                        scale: event.target.value as "compact" | "comfortable" | "large",
+                      },
+                    })
+                  }
+                  className="h-9 w-full rounded-input border border-border bg-surface px-2 text-xs"
+                >
+                  <option value="compact">Compact</option>
+                  <option value="comfortable">Comfortable</option>
+                  <option value="large">Large</option>
+                </select>
+              </Field>
+            </div>
+
+            <div className="space-y-2 rounded-input border border-border p-2">
+              <p className="text-[11px] font-bold uppercase tracking-wide text-text-muted">Site colours</p>
+              <div className="grid grid-cols-2 gap-2">
+                {([
+                  { key: "primary", label: "Brand" },
+                  { key: "accent", label: "Accent" },
+                  { key: "background", label: "Background" },
+                  { key: "soft", label: "Soft tint" },
+                  { key: "text", label: "Text" },
+                ] as const).map(({ key, label }) => (
+                  <label key={key} className="flex items-center gap-2 rounded-input border border-border bg-surface px-2 py-1 text-xs">
+                    <input
+                      type="color"
+                      value={resolvedColors[key]}
+                      onChange={(event) => patchTheme({ colors: { [key]: event.target.value } })}
+                      className="h-6 w-6 cursor-pointer rounded border-0 bg-transparent p-0"
+                    />
+                    <span className="truncate font-medium text-text">{label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2 rounded-input border border-border p-2">
+              <p className="text-[11px] font-bold uppercase tracking-wide text-text-muted">Shape & rhythm</p>
+              <div className="grid grid-cols-2 gap-2">
+                <Field label="Corners">
+                  <select
+                    value={corners}
+                    onChange={(event) => patchTheme({ corners: event.target.value as Theme["corners"] })}
+                    className="h-8 w-full rounded-input border border-border bg-surface px-2 text-xs"
+                  >
+                    {DESIGN_OPTIONS.corners.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Buttons">
+                  <select
+                    value={buttonShape}
+                    onChange={(event) =>
+                      patchTheme({
+                        design: { buttonShape: event.target.value as "square" | "soft" | "round" | "pill" },
+                      })
+                    }
+                    className="h-8 w-full rounded-input border border-border bg-surface px-2 text-xs"
+                  >
+                    {DESIGN_OPTIONS.buttons.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Spacing">
+                  <select
+                    value={density}
+                    onChange={(event) => patchTheme({ density: event.target.value as Theme["density"] })}
+                    className="h-8 w-full rounded-input border border-border bg-surface px-2 text-xs"
+                  >
+                    {DESIGN_OPTIONS.density.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Section rhythm">
+                  <select
+                    value={rhythm}
+                    onChange={(event) =>
+                      patchTheme({
+                        design: { rhythm: event.target.value as "even" | "alternate" | "tinted" | "bold" },
+                      })
+                    }
+                    className="h-8 w-full rounded-input border border-border bg-surface px-2 text-xs"
+                  >
+                    {DESIGN_OPTIONS.rhythm.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => void saveAll()}
+          disabled={busy}
+          className="h-9 w-full rounded-input bg-primary px-3 text-xs font-semibold text-on-primary hover:bg-primary-hover disabled:opacity-50"
+        >
+          {busy ? "Saving site settings…" : "Save header, footer & style"}
+        </button>
+        {feedback ? (
+          <p className={cn("text-[11px]", feedback.ok ? "text-primary" : "text-danger-text")}>{feedback.text}</p>
+        ) : null}
+      </div>
+    </details>
   );
 }
 
@@ -855,6 +1757,8 @@ function starterItemForKind(kind: string): Record<string, unknown> {
       return { title: "New dish", price: "$12", text: "Fresh seasonal ingredients." };
     case "gallery":
       return { title: "Project photo", text: "Short caption." };
+    case "steps":
+      return { title: "Next step", text: "Describe what happens in this step." };
     default:
       return { title: "New item", text: "Write a short description here." };
   }
@@ -865,11 +1769,13 @@ function SmartFields({
   projectId,
   navPages,
   selectedPart,
+  onAssetUploaded,
 }: {
   node: ContentNode;
   projectId: string;
   navPages: NavPageOption[];
   selectedPart: SelectedPart | null;
+  onAssetUploaded?: (item: EditorMediaItem) => void;
 }) {
   const updateProps = useEditorStore((state) => state.updateProps);
   const select = useEditorStore((state) => state.select);
@@ -1024,12 +1930,14 @@ function SmartFields({
           data-smart-field="imageId"
           className={cn(selectedPart?.fieldKey === "imageId" && "rounded-input ring-2 ring-primary/50 p-1 -m-1")}
         >
-          <ImagePickerField
+          <AssetPickerField
             projectId={projectId}
             label="Section picture"
+            kind="image"
             currentId={typeof props.imageId === "string" ? props.imageId : ""}
             onPick={(imageId) => updateProps(node.id, { imageId })}
             onClear={() => updateProps(node.id, { imageId: null })}
+            onAssetUploaded={onAssetUploaded}
           />
         </div>
       ) : null}
@@ -1327,12 +2235,14 @@ function SmartFields({
                       ) : null}
 
                       {(kind === "gallery" || kind === "team" || kind === "services" || "imageId" in item || "photoId" in item) ? (
-                        <ImagePickerField
+                        <AssetPickerField
                           projectId={projectId}
                           label="Item picture"
+                          kind="image"
                           currentId={String(item.imageId ?? item.photoId ?? "")}
                           onPick={(imageId) => updateItem(idx, { imageId }, "image")}
                           onClear={() => updateItem(idx, { imageId: null, photoId: null }, "image")}
+                          onAssetUploaded={onAssetUploaded}
                         />
                       ) : null}
 

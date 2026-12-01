@@ -72,7 +72,13 @@ export function SitemapForm({
 
   return (
     <>
-      <form action={onSubmit} className="flex flex-col gap-6">
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void onSubmit(new FormData(event.currentTarget));
+        }}
+        className="flex flex-col gap-6"
+      >
         {connectedHost ? (
           <InfoBox variant="info" className="max-w-[760px]">
             Your website now uses {connectedHost}. Publish so search engines see the new address.

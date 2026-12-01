@@ -151,9 +151,9 @@ export function QrDialog({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="relative w-full max-w-[560px] rounded-dialog bg-surface p-6 shadow-raised">
+      <div className="relative w-full max-w-[560px] overflow-hidden rounded-dialog bg-surface p-6 shadow-raised">
         <div className="flex items-start justify-between gap-4">
-          <div>
+          <div className="min-w-0">
             <h2 id="qr-dialog-title" className="text-h3 text-text">
               QR code
             </h2>
@@ -163,13 +163,13 @@ export function QrDialog({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="flex h-9 w-9 items-center justify-center rounded-input text-text-muted transition-colors hover:bg-row-hover"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-input text-text-muted transition-colors hover:bg-row-hover"
           >
             <X size={18} aria-hidden />
           </button>
         </div>
 
-        <div className="mt-5 flex flex-col items-center gap-6 sm:flex-row sm:items-start">
+        <div className="mt-5 flex min-w-0 flex-col items-center gap-6 sm:flex-row sm:items-start">
           <div className="flex shrink-0 flex-col items-center rounded-info border border-border bg-white p-3">
             {dataUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
@@ -190,8 +190,8 @@ export function QrDialog({
             ) : null}
           </div>
 
-          <div className="w-full flex-1 space-y-4">
-            <div>
+          <div className="w-full min-w-0 flex-1 space-y-4">
+            <div className="min-w-0">
               <label
                 htmlFor="qr-caption-input"
                 className="block text-sm font-semibold text-text"
@@ -204,16 +204,16 @@ export function QrDialog({
                 onChange={(e) => setCaption(e.target.value)}
                 maxLength={40}
                 placeholder="Scan to visit"
-                className="mt-1.5 w-full rounded-input border-[1.5px] border-border-strong bg-surface px-3.5 py-2.5 text-sm text-text"
+                className="mt-1.5 box-border w-full min-w-0 rounded-input border-[1.5px] border-border-strong bg-surface px-3.5 py-2.5 text-sm text-text"
               />
             </div>
 
             {validUrl ? (
-              <div>
+              <div className="min-w-0">
                 <p className="text-xs font-semibold uppercase tracking-wide text-text-muted">
                   Destination
                 </p>
-                <div className="mt-1 flex items-center gap-2 rounded-input border border-border bg-surface-muted px-3 py-2">
+                <div className="mt-1 flex min-w-0 items-center gap-2 overflow-hidden rounded-input border border-border bg-surface-muted px-3 py-2">
                   <span className="min-w-0 flex-1 truncate font-mono text-xs text-text">
                     {validUrl}
                   </span>

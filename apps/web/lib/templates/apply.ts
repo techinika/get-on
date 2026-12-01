@@ -272,15 +272,32 @@ export async function applyTemplateToProject({
     const taken = new Set(existingPages.map((page) => page.path.toLowerCase()));
     const startPosition = existingPages.reduce((max, page) => Math.max(max, page.position), -1) + 1;
     const templateHomeId = home.id;
+    const pageIdMap = new Map<string, string>();
+    if (existingHomeId && templateHomeId) {
+      pageIdMap.set(templateHomeId, existingHomeId);
+    }
+    const generatedIds = addedPages.map((page) => {
+      const nextId = crypto.randomUUID();
+      pageIdMap.set(page.id, nextId);
+      return nextId;
+    });
+    const remapBlocks = (input: unknown): unknown => {
+      let current = input;
+      for (const [fromId, toId] of pageIdMap) {
+        if (fromId !== toId) {
+          current = replaceStringDeep(current, fromId, toId);
+        }
+      }
+      return current;
+    };
+    const remappedBlocksList: unknown[] = [];
     const rows = addedPages.map((page, index) => {
       const path = uniquePagePath(page.path, taken);
       taken.add(path.toLowerCase());
-      const blocks =
-        existingHomeId && templateHomeId !== existingHomeId
-          ? replaceStringDeep(page.blocks, templateHomeId, existingHomeId)
-          : page.blocks;
+      const blocks = remapBlocks(page.blocks);
+      remappedBlocksList.push(blocks);
       return {
-        id: page.id,
+        id: generatedIds[index]!,
         project_id: project.id,
         title: page.title,
         path,
@@ -297,6 +314,7 @@ export async function applyTemplateToProject({
 
     const { error: pageError } = await supabase.from("pages").insert(rows);
     if (pageError) {
+      console.error("[templates] add pages insert failed", pageError);
       return {
         ok: false,
         error: "PAGES_FAILED",
@@ -304,17 +322,16 @@ export async function applyTemplateToProject({
       };
     }
 
-    await enableContactIfNeeded(
-      supabase,
-      project.id,
-      addedPages.flatMap((page) => page.blocks),
-    );
+    for (const blocks of remappedBlocksList) {
+      await enableContactIfNeeded(supabase, project.id, blocks);
+    }
   } else if (mode !== "design") {
     const { error: deleteError } = await supabase
       .from("pages")
       .delete()
       .eq("project_id", project.id);
     if (deleteError) {
+      console.error("[templates] clear pages failed", deleteError);
       return {
         ok: false,
         error: "PAGES_FAILED",
@@ -322,23 +339,44 @@ export async function applyTemplateToProject({
       };
     }
 
-    const rows = materialized.pages.map((page) => ({
-      id: page.id,
-      project_id: project.id,
-      title: page.title,
-      path: page.path,
-      position: page.position,
-      is_homepage: page.isHome,
-      blocks: page.blocks,
-      show_in_menu: page.showInMenu,
-      seo_title: page.seoTitle || null,
-      seo_description: page.seoDescription || null,
-      is_hidden: false,
-      hide_from_search: false,
-    }));
+    const pageIdMap = new Map<string, string>();
+    const generatedIds = materialized.pages.map((page) => {
+      const nextId = crypto.randomUUID();
+      pageIdMap.set(page.id, nextId);
+      return nextId;
+    });
+    const remapBlocks = (input: unknown): unknown => {
+      let current = input;
+      for (const [fromId, toId] of pageIdMap) {
+        if (fromId !== toId) {
+          current = replaceStringDeep(current, fromId, toId);
+        }
+      }
+      return current;
+    };
+    const remappedBlocksList: unknown[] = [];
+    const rows = materialized.pages.map((page, index) => {
+      const blocks = remapBlocks(page.blocks);
+      remappedBlocksList.push(blocks);
+      return {
+        id: generatedIds[index]!,
+        project_id: project.id,
+        title: page.title,
+        path: page.path,
+        position: page.position,
+        is_homepage: page.isHome,
+        blocks,
+        show_in_menu: page.showInMenu,
+        seo_title: page.seoTitle || null,
+        seo_description: page.seoDescription || null,
+        is_hidden: false,
+        hide_from_search: false,
+      };
+    });
 
     const { error: pageError } = await supabase.from("pages").insert(rows);
     if (pageError) {
+      console.error("[templates] replace pages insert failed", pageError);
       return {
         ok: false,
         error: "PAGES_FAILED",
@@ -346,11 +384,9 @@ export async function applyTemplateToProject({
       };
     }
 
-    await enableContactIfNeeded(
-      supabase,
-      project.id,
-      materialized.pages.flatMap((page) => page.blocks),
-    );
+    for (const blocks of remappedBlocksList) {
+      await enableContactIfNeeded(supabase, project.id, blocks);
+    }
   }
 
   const settings = asRecord(project.settings);
@@ -374,9 +410,21 @@ export async function applyTemplateToProject({
 
   void appliedBy;
 
-  const homePageId = mode === "add" ? existingHomeId ?? home.id : home.id;
+  const resolvedHomeId =
+    mode === "add"
+      ? existingHomeId ?? home.id
+      : materialized.pages.find((page) => page.isHome)?.id ?? home.id;
+  const homePageId =
+    mode === "full" || mode === "pages"
+      ? (await supabase
+          .from("pages")
+          .select("id")
+          .eq("project_id", project.id)
+          .eq("is_homepage", true)
+          .maybeSingle()).data?.id ?? resolvedHomeId
+      : resolvedHomeId;
   const pageCount = mode === "add" ? addedPages.length : materialized.pages.length;
-  return { ok: true, homePageId, pageCount, mode };
+  return { ok: true, homePageId: String(homePageId), pageCount, mode };
 }
 
 export async function restoreTemplateSnapshot({

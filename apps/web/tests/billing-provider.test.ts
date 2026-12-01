@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   PLAN_CATALOGUE,
   parseTermMonths,
   quote,
   termEnd,
 } from "@get-on/billing";
+import { PesapalPaymentProvider } from "@/lib/billing/pesapal";
 import {
   FakePaymentProvider,
   PaymentProviderError,
@@ -101,6 +102,66 @@ describe("multi-year billing terms", () => {
     const start = new Date("2026-01-01T00:00:00.000Z");
     const end = termEnd(start, 60);
     expect(end.toISOString()).toBe("2031-01-01T00:00:00.000Z");
+  });
+});
+
+describe("Pesapal recurring billing", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("includes account_number and subscription_details when recurring details are passed", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ token: "pesapal_tok", expiryDate: "2099-01-01T00:00:00Z" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            order_tracking_id: "track_123",
+            merchant_reference: "GO-REF-1",
+            redirect_url: "https://pay.pesapal.com/checkout/123",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const provider = new PesapalPaymentProvider(null, {
+      baseUrl: "https://cybqa.pesapal.com/pesapalv3/api",
+      consumerKey: "key",
+      consumerSecret: "secret",
+      notificationId: "ipn_123",
+    });
+
+    const result = await provider.submitOrder({
+      merchantReference: "GO-REF-1",
+      amountCents: 1399,
+      currency: "USD",
+      description: "Pro plan, 1 year",
+      callbackUrl: "https://get-on.tech/api/billing/pesapal/callback",
+      email: "owner@example.com",
+      recurring: {
+        accountNumber: "GETON-TEAM123",
+        startDate: "01-12-2026",
+        endDate: "01-12-2027",
+        frequency: "YEARLY",
+      },
+    });
+
+    expect(result.orderTrackingId).toBe("track_123");
+    const submitInit = fetchMock.mock.calls[1]?.[1] as RequestInit;
+    const body = JSON.parse(String(submitInit.body));
+    expect(body.account_number).toBe("GETON-TEAM123");
+    expect(body.subscription_details).toEqual({
+      start_date: "01-12-2026",
+      end_date: "01-12-2027",
+      frequency: "YEARLY",
+    });
   });
 });
 

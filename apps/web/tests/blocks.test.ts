@@ -39,6 +39,32 @@ describe('blocks', () => {
 });
 
 describe('theme contrast', () => {
+  it('supports the steps smart section and flexible container nesting', async () => {
+    const {
+      KNOWN_SMART_KINDS,
+      blockLabel,
+      acceptsChild,
+      defaultSmartProps,
+      createNode,
+    } = await import('@get-on/blocks');
+    expect(KNOWN_SMART_KINDS.has('steps')).toBe(true);
+    expect(blockLabel('steps')).toBe('Steps');
+    const starter = defaultSmartProps('steps');
+    expect(starter.kind).toBe('steps');
+    expect(Array.isArray(starter.items)).toBe(true);
+
+    const heading = createNode('heading');
+    const col = createNode('column');
+    const cols = createNode('columns');
+    const sec = createNode('section');
+    const btn = createNode('button');
+    expect(acceptsChild(col, heading)).toBe(true);
+    expect(acceptsChild(cols, heading)).toBe(true);
+    expect(acceptsChild(sec, col)).toBe(true);
+    expect(acceptsChild(sec, createNode('page'))).toBe(false);
+    expect(acceptsChild(btn, heading)).toBe(false);
+  });
+
   it('all palettes have AA contrast for text on bg and on-primary on primary', async () => {
     const { themeTokens } = await import('@get-on/blocks');
     for (const key of paletteKeys) {

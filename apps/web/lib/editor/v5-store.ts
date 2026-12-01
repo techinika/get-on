@@ -442,6 +442,7 @@ type EditorState = {
   selectedId: string | null;
   selectedPart: SelectedPart | null;
   hoveredId: string | null;
+  draggingId: string | null;
   editingId: string | null;
   device: Device;
   stateKey: StateKey;
@@ -478,6 +479,7 @@ type EditorState = {
     tabIndex?: number,
   ) => void;
   hover: (id: string | null) => void;
+  setDragging: (id: string | null) => void;
   setEditing: (id: string | null) => void;
   setDevice: (device: Device) => void;
   setWidth: (width: number) => void;
@@ -562,6 +564,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
     selectedId: "page",
     selectedPart: null,
     hoveredId: null,
+    draggingId: null,
     editingId: null,
     device: "computer",
     stateKey: "base",
@@ -812,6 +815,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       }),
 
     hover: (id) => set({ hoveredId: id }),
+    setDragging: (id) => set({ draggingId: id }),
     setEditing: (id) => set({ editingId: id }),
     setDevice: (device) =>
       set({ device, width: device === "phone" ? 390 : device === "tablet" ? 768 : 1280 }),

@@ -9,7 +9,8 @@ import { can } from "@/lib/permissions";
 import { getQuota } from "@/lib/quotas";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { PLANS } from "@/lib/plans/constants";
-import { PLAN_BY_ID, type PlanId } from "@/lib/plans";
+import { PLAN_BY_ID, planLimits, type PlanId } from "@/lib/plans";
+import { createBackup as runCreateBackup } from "@/lib/site-package/backups";
 import { primaryAddress, readPublishConfig } from "@/lib/publishing/config";
 import {
   newTransferToken,
@@ -57,7 +58,7 @@ async function findProject(
 ) {
   const { data } = await supabase
     .from("projects")
-    .select("id, name, subdomain, primary_host, status, deleted_at")
+    .select("id, name, subdomain, primary_host, status, deleted_at, settings")
     .eq("id", projectId)
     .eq("team_id", teamId)
     .maybeSingle();
@@ -645,16 +646,80 @@ export async function createBackup(
 ): Promise<ProjectSettingsResult> {
   const current = await getCurrentTeam();
   if (!current) return { ok: false, error: "Please sign in again." };
-  if (!canEdit(current.team.role)) {
+  if (!can(current.team.role, "site.backups")) {
     return { ok: false, error: "Only editors, admins and the owner can create backups." };
   }
   const supabase = await createClient();
   const project = await findProject(supabase, projectId, current.team.teamId);
   if (!project) return { ok: false, error: "We could not find that website." };
-  return {
-    ok: false,
-    error: "Manual backups are not switched on for this website yet.",
-  };
+
+  const plan = planLimits(current.team.planId);
+  const { count: manualCount } = await supabase
+    .from("backups")
+    .select("id", { count: "exact", head: true })
+    .eq("project_id", projectId)
+    .eq("kind", "manual");
+  if ((manualCount ?? 0) >= plan.backupManualMax) {
+    return {
+      ok: false,
+      error: `You have reached the ${plan.backupManualMax} manual backup limit on your plan.`,
+    };
+  }
+
+  const { data: storageRows } = await supabase
+    .from("backups")
+    .select("media_bytes")
+    .eq("project_id", projectId)
+    .eq("status", "ready");
+  const usedBytes = (storageRows ?? []).reduce(
+    (sum, row) => sum + Number(row.media_bytes ?? 0),
+    0,
+  );
+  if (usedBytes >= plan.backupStorageMb * 1024 * 1024) {
+    return {
+      ok: false,
+      error: "Backup storage limit reached. Upgrade your plan or remove older backups.",
+    };
+  }
+
+  try {
+    const result = await runCreateBackup(
+      supabase,
+      {
+        id: project.id,
+        name: project.name,
+        subdomain: project.subdomain,
+        primary_host: project.primary_host,
+        settings: project.settings,
+      },
+      {
+        kind: "manual",
+        messages: false,
+        createdBy: current.user.id,
+        expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+      },
+    );
+    await logActivity({
+      projectId,
+      actorUserId: current.user.id,
+      event: "backup.created",
+      summary: `Created manual backup (${result.pageCount} page${result.pageCount === 1 ? "" : "s"})`,
+    });
+    await logTeamActivity({
+      teamId: current.team.teamId,
+      actor: { userId: current.user.id, role: current.team.role },
+      event: "backup_created",
+      category: "website",
+      summary: `Created backup for ${project.name}`,
+      project: { id: project.id, name: project.name },
+    });
+    invalidate(projectId);
+    revalidatePath(`/dashboard/projects/${projectId}/settings/backups`);
+    return { ok: true, message: "Backup created." };
+  } catch (err) {
+    console.error("[backups] createBackup failed:", err);
+    return { ok: false, error: "Could not create the backup right now. Please try again." };
+  }
 }
 
 export async function moveProjectToTeam(

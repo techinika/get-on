@@ -187,6 +187,7 @@ export function TemplateGallery({
       "success",
     );
     router.push(`/dashboard/projects/${targetProjectId}`);
+    router.refresh();
   }
 
   async function restore() {

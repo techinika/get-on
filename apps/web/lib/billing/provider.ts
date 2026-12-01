@@ -10,6 +10,12 @@ export type SubmitOrderInput = {
   email?: string | null;
   name?: string | null;
   phone?: string | null;
+  recurring?: {
+    accountNumber: string;
+    startDate: string;
+    endDate: string;
+    frequency: "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY";
+  } | null;
 };
 
 export type SubmitOrderResult = {

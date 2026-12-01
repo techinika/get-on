@@ -82,7 +82,13 @@ export function RedirectsForm({ projectId, redirects = [] }: { projectId: string
       </AppCard>
       {open ? (
         <AppCard className="max-w-[760px] p-6">
-          <form action={onSubmit} className="flex flex-col gap-4">
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void onSubmit(new FormData(event.currentTarget));
+            }}
+            className="flex flex-col gap-4"
+          >
             <div className="flex items-center justify-between">
               <h2 className="text-[17px] font-semibold text-text">Add moved page</h2>
               <Button type="button" variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>

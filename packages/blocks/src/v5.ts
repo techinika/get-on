@@ -31,8 +31,6 @@ export function acceptsChild(
   const childType = typeof childOrType === "string" ? childOrType : childOrType.type;
   if (!isContainerType(parentType)) return false;
   if (childType === "page") return false;
-  if (parentType === "columns") return childType === "column";
-  if (childType === "column") return false;
   return true;
 }
 
@@ -101,6 +99,18 @@ export function defaultSmartProps(kind: string): Record<string, unknown> {
           { title: "Ongoing support", text: "Reliable follow-through after launch." },
         ],
       };
+    case "steps":
+      return {
+        kind: "steps",
+        layout: "index-list",
+        eyebrow: "How it works",
+        heading: "Three simple steps",
+        items: [
+          { number: "01", title: "Share what you need", text: "Tell us your goals in a quick note or call." },
+          { number: "02", title: "Review your plan", text: "We put together clear next steps and pricing." },
+          { number: "03", title: "Get started", text: "We deliver everything on schedule and support you." },
+        ],
+      };
     default:
       return { kind };
   }
@@ -128,6 +138,8 @@ export function defaultPropsForNode(type: NodeType): Record<string, unknown> {
       return { label: "Learn more", link: { type: "url", url: "#contact" } };
     case "image":
       return { imageId: null, alt: "Image description" };
+    case "video":
+      return { url: "", videoId: null, title: "Video" };
     case "html":
       return { html: "<p>Custom content</p>" };
     case "smart":
@@ -693,6 +705,7 @@ const BLOCK_LABELS: Record<string, string> = {
   schedule: "Schedule",
   "image-text": "Image & text",
   services: "Services",
+  steps: "Steps",
   shared: "Shared pattern",
 };
 

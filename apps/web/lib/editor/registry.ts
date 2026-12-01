@@ -210,6 +210,7 @@ export const SMART_SECTIONS: SmartSectionDef[] = [
   { kind: "pricing", label: "Prices", icon: CreditCard, description: "Plans side by side." },
   { kind: "team", label: "Team", icon: Users, description: "The people behind the business." },
   { kind: "stats", label: "Numbers", icon: ListChecks, description: "A few numbers worth showing." },
+  { kind: "steps", label: "Steps", icon: ListChecks, description: "Numbered step-by-step guide." },
   { kind: "contact-form", label: "Contact form", icon: MessageSquare, description: "Let people send a message." },
 ];
 
@@ -418,6 +419,11 @@ export const SMART_LAYOUT_OPTIONS: Record<string, { value: string; label: string
     { value: "menu-list", label: "Menu rows with dashed dividers" },
     { value: "grid", label: "Card grid" },
   ],
+  steps: [
+    { value: "index-list", label: "Numbered steps" },
+    { value: "three-col", label: "Three columns" },
+    { value: "rows", label: "Clean grid" },
+  ],
 };
 
 export type SmartSubLayer = {
@@ -457,6 +463,8 @@ function itemGroupLabel(kind: string): string {
       return "Menu items";
     case "services":
       return "Services";
+    case "steps":
+      return "Steps";
     default:
       return "Cards / Items";
   }
@@ -478,6 +486,8 @@ function itemSinglePrefix(kind: string): string {
       return "Photo";
     case "menu":
       return "Item";
+    case "steps":
+      return "Step";
     default:
       return "Card";
   }

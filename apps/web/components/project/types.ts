@@ -7,6 +7,7 @@ export type PageRow = {
   path: string;
   position: number;
   is_homepage: boolean;
+  show_in_menu?: boolean | null;
   blocks: unknown[] | null;
   created_at?: string;
   updated_at?: string;

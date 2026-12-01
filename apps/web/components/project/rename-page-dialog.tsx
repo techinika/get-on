@@ -13,7 +13,7 @@ export type RenamePageDialogProps = {
   subdomain: string;
   onClose: () => void;
   /** Optimistic update; resolves with a friendly message on failure, null on success. */
-  onRename: (page: PageRow, title: string, path?: string) => Promise<string | null>;
+  onRename: (page: PageRow, title: string, path?: string, showInMenu?: boolean) => Promise<string | null>;
 };
 
 export function RenamePageDialog({ open, page, ...rest }: RenamePageDialogProps) {
@@ -30,6 +30,7 @@ function RenamePageForm({
   const [title, setTitle] = React.useState(page.title);
   const [pathEdited, setPathEdited] = React.useState<string | null>(null);
   const [editingPath, setEditingPath] = React.useState(false);
+  const [showInMenu, setShowInMenu] = React.useState(page.show_in_menu !== false);
   const [error, setError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
 
@@ -48,7 +49,7 @@ function RenamePageForm({
     setBusy(true);
     setError(null);
     try {
-      const result = await onRename(page, trimmed, pathEdited ?? undefined);
+      const result = await onRename(page, trimmed, pathEdited ?? undefined, showInMenu);
       if (result) {
         setError(result);
         return;
@@ -65,7 +66,7 @@ function RenamePageForm({
     <Dialog
       open
       onClose={onClose}
-      title="Rename page"
+      title="Page settings"
       width="form"
       footer={
         <>
@@ -98,6 +99,20 @@ function RenamePageForm({
           onPathChange={setPathEdited}
           pathError={error ?? undefined}
         />
+        <label className="flex cursor-pointer items-center justify-between gap-3 rounded-input border border-border bg-surface-muted/40 px-3 py-2.5 text-sm">
+          <div>
+            <span className="block font-semibold text-text">Show in top navigation menu</span>
+            <span className="block text-xs text-text-muted">
+              Include a link to this page in your website&apos;s header and footer menu.
+            </span>
+          </div>
+          <input
+            type="checkbox"
+            checked={showInMenu}
+            onChange={(event) => setShowInMenu(event.target.checked)}
+            className="h-4 w-4 shrink-0"
+          />
+        </label>
       </form>
     </Dialog>
   );

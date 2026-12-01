@@ -24,8 +24,12 @@ describe("invoice PDF", () => {
     });
     const pdf = Buffer.from(bytes).toString("latin1");
     expect(pdf.startsWith("%PDF-1.4")).toBe(true);
+    expect(pdf).toContain("GET-ON");
+    expect(pdf).toContain("team@get-on.tech");
     expect(pdf).toContain("GO-2026-000001");
     expect(pdf).toContain("Pro plan, 1 year");
+    expect(pdf).toContain("5 websites");
+    expect(pdf).toContain("Priority support");
     expect(pdf.trimEnd().endsWith("%%EOF")).toBe(true);
   });
 });

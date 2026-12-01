@@ -7,8 +7,10 @@ import { ShellMenu, ShellMenuItem } from "@/components/shell/shell-menu";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import { Input, Label } from "@/components/ui/input";
 import { PLAN_BADGE } from "@/components/shell/plan-badge";
 import type { ShellTeam } from "@/components/shell/types";
+import { createEnterpriseTeam } from "@/app/dashboard/(shell)/team/actions";
 import { cn } from "@/lib/utils";
 
 export const TEAM_COOKIE = "gs_team";
@@ -23,9 +25,13 @@ export type TeamSwitcherProps = {
 export function TeamSwitcher({ teams, currentTeamId, compact = false }: TeamSwitcherProps) {
   const router = useRouter();
   const [addOpen, setAddOpen] = React.useState(false);
+  const [newName, setNewName] = React.useState("");
+  const [creating, setCreating] = React.useState(false);
+  const [createError, setCreateError] = React.useState<string | null>(null);
   const [pendingTeamId, setPendingTeamId] = React.useState<string | null>(null);
   const handledTeam = React.useRef<string | null>(null);
   const current = teams.find((team) => team.id === currentTeamId) ?? teams[0];
+  const canCreateTeam = teams.some((team) => team.planId === "enterprise");
 
   React.useEffect(() => {
     if (!pendingTeamId || handledTeam.current === pendingTeamId) return;
@@ -37,6 +43,26 @@ export function TeamSwitcher({ teams, currentTeamId, compact = false }: TeamSwit
 
   function selectTeam(teamId: string) {
     setPendingTeamId(teamId);
+  }
+
+  async function handleCreateTeam(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setCreateError(null);
+    setCreating(true);
+    try {
+      const result = await createEnterpriseTeam(newName);
+      if (!result.ok) {
+        setCreateError(result.error);
+        return;
+      }
+      setAddOpen(false);
+      setNewName("");
+      selectTeam(result.teamId);
+    } catch {
+      setCreateError("We could not create that team. Please try again.");
+    } finally {
+      setCreating(false);
+    }
   }
 
   if (!current) return null;
@@ -100,7 +126,12 @@ export function TeamSwitcher({ teams, currentTeamId, compact = false }: TeamSwit
           );
         })}
         <div role="separator" className="my-1 h-px bg-border" />
-        <ShellMenuItem onClick={() => setAddOpen(true)}>
+        <ShellMenuItem
+          onClick={() => {
+            setCreateError(null);
+            setAddOpen(true);
+          }}
+        >
           <Plus size={18} strokeWidth={1.75} aria-hidden />
           Add another team
         </ShellMenuItem>
@@ -108,23 +139,70 @@ export function TeamSwitcher({ teams, currentTeamId, compact = false }: TeamSwit
 
       <Dialog
         open={addOpen}
-        onClose={() => setAddOpen(false)}
+        onClose={() => {
+          if (!creating) setAddOpen(false);
+        }}
         title="Add another team"
+        dismissible={!creating}
         footer={
-          <>
-            <Button variant="secondary" size="md" onClick={() => setAddOpen(false)}>
-              Close
-            </Button>
-            <Button variant="primary" size="md" onClick={() => router.push("/dashboard/plan")}>
-              See plans
-            </Button>
-          </>
+          canCreateTeam ? undefined : (
+            <>
+              <Button variant="secondary" size="md" onClick={() => setAddOpen(false)}>
+                Close
+              </Button>
+              <Button variant="primary" size="md" onClick={() => router.push("/dashboard/plan")}>
+                See plans
+              </Button>
+            </>
+          )
         }
       >
-        <p className="text-base leading-6 text-text-muted">
-          Every account includes one free team. Extra teams need a paid plan, and payments are
-          coming soon.
-        </p>
+        {canCreateTeam ? (
+          <form onSubmit={handleCreateTeam} className="space-y-4">
+            <p className="text-sm leading-6 text-text-muted">
+              Every new team starts on the Free plan and is billed separately if you choose to
+              upgrade it later.
+            </p>
+            <div>
+              <Label htmlFor="new-team-name">Team name</Label>
+              <Input
+                id="new-team-name"
+                className="mt-1.5"
+                value={newName}
+                onChange={(event) => setNewName(event.target.value)}
+                placeholder="e.g. Client Studio"
+                maxLength={60}
+                error={createError ?? undefined}
+                disabled={creating}
+              />
+            </div>
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
+              <Button
+                type="button"
+                variant="secondary"
+                size="md"
+                disabled={creating}
+                onClick={() => setAddOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                size="md"
+                loading={creating}
+                loadingLabel="Creating..."
+              >
+                Create free team
+              </Button>
+            </div>
+          </form>
+        ) : (
+          <p className="text-base leading-6 text-text-muted">
+            Every account includes one free team. Upgrade to Enterprise to create extra teams on
+            the Free plan (each billed separately if upgraded).
+          </p>
+        )}
       </Dialog>
     </>
   );

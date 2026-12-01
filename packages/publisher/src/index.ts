@@ -77,6 +77,11 @@ export type SiteSettings = {
     text?: string;
     button?: string;
   } | null;
+  ga?: {
+    enabled: boolean;
+    measurementId: string | null;
+    consent?: "ask" | "all";
+  } | null;
 };
 
 export type PublishPage = {
@@ -500,8 +505,8 @@ function renderVideoEmbedHtml(rawUrl: string, title = "Embedded video"): string 
         return `<iframe src="https://player.vimeo.com/video/${id}" title="${escapeHtml(title)}" allowfullscreen style="width:100%;aspect-ratio:16/9;border:0;border-radius:var(--s-radius)"></iframe>`;
       }
     }
-    if (/\.(mp4|webm|ogg)(\?.*)?$/i.test(parsed.pathname)) {
-      return `<video src="${escapeHtml(parsed.toString())}" controls style="width:100%;border-radius:var(--s-radius)"></video>`;
+    if (/\.(mp4|m4v|webm|mov|ogg)(\?.*)?$/i.test(parsed.pathname)) {
+      return `<video src="${escapeHtml(parsed.toString())}" controls playsinline style="width:100%;border-radius:var(--s-radius)"></video>`;
     }
   } catch {
     return "";
@@ -801,6 +806,19 @@ function renderSmartBlockHtml(
   if (type === "plugin" || (type === "custom-code" && typeof props.pluginId === "string")) {
     return renderPluginBlockHtml(rawId, props, ctx, extraClasses, anchorId);
   }
+  if (type === "video") {
+    const heading = typeof props.heading === "string" ? props.heading : "";
+    const videoId = typeof props.videoId === "string" ? props.videoId : "";
+    const uploaded = videoId ? ctx.images.get(videoId) : undefined;
+    const mediaHtml = uploaded
+      ? `<video src="${escapeHtml(uploaded.src)}" controls playsinline style="width:100%;border-radius:var(--s-radius);max-height:520px${heading ? ";margin-top:16px" : ""}"></video>`
+      : typeof props.url === "string"
+        ? renderVideoEmbedHtml(props.url, heading || String(props.title ?? "Embedded video"))
+        : "";
+    return `<section class="${["gs-section", extraClasses].filter(Boolean).join(" ")}" ${attrs}><div class="gs-container">${
+      heading ? `<h2>${escapeHtml(heading)}</h2>` : ""
+    }${mediaHtml}</div></section>`;
+  }
 
   const eyebrow = typeof props.eyebrow === "string" ? props.eyebrow : "";
   const heading = typeof props.heading === "string" ? props.heading : "";
@@ -821,6 +839,7 @@ function renderSmartBlockHtml(
     .filter(Boolean)
     .join(" ");
   const layoutAttr = layout ? ` data-gs-layout="${escapeHtml(layout)}"` : "";
+  const noMediaAttr = (type === "hero" || type === "image-text") && !img ? ' data-gs-no-media="true"' : "";
 
   const btn1 = typeof props.buttonLabel === "string" ? props.buttonLabel : "";
   const btn2 = typeof props.button2Label === "string" ? props.button2Label : "";
@@ -850,7 +869,7 @@ function renderSmartBlockHtml(
     }${subheading ? `<p style="font-size:1.125rem;opacity:.85">${escapeHtml(subheading)}</p>` : ""}${
       text ? `<p style="max-width:60ch">${escapeHtml(text)}</p>` : ""
     }${actionsParts.join("")}</div>`;
-    return `<section class="${escapeHtml(sectionClass)}" ${attrs}${layoutAttr}><div class="gs-container"><div class="gs-split-feature"${reverseAttr}>${mediaHtml}${textHtml}</div></div></section>`;
+    return `<section class="${escapeHtml(sectionClass)}" ${attrs}${layoutAttr}${noMediaAttr}><div class="gs-container"><div class="gs-split-feature"${reverseAttr}${noMediaAttr}>${mediaHtml}${textHtml}</div></div></section>`;
   }
 
   if (type === "newsletter") {
@@ -908,7 +927,7 @@ function renderSmartBlockHtml(
     if (type === "hero") inner.push(`</div>`);
   }
 
-  const numbered = layout === "index-list";
+  const numbered = type === "steps" || layout === "index-list";
   const expandable = (type === "services" || type === "features") && Boolean(props.expandable);
 
   if (rawTabs.length > 0) {
@@ -1002,7 +1021,7 @@ function renderSmartBlockHtml(
     inner.push(`</div>`);
   }
 
-  return `<section class="${escapeHtml(sectionClass)}" ${attrs}${layoutAttr}><div class="gs-container">${inner.join("")}</div></section>`;
+  return `<section class="${escapeHtml(sectionClass)}" ${attrs}${layoutAttr}${noMediaAttr}><div class="gs-container">${inner.join("")}</div></section>`;
 }
 
 function renderV5NodeHtml(
@@ -1088,10 +1107,17 @@ function renderV5NodeHtml(
         String(props.text ?? ""),
       )}</p>${renderChildren()}</div></div>`;
     }
-    case "video":
+    case "video": {
+      const videoId = typeof props.videoId === "string" ? props.videoId : "";
+      const uploaded = videoId ? ctx.images.get(videoId) : undefined;
+      if (uploaded) {
+        const clsAttr = extraClasses ? ` class="${escapeHtml(extraClasses)}"` : "";
+        return `<video${idAttr}${dataAttr}${clsAttr} src="${escapeHtml(uploaded.src)}" controls playsinline style="width:100%;border-radius:var(--s-radius);max-height:520px"></video>`;
+      }
       return typeof props.url === "string"
         ? renderVideoEmbedHtml(props.url, String(props.title ?? "Video"))
         : "";
+    }
     case "html": {
       const cleaned = sanitizeHtml(String(props.html ?? ""));
       const clsAttr = extraClasses ? ` class="${escapeHtml(extraClasses)}"` : "";
@@ -1365,6 +1391,68 @@ fetch("/_gs/stats",{method:"POST",keepalive:true,credentials:"same-origin",heade
 }
 }
 });
+api.register("ga",{
+init:function(ctx){
+var el=ctx&&ctx.root?ctx.root:document.querySelector(".gs-root");
+var gaId=el?(el.getAttribute("data-gs-ga")||"").trim().toUpperCase():"";
+if(!/^G-[A-Z0-9]{4,20}$/.test(gaId))return;
+var consent=el&&el.getAttribute("data-gs-ga-consent")==="all"?"all":"ask";
+var booted=false;
+function start(){
+if(booted)return;
+booted=true;
+window.dataLayer=window.dataLayer||[];
+if(typeof window.gtag!=="function"){
+window.gtag=function(){window.dataLayer.push(arguments);};
+}
+window.gtag("js",new Date());
+window.gtag("config",gaId);
+var expected="https://www.googletagmanager.com/gtag/js?id="+encodeURIComponent(gaId);
+if(!document.querySelector('script[src="'+expected+'"]')){
+var s=document.createElement("script");
+s.async=true;
+s.src=expected;
+(document.head||document.documentElement).appendChild(s);
+}
+}
+if(consent==="all"){start();return;}
+var saved="";
+try{saved=window.localStorage?window.localStorage.getItem("gs_ga_consent")||"":"";}catch(_e){}
+if(saved==="yes"){start();return;}
+if(saved==="no")return;
+if(document.querySelector(".gs-ga-banner"))return;
+var banner=document.createElement("aside");
+banner.className="gs-ga-banner";
+banner.setAttribute("role","dialog");
+banner.setAttribute("aria-label","Analytics cookies");
+var msg=document.createElement("p");
+msg.textContent="We use analytics cookies to measure traffic and improve this site.";
+var actions=document.createElement("div");
+actions.className="gs-ga-actions";
+var acceptBtn=document.createElement("button");
+acceptBtn.type="button";
+acceptBtn.className="gs-ga-btn gs-ga-btn--primary";
+acceptBtn.textContent="Accept analytics";
+var declineBtn=document.createElement("button");
+declineBtn.type="button";
+declineBtn.className="gs-ga-btn";
+declineBtn.textContent="Decline";
+acceptBtn.addEventListener("click",function(){
+try{if(window.localStorage)window.localStorage.setItem("gs_ga_consent","yes");}catch(_e){}
+if(banner.parentNode)banner.parentNode.removeChild(banner);
+start();
+});
+declineBtn.addEventListener("click",function(){
+try{if(window.localStorage)window.localStorage.setItem("gs_ga_consent","no");}catch(_e){}
+if(banner.parentNode)banner.parentNode.removeChild(banner);
+});
+actions.appendChild(acceptBtn);
+actions.appendChild(declineBtn);
+banner.appendChild(msg);
+banner.appendChild(actions);
+(document.body||el).appendChild(banner);
+}
+});
 function bootAll(){
 var keys=Object.keys(registry);
 for(var i=0;i<keys.length;i+=1){initPlugin(keys[i],registry[keys[i]]);}
@@ -1475,6 +1563,43 @@ bootAll();
 })();`;
 }
 
+function extractVerificationContent(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const metaMatch = /content\s*=\s*["']([^"']+)["']/i.exec(trimmed);
+  const token = (metaMatch ? metaMatch[1] : trimmed) ?? "";
+  return token.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 128);
+}
+
+function formatDocumentTitle(
+  page: PublishPage,
+  settings: SiteSettings,
+  pagePath: string,
+): string {
+  const siteName = (settings.seo?.title || settings.businessName).trim();
+  const rawPage = (
+    page.seoTitle ||
+    (pagePath === "/" && settings.seo?.title ? settings.seo.title : page.title) ||
+    siteName
+  ).trim();
+  const fmt = settings.seo?.titleFormat?.trim();
+  if (!fmt) {
+    if (pagePath === "/" && (rawPage.toLowerCase() === "home" || rawPage === siteName)) {
+      return siteName;
+    }
+    return rawPage;
+  }
+  const replaced = fmt
+    .replaceAll("{page}", rawPage)
+    .replaceAll("{site}", siteName)
+    .trim();
+  if (rawPage === siteName) {
+    return siteName;
+  }
+  return replaced || rawPage;
+}
+
 export function renderHtml(input: {
   settings: SiteSettings;
   page: PublishPage;
@@ -1492,14 +1617,15 @@ export function renderHtml(input: {
   collectedForms?: ContactFormConfig[];
 }): string {
   let css = input.css ?? readRendererCss();
-  const title = escapeHtml(input.page.seoTitle || input.page.title || input.settings.businessName);
-  const desc = escapeHtml(
+  const rawTitle = formatDocumentTitle(input.page, input.settings, input.pagePath);
+  const title = escapeHtml(rawTitle);
+  const rawDesc =
     input.page.seoDescription ||
-      input.page.description ||
-      input.settings.seo?.description ||
-      input.settings.tagline ||
-      input.settings.businessName,
-  );
+    input.page.description ||
+    input.settings.seo?.description ||
+    input.settings.tagline ||
+    input.settings.businessName;
+  const desc = escapeHtml(rawDesc);
   const navHtml = input.nav
     .map((item) => `<a href="${escapeHtml(item.href)}">${escapeHtml(item.label)}</a>`)
     .join("");
@@ -1556,14 +1682,64 @@ export function renderHtml(input: {
   }
 
   const footerMetaParts: string[] = [];
+  if (input.settings.tagline) {
+    footerMetaParts.push(`<p style="margin:0 0 8px;opacity:.8">${escapeHtml(input.settings.tagline)}</p>`);
+  }
   if (input.settings.phone) footerMetaParts.push(`<p style="margin:0 0 4px">${escapeHtml(input.settings.phone)}</p>`);
   if (input.settings.email) footerMetaParts.push(`<p style="margin:0 0 4px">${escapeHtml(input.settings.email)}</p>`);
   if (input.settings.address) footerMetaParts.push(`<p style="margin:0 0 4px">${escapeHtml(input.settings.address)}</p>`);
   if (input.settings.hours) footerMetaParts.push(`<p style="margin:0 0 4px">${escapeHtml(input.settings.hours)}</p>`);
+  const validSocials = (input.settings.socialLinks ?? []).filter((s) => s.url?.trim());
+  const footerSocialsHtml =
+    validSocials.length > 0
+      ? `<div style="display:flex;gap:12px;margin-top:8px;flex-wrap:wrap">${validSocials
+          .map(
+            (s) =>
+              `<a href="${escapeHtml(s.url)}" rel="noopener noreferrer">${escapeHtml(s.network || "Website")}</a>`,
+          )
+          .join("")}</div>`
+      : "";
 
   const scriptTag = input.scriptSrc
     ? `\n<script src="${escapeHtml(input.scriptSrc)}" defer></script>`
     : "";
+
+  const rawGaId = input.settings.ga?.enabled ? (input.settings.ga.measurementId ?? "").trim().toUpperCase() : "";
+  const validGaId = /^G-[A-Z0-9]{4,20}$/.test(rawGaId) ? rawGaId : "";
+  const gaConsent = input.settings.ga?.consent === "all" ? "all" : "ask";
+  const gaHeadTag =
+    validGaId && gaConsent === "all"
+      ? `\n<script async src="https://www.googletagmanager.com/gtag/js?id=${escapeHtml(validGaId)}"></script>`
+      : "";
+  const gaAttrs = validGaId
+    ? ` data-gs-ga="${escapeHtml(validGaId)}" data-gs-ga-consent="${gaConsent}"`
+    : "";
+
+  const gscToken = extractVerificationContent(input.settings.verification?.gscTag);
+  const bingToken = extractVerificationContent(input.settings.verification?.bing);
+  const verificationMeta = [
+    gscToken ? `<meta name="google-site-verification" content="${escapeHtml(gscToken)}">` : "",
+    bingToken ? `<meta name="msvalidate.01" content="${escapeHtml(bingToken)}">` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const twitterRaw = input.settings.seo?.twitterHandle?.trim() ?? "";
+  const twitterHandle = twitterRaw ? (twitterRaw.startsWith("@") ? twitterRaw : `@${twitterRaw}`) : "";
+  const ogMeta = [
+    `<meta property="og:type" content="website">`,
+    `<meta property="og:title" content="${title}">`,
+    `<meta property="og:description" content="${desc}">`,
+    `<meta property="og:url" content="${escapeHtml(input.canonical)}">`,
+    `<meta property="og:site_name" content="${escapeHtml(input.settings.seo?.title || input.settings.businessName)}">`,
+    `<meta name="twitter:card" content="summary">`,
+    twitterHandle ? `<meta name="twitter:site" content="${escapeHtml(twitterHandle)}">` : "",
+    input.settings.themeColor
+      ? `<meta name="theme-color" content="${escapeHtml(input.settings.themeColor)}">`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   const rhythm = input.settings.theme?.design?.rhythm ?? "even";
   const headerStyle = input.settings.theme?.header?.style ?? "classic";
@@ -1583,14 +1759,16 @@ export function renderHtml(input: {
 <title>${title}</title>
 <meta name="description" content="${desc}">
 <link rel="canonical" href="${escapeHtml(input.canonical)}">
+${ogMeta}
+${verificationMeta}
 ${fontsUrl ? `<link rel="stylesheet" href="${escapeHtml(fontsUrl)}">` : ""}
 ${input.page.noindex ? '<meta name="robots" content="noindex">' : ""}
-<style data-gs="1">${css}</style>${scriptTag}
+<style data-gs="1">${css}</style>${gaHeadTag}${scriptTag}
 </head>
 <body>
 <div class="gs-root" data-gs-rhythm="${escapeHtml(String(rhythm))}"${templateAttr} data-gs-plugins="${escapeHtml(activePlugins.join(","))}" data-gs-page="${escapeHtml(
     input.pagePath,
-  )}" style="${cssVarsInline(input.settings.theme)}">
+  )}"${gaAttrs} style="${cssVarsInline(input.settings.theme)}">
 <header class="gs-header" data-gs-header="${escapeHtml(String(headerStyle))}"><div class="gs-container gs-header-inner"><a class="gs-brand" href="/">${
     input.logoUrl
       ? `<img src="${escapeHtml(input.logoUrl)}" alt="${escapeHtml(input.settings.businessName)}" style="height:32px;width:auto">`
@@ -1609,7 +1787,7 @@ ${input.page.noindex ? '<meta name="robots" content="noindex">' : ""}
 <main>${blocksHtml}${autoInlinePluginsHtml.join("")}</main>${overlayPluginsHtml.join("")}
 <footer class="gs-footer"><div class="gs-container"><div class="gs-grid"><div><p style="font-weight:700;margin:0 0 6px">${escapeHtml(
     input.settings.businessName,
-  )}</p>${footerMetaParts.join("")}</div>${
+  )}</p>${footerMetaParts.join("")}${footerSocialsHtml}</div>${
     navHtml ? `<div style="display:flex;flex-direction:column;gap:6px">${navHtml}</div>` : ""
   }</div>${
     input.settings.showWatermark
@@ -1645,13 +1823,26 @@ export function buildSite(input: BuildSiteInput): {
     size: scriptBytes.byteLength,
   };
 
+  const extForMime = (mime: string): string => {
+    const m = mime.toLowerCase();
+    if (m.includes("video/mp4") || m.includes("mp4")) return "mp4";
+    if (m.includes("video/webm") || m.includes("webm")) return "webm";
+    if (m.includes("video/quicktime") || m.includes("quicktime")) return "mov";
+    if (m.includes("video/ogg")) return "ogv";
+    if (m.includes("svg")) return "svg";
+    if (m.includes("png")) return "png";
+    if (m.includes("jpeg") || m.includes("jpg")) return "jpg";
+    return "webp";
+  };
+
   const imageMap = new Map<string, { src: string; alt?: string }>();
   for (const img of input.images ?? []) {
-    const ext = (img.mime || img.contentType || "image/webp").includes("png") ? "png" : "webp";
+    const mime = img.mime || img.contentType || "image/webp";
+    const ext = extForMime(mime);
     const filePath = `media/${img.id}.${ext}`;
     files[filePath] = {
       body: img.bytes,
-      contentType: img.mime || img.contentType || "image/webp",
+      contentType: mime,
       size: img.bytes.byteLength,
     };
     imageMap.set(img.id, { src: `/${filePath}`, alt: img.alt ?? "" });

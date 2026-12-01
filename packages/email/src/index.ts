@@ -1,5 +1,5 @@
 export type EmailStream = "transactional" | "billing" | "marketing";
-export type EmailTransport = "resend" | "ses" | "smtp" | "console" | "memory";
+export type EmailTransport = "resend" | "worker" | "ses" | "smtp" | "console" | "memory";
 
 export type EmailMessage = {
   to: string;
@@ -131,7 +131,7 @@ export function readTransport(): EmailTransport | null {
   const raw = (process.env.EMAIL_PROVIDER ?? process.env.EMAIL_TRANSPORT ?? "")
     .trim()
     .toLowerCase();
-  if (raw === "resend" || raw === "ses" || raw === "smtp" || raw === "console" || raw === "memory") {
+  if (raw === "resend" || raw === "worker" || raw === "ses" || raw === "smtp" || raw === "console" || raw === "memory") {
     cachedTransport = raw;
     return raw;
   }
@@ -209,6 +209,102 @@ export class ResendSender implements EmailSender {
   }
 }
 
+function resolveWorkerOrigin(): string {
+  const explicit = (process.env.AI_WORKER_URL || process.env.API_ORIGIN || "")
+    .trim()
+    .replace(/\/+$/, "");
+  if (explicit) return explicit;
+  const workerSecret = (process.env.WORKER_SHARED_SECRET ?? "").trim();
+  const appOrigin = (process.env.APP_ORIGIN || process.env.NEXT_PUBLIC_SITE_URL || "").trim();
+  if (workerSecret && /(?:^|\/\/)(?:www\.)?get-on\.tech(?:\/|$)/i.test(appOrigin)) {
+    return "https://api.get-on.tech";
+  }
+  return "";
+}
+
+async function sha256HexString(input: string): Promise<string> {
+  const data = new TextEncoder().encode(input);
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+async function hmacHex(secret: string, canonical: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(canonical));
+  return Array.from(new Uint8Array(sig))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+export class ApiWorkerSender implements EmailSender {
+  private readonly workerUrl: string;
+  private readonly sharedSecret: string;
+
+  constructor(options: { workerUrl?: string; sharedSecret?: string } = {}) {
+    this.workerUrl = (options.workerUrl ?? resolveWorkerOrigin()).replace(/\/$/, "");
+    this.sharedSecret = (options.sharedSecret ?? process.env.WORKER_SHARED_SECRET ?? "").trim();
+  }
+
+  async send(message: EmailMessage): Promise<EmailSendResult> {
+    const stream = message.stream ?? streamForKind(message.kind);
+    const streamConfig = EMAIL_STREAMS[stream];
+    const targetUrl = `${this.workerUrl}/email/send`;
+    const workerHost = new URL(targetUrl).host;
+    const rawBody = JSON.stringify({
+      to: message.to,
+      subject: message.subject,
+      html: message.html,
+      text: message.text,
+      replyTo: message.replyTo ?? streamConfig.replyTo,
+      kind: message.kind,
+      stream,
+    });
+    const ts = String(Date.now());
+    const bodyHash = await sha256HexString(rawBody);
+    const sig = await hmacHex(this.sharedSecret, `${ts}\n${workerHost}\n\n${bodyHash}`);
+
+    const response = await fetch(targetUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-gs-host": workerHost,
+        "x-gs-ip": "",
+        "x-gs-ts": ts,
+        "x-gs-sig": sig,
+      },
+      body: rawBody,
+    });
+
+    if (response.status === 429) {
+      const err = new Error("Too many requests") as Error & { name: string; statusCode: number };
+      err.name = "TooManyRequestsException";
+      err.statusCode = 429;
+      throw err;
+    }
+
+    if (!response.ok) {
+      const err = new Error(`Worker email HTTP ${response.status}`) as Error & {
+        name: string;
+        statusCode: number;
+      };
+      err.name = response.status >= 500 ? "WorkerEmailServerError" : "WorkerEmailError";
+      err.statusCode = response.status;
+      throw err;
+    }
+
+    const payload = (await response.json()) as { id?: string };
+    return { id: String(payload.id ?? `worker_${Date.now()}`) };
+  }
+}
+
 export const memorySender: EmailSender & { messages: EmailMessage[] } = {
   messages: [],
   async send(message: EmailMessage): Promise<EmailSendResult> {
@@ -222,10 +318,27 @@ export function getSender(
   override?: EmailTransport | null,
 ): EmailSender {
   const transport = transportForMessage(message, override);
-  if (transport === "resend" && process.env.RESEND_API_KEY) {
-    return new ResendSender();
+  const workerUrl = resolveWorkerOrigin();
+  const workerSecret = (process.env.WORKER_SHARED_SECRET ?? "").trim();
+
+  if (transport === "worker" && workerUrl && workerSecret) {
+    return new ApiWorkerSender({ workerUrl, sharedSecret: workerSecret });
   }
-  if (transport === "memory" || !process.env.RESEND_API_KEY) {
+  if (transport === "resend") {
+    if (process.env.RESEND_API_KEY) {
+      return new ResendSender();
+    }
+    if (workerUrl && workerSecret) {
+      return new ApiWorkerSender({ workerUrl, sharedSecret: workerSecret });
+    }
+  }
+  if (transport === "memory") {
+    return memorySender;
+  }
+  if (workerUrl && workerSecret && !process.env.RESEND_API_KEY && transport !== "console") {
+    return new ApiWorkerSender({ workerUrl, sharedSecret: workerSecret });
+  }
+  if (!process.env.RESEND_API_KEY && transport !== "console") {
     return memorySender;
   }
   return {

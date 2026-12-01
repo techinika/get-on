@@ -55,6 +55,7 @@ export type SourceSettings = {
   verification?: unknown;
   maintenance?: unknown;
   custom_404?: unknown;
+  ga?: unknown;
 };
 
 export type SourcePage = {
@@ -146,6 +147,8 @@ export function parseTheme(value: unknown): Theme {
     const fonts = record(theme.fonts);
     const buttons = record(theme.buttons);
     const cards = record(theme.cards);
+    const header = record(theme.header);
+    const design = record(theme.design);
     return {
       version: 2,
       colors: hasColors
@@ -170,6 +173,22 @@ export function parseTheme(value: unknown): Theme {
         scale: SCALES.has(String(fonts.scale))
           ? (fonts.scale as NonNullable<Theme["fonts"]>["scale"])
           : "comfortable",
+      },
+      header:
+        typeof header.style === "string" && header.style.trim()
+          ? { style: header.style.trim() }
+          : undefined,
+      design: {
+        rhythm:
+          design.rhythm === "alternate" ||
+          design.rhythm === "tinted" ||
+          design.rhythm === "bold" ||
+          design.rhythm === "even"
+            ? design.rhythm
+            : "even",
+        buttonShape: BUTTON_SHAPES.has(String(design.buttonShape ?? buttons.shape))
+          ? ((design.buttonShape ?? buttons.shape) as "square" | "soft" | "round" | "pill")
+          : "soft",
       },
       buttons: {
         shape: BUTTON_SHAPES.has(String(buttons.shape))
@@ -243,6 +262,7 @@ export function usedImageIds(pages: SourcePage[]): Set<string> {
     for (const [key, child] of Object.entries(value)) {
       if (
         (key === "imageId" ||
+          key === "videoId" ||
           key === "photoId" ||
           key === "posterId" ||
           key === "beforeId" ||
@@ -374,6 +394,16 @@ export function buildSiteInput(args: BuildInputArgs): BuildSiteInput {
       bing?: string;
     },
     customNotFound: customNotFound(settings.custom_404),
+    ga: (() => {
+      const row = record(settings.ga);
+      const id = text(typeof row.measurementId === "string" ? row.measurementId : undefined);
+      if (!row.enabled || !id) return null;
+      return {
+        enabled: true,
+        measurementId: id.toUpperCase(),
+        consent: row.consent === "all" ? ("all" as const) : ("ask" as const),
+      };
+    })(),
     showWatermark: settings.show_watermark !== false,
     plan: args.planId,
   };

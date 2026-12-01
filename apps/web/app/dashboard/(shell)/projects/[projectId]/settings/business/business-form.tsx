@@ -51,7 +51,13 @@ export function BusinessForm({ projectId, initial = {} }: { projectId: string; i
 
   return (
     <AppCard className="max-w-[760px] p-6">
-      <form action={onSubmit} className="flex flex-col gap-5">
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void onSubmit(new FormData(event.currentTarget));
+        }}
+        className="flex flex-col gap-5"
+      >
         <div className="flex flex-col gap-2">
           <Label htmlFor="name">Business name</Label>
           <Input id="name" name="name" placeholder="Your business name" defaultValue={initial.name || ""} maxLength={60} />

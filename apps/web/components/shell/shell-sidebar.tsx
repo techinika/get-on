@@ -192,7 +192,7 @@ export function ShellSidebar({
     { key: "overview", label: "Overview", icon: LayoutDashboard, href: base },
     { key: "visitors", label: "Visitors", icon: BarChart3, href: `${base}/visitors` },
     { key: "pages", label: "Pages", icon: FileText, href: `${base}/pages` },
-    { key: "pictures", label: "Pictures", icon: ImageIcon, href: `${base}/images` },
+    { key: "pictures", label: "Assets", icon: ImageIcon, href: `${base}/assets` },
     { key: "templates", label: "Templates", icon: LayoutTemplate, href: `${base}/templates` },
     { key: "plugins", label: "Plugins", icon: Puzzle, href: `${base}/plugins` },
   ];
@@ -220,7 +220,7 @@ export function ShellSidebar({
     router.prefetch(projectBase);
     router.prefetch(`${projectBase}/visitors`);
     router.prefetch(`${projectBase}/pages`);
-    router.prefetch(`${projectBase}/images`);
+    router.prefetch(`${projectBase}/assets`);
     router.prefetch(`${projectBase}/plugins`);
     if (project?.contactEnabled) router.prefetch(`${projectBase}/messages`);
   }, [projectId, project?.contactEnabled, router]);
@@ -231,7 +231,18 @@ export function ShellSidebar({
     if (!href) return false;
     // The overview and the websites index are roots, so they must match
     // exactly. Otherwise every child route would keep them highlighted.
-    if (href === "/dashboard" || href === projectRoot) return pathname === href;
+    if (href === "/dashboard" || href === "/dashboard/team" || href === projectRoot) {
+      return pathname === href;
+    }
+    if (projectRoot && href === `${projectRoot}/assets`) {
+      const legacy = `${projectRoot}/images`;
+      return (
+        pathname === href ||
+        pathname.startsWith(`${href}/`) ||
+        pathname === legacy ||
+        pathname.startsWith(`${legacy}/`)
+      );
+    }
     return pathname === href || pathname.startsWith(`${href}/`);
   }
 

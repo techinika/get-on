@@ -66,5 +66,47 @@ export async function enqueueEmail(input: EnqueueEmailInput): Promise<EnqueueEma
   if (data === null || data === undefined) {
     return { ok: true, id: null, deduped: true };
   }
+
+  const isImmediate =
+    !input.scheduledFor || new Date(input.scheduledFor).getTime() <= Date.now() + 5_000;
+  if (isImmediate && process.env.NODE_ENV !== "test") {
+    void triggerImmediateOutboxFlush().catch(() => undefined);
+  }
   return { ok: true, id: String(data), deduped: false };
+}
+
+function workerOrigin(): string {
+  const explicit = (process.env.AI_WORKER_URL || process.env.API_ORIGIN || "")
+    .trim()
+    .replace(/\/+$/, "");
+  if (explicit) return explicit;
+  const workerSecret = (process.env.WORKER_SHARED_SECRET ?? "").trim();
+  const appOrigin = (process.env.APP_ORIGIN || process.env.NEXT_PUBLIC_SITE_URL || "").trim();
+  if (workerSecret && /(?:^|\/\/)(?:www\.)?get-on\.tech(?:\/|$)/i.test(appOrigin)) {
+    return "https://api.get-on.tech";
+  }
+  return "";
+}
+
+async function triggerImmediateOutboxFlush(): Promise<void> {
+  const url = workerOrigin();
+  const cronSecret = (process.env.CRON_SECRET || process.env.JOBS_SECRET || "").trim();
+  if (url && cronSecret) {
+    try {
+      const res = await fetch(`${url}/queues/enqueue`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${cronSecret}`,
+        },
+        body: JSON.stringify({ jobs: ["email.outbox"], async: true }),
+        signal: AbortSignal.timeout(4000),
+      });
+      if (res.ok) return;
+    } catch {
+      // Fall back to direct in-process flush below
+    }
+  }
+  const { processNotificationOutbox } = await import("@/lib/email/outbox");
+  await processNotificationOutbox(10);
 }

@@ -305,9 +305,31 @@ function emptyResult(
   };
 }
 
+function candidateZoneDomains(rootDomain: string | undefined, hostnames: string[]): string[] {
+  const candidates: string[] = [];
+  const pushDomain = (domain: string) => {
+    const clean = domain.trim().toLowerCase().replace(/\.+$/, "");
+    if (!clean || candidates.includes(clean)) return;
+    candidates.push(clean);
+  };
+
+  if (rootDomain) pushDomain(rootDomain);
+  for (const host of hostnames) {
+    const cleanHost = host.trim().toLowerCase().replace(/\.+$/, "");
+    if (!cleanHost) continue;
+    const parts = cleanHost.split(".");
+    for (let i = 0; i <= Math.max(0, parts.length - 2); i += 1) {
+      pushDomain(parts.slice(i).join("."));
+    }
+  }
+  if (candidates.length === 0) pushDomain("get-on.tech");
+  return candidates;
+}
+
 export async function resolveCloudflareZoneId(input: {
   apiToken: string;
   rootDomain?: string;
+  hostnames?: string[];
   explicitZoneId?: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
@@ -315,39 +337,83 @@ export async function resolveCloudflareZoneId(input: {
   const explicit = (input.explicitZoneId ?? "").trim();
   if (explicit) return explicit;
 
-  const zoneDomain = (input.rootDomain ?? "get-on.tech").trim().toLowerCase();
-  if (!zoneDomain) return null;
-
-  const cached = zoneIdCache.get(zoneDomain);
+  const hostnames = normalizeAnalyticsHostnames(input.hostnames ?? []);
+  const domains = candidateZoneDomains(input.rootDomain, hostnames);
+  const cacheKey = domains.join(",");
+  const cached = zoneIdCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return cached.id;
   }
 
   const fetchImpl = input.fetchImpl ?? fetch;
+  const headers = {
+    Authorization: `Bearer ${input.apiToken}`,
+    "Content-Type": "application/json",
+  };
+
   try {
-    const res = await fetchImpl(
-      `https://api.cloudflare.com/client/v4/zones?name=${encodeURIComponent(zoneDomain)}&status=active&per_page=1`,
+    for (const domain of domains) {
+      const domainCached = zoneIdCache.get(domain);
+      if (domainCached && domainCached.expiresAt > Date.now()) {
+        zoneIdCache.set(cacheKey, domainCached);
+        return domainCached.id;
+      }
+      const res = await fetchImpl(
+        `https://api.cloudflare.com/client/v4/zones?name=${encodeURIComponent(domain)}&status=active&per_page=1`,
+        {
+          method: "GET",
+          headers,
+          signal: AbortSignal.timeout(input.timeoutMs ?? 8000),
+        },
+      );
+      if (!res.ok) continue;
+      const json = (await res.json().catch(() => null)) as {
+        success?: boolean;
+        result?: Array<{ id?: string; name?: string }>;
+      } | null;
+      const zoneId = json?.success !== false ? json?.result?.[0]?.id?.trim() : undefined;
+      if (zoneId) {
+        const entry = { id: zoneId, expiresAt: Date.now() + ZONE_CACHE_TTL_MS };
+        zoneIdCache.set(domain, entry);
+        zoneIdCache.set(cacheKey, entry);
+        return zoneId;
+      }
+    }
+
+    // Fallback: token scoped to specific zone(s) without exact domain query match
+    const listRes = await fetchImpl(
+      "https://api.cloudflare.com/client/v4/zones?status=active&per_page=50",
       {
         method: "GET",
-        headers: {
-          Authorization: `Bearer ${input.apiToken}`,
-          "Content-Type": "application/json",
-        },
+        headers,
         signal: AbortSignal.timeout(input.timeoutMs ?? 8000),
       },
     );
-    if (!res.ok) return null;
-    const json = (await res.json().catch(() => null)) as {
+    if (!listRes.ok) return null;
+    const listJson = (await listRes.json().catch(() => null)) as {
       success?: boolean;
-      result?: Array<{ id?: string }>;
+      result?: Array<{ id?: string; name?: string }>;
     } | null;
-    const zoneId = json?.success !== false ? json?.result?.[0]?.id?.trim() : undefined;
-    if (!zoneId) return null;
-    zoneIdCache.set(zoneDomain, {
-      id: zoneId,
-      expiresAt: Date.now() + ZONE_CACHE_TTL_MS,
-    });
-    return zoneId;
+    const zones = listJson?.success !== false ? (listJson?.result ?? []) : [];
+    const matched = zones
+      .filter((z) => {
+        const zName = (z.name ?? "").trim().toLowerCase();
+        return Boolean(
+          z.id &&
+            zName &&
+            (domains.includes(zName) ||
+              hostnames.some((h) => h === zName || h.endsWith(`.${zName}`))),
+        );
+      })
+      .sort((a, b) => (b.name?.length ?? 0) - (a.name?.length ?? 0))[0];
+
+    const resolved =
+      matched?.id?.trim() || (zones.length === 1 ? zones[0]?.id?.trim() : undefined);
+    if (!resolved) return null;
+
+    const entry = { id: resolved, expiresAt: Date.now() + ZONE_CACHE_TTL_MS };
+    zoneIdCache.set(cacheKey, entry);
+    return resolved;
   } catch {
     return null;
   }
@@ -515,6 +581,7 @@ export async function fetchCloudflareSiteAnalytics(
     apiToken,
     explicitZoneId: input.zoneId,
     rootDomain: input.rootDomain,
+    hostnames,
     fetchImpl,
     timeoutMs: Math.min(timeoutMs, 6_000),
   });
@@ -576,24 +643,80 @@ export async function fetchCloudflareSiteAnalytics(
     edgeResponseContentTypeName: "html",
   };
 
-  let response: Response;
-  try {
-    response = await fetchImpl("https://api.cloudflare.com/client/v4/graphql", {
+  async function postGraphql(
+    query: string,
+    variables: Record<string, unknown>,
+  ): Promise<{
+    ok: boolean;
+    status: number;
+    payload: {
+      data?: { viewer?: { zones?: GraphqlZoneNode[] } };
+      errors?: Array<{ message?: string; extensions?: { code?: string } }>;
+    } | null;
+  }> {
+    const res = await fetchImpl("https://api.cloudflare.com/client/v4/graphql", {
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiToken}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        query: SITE_VISITOR_GRAPHQL,
-        variables: {
-          zoneTag: zoneId,
-          filter,
-          dailyFilter,
-        },
-      }),
+      body: JSON.stringify({ query, variables }),
       signal: AbortSignal.timeout(timeoutMs),
     });
+    const body = (await res.json().catch(() => null)) as {
+      data?: { viewer?: { zones?: GraphqlZoneNode[] } };
+      errors?: Array<{ message?: string; extensions?: { code?: string } }>;
+    } | null;
+    return {
+      ok: res.ok && !(body?.errors && body.errors.length > 0),
+      status: res.status,
+      payload: body,
+    };
+  }
+
+  let responseStatus = 200;
+  let payload: {
+    data?: { viewer?: { zones?: GraphqlZoneNode[] } };
+    errors?: Array<{ message?: string; extensions?: { code?: string } }>;
+  } | null = null;
+  let queryOk = false;
+
+  try {
+    const primary = await postGraphql(SITE_VISITOR_GRAPHQL, {
+      zoneTag: zoneId,
+      filter,
+      dailyFilter,
+    });
+    responseStatus = primary.status;
+    payload = primary.payload;
+    queryOk = primary.ok;
+
+    if (!queryOk) {
+      const firstMsg = payload?.errors?.[0]?.message ?? `HTTP ${responseStatus}`;
+      const lower = firstMsg.toLowerCase();
+      const isAuth =
+        responseStatus === 401 ||
+        responseStatus === 403 ||
+        lower.includes("not authorized") ||
+        lower.includes("authentication") ||
+        lower.includes("does not have access");
+
+      if (!isAuth && cfSpanDays > 7) {
+        // Free plans or scoped analytics tokens sometimes restrict adaptive group queries to 7 days
+        const sevenDayStart = shiftUtcDays(cfEndExclusive, -7);
+        const clampedFilter = { ...filter, datetime_geq: sevenDayStart.toISOString() };
+        const clamped = await postGraphql(SITE_VISITOR_GRAPHQL, {
+          zoneTag: zoneId,
+          filter: clampedFilter,
+          dailyFilter: clampedFilter,
+        });
+        if (clamped.ok) {
+          responseStatus = clamped.status;
+          payload = clamped.payload;
+          queryOk = true;
+        }
+      }
+    }
   } catch {
     return emptyResult(
       range,
@@ -607,17 +730,12 @@ export async function fetchCloudflareSiteAnalytics(
     );
   }
 
-  const payload = (await response.json().catch(() => null)) as {
-    data?: { viewer?: { zones?: GraphqlZoneNode[] } };
-    errors?: Array<{ message?: string; extensions?: { code?: string } }>;
-  } | null;
-
-  if (!response.ok || (payload?.errors && payload.errors.length > 0)) {
-    const firstMsg = payload?.errors?.[0]?.message ?? `HTTP ${response.status}`;
+  if (!queryOk) {
+    const firstMsg = payload?.errors?.[0]?.message ?? `HTTP ${responseStatus}`;
     const lower = firstMsg.toLowerCase();
     const isAuth =
-      response.status === 401 ||
-      response.status === 403 ||
+      responseStatus === 401 ||
+      responseStatus === 403 ||
       lower.includes("not authorized") ||
       lower.includes("authentication") ||
       lower.includes("does not have access");

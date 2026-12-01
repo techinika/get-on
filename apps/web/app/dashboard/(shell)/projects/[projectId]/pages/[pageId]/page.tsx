@@ -31,26 +31,39 @@ export default async function PageEditorPage({ params }: Params) {
         .maybeSingle(),
       supabase
         .from("pages")
-        .select("id, project_id, title, path, blocks, revision")
+        .select("id, project_id, title, path, blocks, revision, show_in_menu")
         .eq("id", pageId)
         .eq("project_id", projectId)
         .maybeSingle(),
       supabase
         .from("project_settings")
-        .select("theme")
+        .select("theme, tagline, address_parts")
         .eq("project_id", projectId)
         .maybeSingle(),
     ]);
 
   const page = pageData as
-    | { id: string; project_id: string; title: string; path: string; blocks: unknown; revision?: number }
+    | {
+        id: string;
+        project_id: string;
+        title: string;
+        path: string;
+        blocks: unknown;
+        revision?: number;
+        show_in_menu?: boolean | null;
+      }
     | null;
   if (!page || !project) {
     notFound();
   }
 
   const content = migrateContent(page.blocks);
-  const theme = parseTheme((settingsRow as { theme?: unknown } | null)?.theme);
+  const settingsRecord = (settingsRow as {
+    theme?: unknown;
+    tagline?: string | null;
+    address_parts?: Record<string, unknown> | null;
+  } | null) ?? null;
+  const theme = parseTheme(settingsRecord?.theme);
   const projectSettings =
     project.settings && typeof project.settings === "object"
       ? (project.settings as Record<string, unknown>)
@@ -58,6 +71,20 @@ export default async function PageEditorPage({ params }: Params) {
   const contact = projectSettings.contact as
     | { phone?: string; email?: string; address?: string }
     | undefined;
+  const addressParts =
+    settingsRecord?.address_parts && typeof settingsRecord.address_parts === "object"
+      ? settingsRecord.address_parts
+      : null;
+  const formattedAddressParts = addressParts
+    ? [addressParts.street, addressParts.city, addressParts.region, addressParts.postal, addressParts.country]
+        .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+        .map((v) => v.trim())
+        .join(", ")
+    : undefined;
+  const resolvedAddress =
+    typeof contact?.address === "string" && contact.address.trim()
+      ? contact.address
+      : formattedAddressParts || undefined;
   const socialLinks = Array.isArray(projectSettings.socialLinks)
     ? (projectSettings.socialLinks as { network?: string; url?: string }[])
         .filter((link) => typeof link?.url === "string" && typeof link?.network === "string")
@@ -65,7 +92,12 @@ export default async function PageEditorPage({ params }: Params) {
     : undefined;
   const hours = typeof projectSettings.hours === "string" ? projectSettings.hours : undefined;
   const businessType = typeof projectSettings.businessType === "string" ? projectSettings.businessType : undefined;
-  const tagline = typeof projectSettings.tagline === "string" ? projectSettings.tagline : undefined;
+  const tagline =
+    typeof settingsRecord?.tagline === "string" && settingsRecord.tagline.trim()
+      ? settingsRecord.tagline
+      : typeof projectSettings.tagline === "string"
+        ? projectSettings.tagline
+        : undefined;
 
   const canEdit = Boolean(current && ["owner", "admin", "editor"].includes(current.team.role));
   if (editorV3Enabled() && canEdit) {
@@ -77,7 +109,7 @@ export default async function PageEditorPage({ params }: Params) {
         .order("position", { ascending: true }),
       supabase
         .from("media")
-        .select("id, path, width, height, alt")
+        .select("id, path, mime, width, height, alt")
         .eq("project_id", projectId)
         .is("deleted_at", null),
     ]);
@@ -88,7 +120,7 @@ export default async function PageEditorPage({ params }: Params) {
         label: String(item.title),
         href: item.is_homepage || item.path === "" ? "/" : `/${String(item.path).replace(/^\//, "")}`,
       }));
-    const media: Array<[string, { src: string; width?: number; height?: number; alt?: string }]> = (
+    const media: Array<[string, { src: string; width?: number; height?: number; alt?: string; mime?: string | null }]> = (
       mediaData ?? []
     ).map((item) => [
       String(item.id),
@@ -97,6 +129,7 @@ export default async function PageEditorPage({ params }: Params) {
         width: item.width ? Number(item.width) : undefined,
         height: item.height ? Number(item.height) : undefined,
         alt: item.alt ? String(item.alt) : undefined,
+        mime: item.mime ? String(item.mime) : null,
       },
     ]);
     for (const [id, image] of builtinImageMap()) media.push([id, image]);
@@ -106,6 +139,7 @@ export default async function PageEditorPage({ params }: Params) {
         projectId={projectId}
         pageId={pageId}
         title={page.title}
+        initialShowInMenu={page.show_in_menu !== false}
         initialContent={migrateV4ToV5(page.blocks)}
         revision={Number(page.revision ?? 0)}
         theme={theme}
@@ -115,7 +149,7 @@ export default async function PageEditorPage({ params }: Params) {
           businessType,
           phone: typeof contact?.phone === "string" ? contact.phone : undefined,
           email: typeof contact?.email === "string" ? contact.email : undefined,
-          address: typeof contact?.address === "string" ? contact.address : undefined,
+          address: resolvedAddress,
           hours,
           socialLinks,
         }}

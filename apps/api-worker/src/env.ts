@@ -84,6 +84,9 @@ export interface ApiWorkerEnv {
   CF_API_TOKEN_DOMAINS?: string;
   CLOUDFLARE_ZONE_ID?: string;
   CF_SAAS_ZONE_ID?: string;
+  RESEND_API_KEY?: string;
+  EMAIL_RELAY_URL?: string;
+  EMAIL_RELAY_SECRET?: string;
   AI?: AiBindingLike;
   JOBS_QUEUE?: QueueLike<JobMessageBody>;
   SITES_KV?: KvNamespaceLike;

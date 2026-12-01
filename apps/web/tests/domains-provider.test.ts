@@ -214,7 +214,7 @@ describe("cloudflare hostname provider", () => {
     });
   });
 
-  it("checks the fallback origin", async () => {
+  it("checks the fallback origin and optional worker routes", async () => {
     const fetch = vi.fn(async () =>
       new Response(
         JSON.stringify({ success: true, result: { status: "active" } }),
@@ -226,6 +226,50 @@ describe("cloudflare hostname provider", () => {
       sleep: async () => {},
     });
     await expect(provider.checkSetup()).resolves.toEqual({ ok: true, problems: [] });
+
+    const missingCatchAllFetch = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).includes("/workers/routes")) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            result: [{ id: "r1", pattern: "*.get-on.tech/*", script: "get-on-sites" }],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({ success: true, result: { status: "active", origin: "customers.get-on.tech" } }),
+        { status: 200 },
+      );
+    });
+    const missingProvider = new CloudflareHostnameProvider(cloudflareConfig, {
+      fetch: missingCatchAllFetch as typeof globalThis.fetch,
+      sleep: async () => {},
+    });
+    const setupMissing = await missingProvider.checkSetup();
+    expect(setupMissing.ok).toBe(false);
+    expect(setupMissing.problems[0]).toContain("*/*");
+
+    const okCatchAllFetch = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).includes("/workers/routes")) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            result: [{ id: "r1", pattern: "*/*", script: "get-on-sites" }],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({ success: true, result: { status: "active" } }),
+        { status: 200 },
+      );
+    });
+    const okProvider = new CloudflareHostnameProvider(cloudflareConfig, {
+      fetch: okCatchAllFetch as typeof globalThis.fetch,
+      sleep: async () => {},
+    });
+    await expect(okProvider.checkSetup()).resolves.toEqual({ ok: true, problems: [] });
   });
 
   it("omits ownershipTxt when Cloudflare clears the verification value", async () => {

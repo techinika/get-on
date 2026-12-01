@@ -49,9 +49,11 @@ export async function applyTemplateAction(
     return { ok: false, message: MESSAGES[result.error] ?? "Something went wrong. Please try again." };
   }
 
+  revalidatePath(`/dashboard/projects/${projectId}`, "layout");
   revalidatePath(`/dashboard/projects/${projectId}`);
   revalidatePath(`/dashboard/projects/${projectId}/pages`);
   revalidatePath(`/dashboard/projects/${projectId}/templates`);
+  revalidatePath("/dashboard/templates");
   return { ok: true, homePageId: result.homePageId, pages: result.pageCount };
 }
 
@@ -71,9 +73,11 @@ export async function restoreTemplateAction(projectId: string): Promise<Template
     return { ok: false, message: MESSAGES[result.error] ?? "Something went wrong. Please try again." };
   }
 
+  revalidatePath(`/dashboard/projects/${projectId}`, "layout");
   revalidatePath(`/dashboard/projects/${projectId}`);
   revalidatePath(`/dashboard/projects/${projectId}/pages`);
   revalidatePath(`/dashboard/projects/${projectId}/templates`);
+  revalidatePath("/dashboard/templates");
   return { ok: true, homePageId: result.homePageId, pages: 0 };
 }
 
@@ -83,9 +87,11 @@ export async function fillTemplateTextAction(
 ): Promise<TemplateFillActionResult> {
   const result = await fillTemplateTextWithAi({ projectId, notes });
   if (result.ok) {
+    revalidatePath(`/dashboard/projects/${projectId}`, "layout");
     revalidatePath(`/dashboard/projects/${projectId}`);
     revalidatePath(`/dashboard/projects/${projectId}/pages`);
     revalidatePath(`/dashboard/projects/${projectId}/templates`);
+    revalidatePath("/dashboard/templates");
   }
   return result;
 }

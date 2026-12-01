@@ -32,7 +32,7 @@ export default async function PagesPage({ params }: Params) {
   const [{ data: rows }, { data: livePublish }] = await Promise.all([
     supabase
       .from("pages")
-      .select("id, project_id, title, path, position, is_homepage, blocks, created_at, updated_at")
+      .select("id, project_id, title, path, position, is_homepage, show_in_menu, blocks, created_at, updated_at")
       .eq("project_id", projectId)
       .order("position", { ascending: true }),
     supabase

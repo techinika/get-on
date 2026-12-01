@@ -244,4 +244,79 @@ describe("buildSevenDayVisitorTrend & buildVisitorTrendSeries", () => {
     ]);
     expect(series.map((p) => p.visitors)).toEqual([4, 0, 12, 0]);
   });
+
+  it("resolves Cloudflare zone id via active zone suffix fallback for custom domains", async () => {
+    const { resolveCloudflareZoneId } = await import("@get-on/site-server");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ success: true, result: [] }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ success: true, result: [] }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            result: [{ id: "zone_custom_1", name: "ubuhanga.tech" }],
+          }),
+          { status: 200 },
+        ),
+      );
+
+    const zoneId = await resolveCloudflareZoneId({
+      apiToken: "cf_tok",
+      hostnames: ["geton.ubuhanga.tech"],
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    expect(zoneId).toBe("zone_custom_1");
+  });
+
+  it("retries with a 7-day window when Cloudflare rejects a wider date range", async () => {
+    const { fetchCloudflareSiteAnalytics } = await import("@get-on/site-server");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: null,
+            errors: [{ message: "Time range exceeds maximum allowed retention" }],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: {
+              viewer: {
+                zones: [
+                  {
+                    daily: [{ dimensions: { date: "2026-11-25" }, sum: { visits: 8 }, count: 14 }],
+                    countries: [],
+                    referrers: [],
+                    paths: [],
+                    devices: [],
+                  },
+                ],
+              },
+            },
+          }),
+          { status: 200 },
+        ),
+      );
+
+    const result = await fetchCloudflareSiteAnalytics({
+      apiToken: "cf_tok",
+      zoneId: "zone_123",
+      hostnames: ["demo.get-on.tech"],
+      range: "90d",
+      now: new Date("2026-11-26T12:00:00Z"),
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    expect(result.ok).toBe(true);
+    expect(result.retentionLimited).toBe(true);
+    expect(result.visitors).toBe(8);
+  });
 });

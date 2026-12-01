@@ -33,6 +33,7 @@ export async function PATCH(request: Request, { params }: Params) {
     title?: string;
     path?: string;
     isHomepage?: boolean;
+    showInMenu?: boolean;
     position?: number;
     blocks?: unknown[];
   } | null;
@@ -55,6 +56,9 @@ export async function PATCH(request: Request, { params }: Params) {
 
   if (typeof body.title === "string" && body.title.trim()) {
     updates.title = body.title.trim();
+  }
+  if (typeof body.showInMenu === "boolean") {
+    updates.show_in_menu = body.showInMenu;
   }
   if (typeof body.path === "string") {
     const path = slugify(body.path);

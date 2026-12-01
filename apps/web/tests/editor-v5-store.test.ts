@@ -127,7 +127,7 @@ describe("editor v5 store", () => {
     expect(useEditorStore.getState().content.root.children?.map((n) => n.id)).toEqual([first, second, section]);
   });
 
-  it("populates starter columns with text children and rejects invalid parent-child drops", () => {
+  it("populates starter columns, allows dropping into any container layer, and rejects drops into leaf blocks", () => {
     const columns = useEditorStore.getState().insert("columns")!;
     const colsInitial = findNode(useEditorStore.getState().content.root, columns);
     expect(colsInitial?.children).toHaveLength(2);
@@ -137,8 +137,13 @@ describe("editor v5 store", () => {
     const heading = useEditorStore.getState().insert("heading")!;
     useEditorStore.getState().move(heading, columns, 0);
     const colsNode = findNode(useEditorStore.getState().content.root, columns);
-    expect(colsNode?.children).toHaveLength(2);
-    expect(colsNode?.children?.some((c) => c.id === heading)).toBe(false);
+    expect(colsNode?.children).toHaveLength(3);
+    expect(colsNode?.children?.[0]?.id).toBe(heading);
+
+    const divider = useEditorStore.getState().insert("divider")!;
+    useEditorStore.getState().move(heading, divider, 0);
+    const divNode = findNode(useEditorStore.getState().content.root, divider);
+    expect(divNode?.children ?? []).toHaveLength(0);
     expect(useEditorStore.getState().lastError).toMatch(/cannot be moved/i);
   });
 

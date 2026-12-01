@@ -22,7 +22,7 @@ import { type PageContentV5, type Theme } from "@get-on/blocks";
 import type { RenderImage } from "@get-on/renderer";
 import { cn } from "@/lib/utils";
 import { selectPageDiagnostics, useEditorStore, type Device, type Zoom } from "@/lib/editor/v5-store";
-import { generateEditorPage, savePageContent } from "./actions";
+import { generateEditorPage, savePageContent, type EditorMediaItem } from "./actions";
 import { EditorCanvas, type CanvasBusiness } from "./canvas";
 import { LeftPanel } from "./left-panel";
 import { Inspector } from "./inspector";
@@ -44,6 +44,7 @@ export function EditorShell({
   projectId,
   pageId,
   title,
+  initialShowInMenu = true,
   initialContent,
   revision,
   theme,
@@ -56,6 +57,7 @@ export function EditorShell({
   projectId: string;
   pageId: string;
   title: string;
+  initialShowInMenu?: boolean;
   path: string;
   initialContent: PageContentV5;
   revision: number;
@@ -77,6 +79,17 @@ export function EditorShell({
   const canRedo = useEditorStore((state) => state.future.length > 0);
   const booted = React.useRef(false);
   const savingPromiseRef = React.useRef<Promise<boolean> | null>(null);
+  const [pageTitle, setPageTitle] = React.useState(title);
+  const [pagePath, setPagePath] = React.useState(path);
+  const [showInMenu, setShowInMenu] = React.useState(initialShowInMenu);
+  const [themeState, setThemeState] = React.useState<Theme>(theme);
+  const [businessState, setBusinessState] = React.useState<CanvasBusiness>(business);
+  const [mediaState, setMediaState] = React.useState<Array<[string, RenderImage]>>(media);
+  const [navState, setNavState] = React.useState(nav);
+  const [chromeFocus, setChromeFocus] = React.useState<{
+    area: "header" | "footer" | "site";
+    seq: number;
+  } | null>(null);
   const [aiOpen, setAiOpen] = React.useState(false);
   const [aiBrief, setAiBrief] = React.useState("");
   const [aiBusy, setAiBusy] = React.useState(false);
@@ -84,7 +97,53 @@ export function EditorShell({
   const [conflict, setConflict] = React.useState(false);
   const [navigatingTo, setNavigatingTo] = React.useState<string | null>(null);
 
-  const diagnostics = selectPageDiagnostics(content, path === "/");
+  const handleMediaUploaded = React.useCallback((item: EditorMediaItem) => {
+    setMediaState((prev) => {
+      const next = prev.filter(([id]) => id !== item.id);
+      return [
+        [
+          item.id,
+          {
+            src: item.src,
+            alt: item.alt,
+            width: item.width,
+            height: item.height,
+            mime: item.mime ?? null,
+          },
+        ],
+        ...next,
+      ];
+    });
+  }, []);
+
+  const handlePageBasicsUpdated = React.useCallback(
+    (patch: { title: string; path: string; showInMenu: boolean }) => {
+      setPageTitle(patch.title);
+      setPagePath(patch.path);
+      setShowInMenu(patch.showInMenu);
+      setNavState((prev) => {
+        const href = patch.path === "/" || patch.path === "" ? "/" : `/${patch.path.replace(/^\//, "")}`;
+        const exists = prev.some((item) => item.pageId === pageId);
+        if (!patch.showInMenu) {
+          return prev.filter((item) => item.pageId !== pageId);
+        }
+        if (exists) {
+          return prev.map((item) => (item.pageId === pageId ? { ...item, label: patch.title, href } : item));
+        }
+        return [...prev, { pageId, label: patch.title, href }];
+      });
+    },
+    [pageId],
+  );
+
+  const handleSelectChrome = React.useCallback((area: "header" | "footer") => {
+    const store = useEditorStore.getState();
+    store.select("page");
+    store.toggleRight(true);
+    setChromeFocus((prev) => ({ area, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
+
+  const diagnostics = selectPageDiagnostics(content, pagePath === "/");
   const diagnosticErrors = diagnostics.filter((item) => item.severity === "error").length;
 
   const saveNow = React.useCallback(async (): Promise<boolean> => {
@@ -293,7 +352,7 @@ export function EditorShell({
         </button>
         <span className="h-6 w-px shrink-0 bg-border" aria-hidden />
         <div className="min-w-0 max-w-[260px]">
-          <p className="truncate text-sm font-semibold text-text">{title}</p>
+          <p className="truncate text-sm font-semibold text-text">{pageTitle}</p>
           <p
             className={cn(
               "truncate text-[11px]",
@@ -441,21 +500,36 @@ export function EditorShell({
             </div>
             <EditorCanvas
               content={content}
-              theme={theme}
-              business={business}
-              media={media}
-              nav={nav}
+              theme={themeState}
+              business={businessState}
+              media={mediaState}
+              nav={navState}
               protect={protect}
-              reportHref={`/report-site?host=${encodeURIComponent(business.name)}`}
+              reportHref={`/report-site?host=${encodeURIComponent(businessState.name)}`}
+              onSelectChrome={handleSelectChrome}
             />
             <div className="flex min-h-8 items-center gap-2 border-t border-border px-3 text-[11px] text-text-muted">
               {mode === "preview"
                 ? "Preview mode. Switch to Edit to make changes."
-                : "Click anything on the page to edit it. Double-click any title or text to type directly on the page."}
+                : "Click any block, header, or footer on the page to edit it. Double-click headings or text to type directly."}
             </div>
           </div>
         </div>
-        <Inspector projectId={projectId} pageId={pageId} pagePath={path} navPages={nav} />
+        <Inspector
+          projectId={projectId}
+          pageId={pageId}
+          pageTitle={pageTitle}
+          pagePath={pagePath}
+          initialShowInMenu={showInMenu}
+          navPages={navState}
+          theme={themeState}
+          business={businessState}
+          chromeFocus={chromeFocus}
+          onMediaUploaded={handleMediaUploaded}
+          onPageBasicsUpdated={handlePageBasicsUpdated}
+          onThemeChange={setThemeState}
+          onBusinessChange={setBusinessState}
+        />
       </div>
 
       {conflict ? (

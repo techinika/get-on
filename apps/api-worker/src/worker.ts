@@ -15,6 +15,8 @@ import type {
 } from "./env.js";
 
 const DEFAULT_CRON_JOBS = [
+  "email.outbox",
+  "email.retry",
   "ai.monthly",
   "ai.expire",
   "ai.payloads",
@@ -26,7 +28,7 @@ const DEFAULT_CRON_JOBS = [
 ];
 
 const CRON_JOB_MAP: Record<string, string[]> = {
-  "*/5 * * * *": ["domains.verify", "domains.poll", "ai.payloads"],
+  "*/5 * * * *": ["email.outbox", "email.retry", "domains.verify", "domains.poll", "ai.payloads"],
   "0 * * * *": ["domains.health", "ai.expire"],
   "0 1 * * *": DEFAULT_CRON_JOBS,
 };
@@ -186,7 +188,12 @@ function extractNormalizedImage(value: unknown): string | null {
 }
 
 async function normalizeModelRunResult(rawResult: unknown): Promise<Record<string, unknown>> {
-  if (typeof ReadableStream !== "undefined" && rawResult instanceof ReadableStream) {
+  if (
+    (typeof ReadableStream !== "undefined" && rawResult instanceof ReadableStream) ||
+    (rawResult &&
+      typeof rawResult === "object" &&
+      typeof (rawResult as { getReader?: unknown }).getReader === "function")
+  ) {
     const bytes = await streamToBytes(rawResult as ReadableStream<Uint8Array>);
     return { result: { image: bytesToBase64(bytes) } };
   }
@@ -733,6 +740,140 @@ async function handleAnalyticsSite(
   return jsonResponse(200, analytics as unknown as Record<string, unknown>);
 }
 
+const EMAIL_FROM_BY_STREAM: Record<string, string> = {
+  transactional: "no-reply@mail.get-on.tech",
+  billing: "billing@mail.get-on.tech",
+  marketing: "no-reply@mail.get-on.tech",
+};
+
+async function deliverEmailPayload(
+  env: ApiWorkerEnv,
+  payload: Record<string, unknown>,
+): Promise<{ ok: boolean; status: number; id?: string; error?: string; retryable?: boolean }> {
+  const to = typeof payload.to === "string" ? payload.to.trim() : "";
+  const subject = typeof payload.subject === "string" ? payload.subject.trim() : "";
+  const html = typeof payload.html === "string" ? payload.html : "";
+  const text = typeof payload.text === "string" ? payload.text : "";
+  const kind = typeof payload.kind === "string" && payload.kind.trim() ? payload.kind.trim() : "transactional";
+  const stream =
+    typeof payload.stream === "string" && payload.stream in EMAIL_FROM_BY_STREAM
+      ? payload.stream
+      : kind.startsWith("billing_")
+        ? "billing"
+        : "transactional";
+  const replyTo = typeof payload.replyTo === "string" && payload.replyTo.trim()
+    ? payload.replyTo.trim()
+    : "team@get-on.tech";
+
+  if (!to || !subject || (!html && !text)) {
+    return { ok: false, status: 400, error: "INVALID_EMAIL_PAYLOAD", retryable: false };
+  }
+
+  const resendKey = (env.RESEND_API_KEY ?? "").trim();
+  if (resendKey) {
+    try {
+      const res = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          from: EMAIL_FROM_BY_STREAM[stream] ?? EMAIL_FROM_BY_STREAM.transactional,
+          to,
+          subject,
+          html: html || `<pre>${text}</pre>`,
+          text: text || subject,
+          reply_to: replyTo,
+          tags: [
+            { name: "kind", value: kind },
+            { name: "stream", value: stream },
+          ],
+        }),
+      });
+      if (!res.ok) {
+        const retryable = res.status === 429 || res.status >= 500;
+        const errBody = await res.text().catch(() => "");
+        return {
+          ok: false,
+          status: res.status,
+          error: `RESEND_HTTP_${res.status}${errBody ? `: ${errBody.slice(0, 120)}` : ""}`,
+          retryable,
+        };
+      }
+      const data = (await res.json().catch(() => null)) as { id?: string } | null;
+      return {
+        ok: true,
+        status: 200,
+        id: String(data?.id ?? `worker_resend_${Date.now()}`),
+      };
+    } catch {
+      return { ok: false, status: 503, error: "RESEND_UNREACHABLE", retryable: true };
+    }
+  }
+
+  const relayUrl = (env.EMAIL_RELAY_URL ?? "").trim();
+  if (relayUrl) {
+    try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (env.EMAIL_RELAY_SECRET) {
+        headers.Authorization = `Bearer ${env.EMAIL_RELAY_SECRET.trim()}`;
+      }
+      const res = await fetch(relayUrl, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ to, subject, html, text, replyTo, kind, stream }),
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          status: res.status,
+          error: `RELAY_HTTP_${res.status}`,
+          retryable: res.status === 429 || res.status >= 500,
+        };
+      }
+      const data = (await res.json().catch(() => null)) as { id?: string } | null;
+      return { ok: true, status: 200, id: String(data?.id ?? `worker_relay_${Date.now()}`) };
+    } catch {
+      return { ok: false, status: 503, error: "RELAY_UNREACHABLE", retryable: true };
+    }
+  }
+
+  return { ok: false, status: 503, error: "EMAIL_PROVIDER_NOT_CONFIGURED", retryable: true };
+}
+
+async function handleEmailSend(
+  request: Request,
+  env: ApiWorkerEnv,
+): Promise<Response> {
+  const rawBody = await request.text();
+  const hasSecret = Boolean((env.WORKER_SHARED_SECRET ?? "").trim());
+  const bearerOk = resolveBearerAuthorized(request, env);
+  if (!bearerOk) {
+    const verified = await verifySignedEdgePayload(request, rawBody, env, !hasSecret ? true : true);
+    if (!verified.ok) {
+      return jsonResponse(verified.status, { ok: false, error: verified.error });
+    }
+  }
+
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(rawBody) as Record<string, unknown>;
+  } catch {
+    return jsonResponse(400, { ok: false, error: "INVALID_JSON" });
+  }
+
+  const result = await deliverEmailPayload(env, parsed);
+  if (!result.ok) {
+    return jsonResponse(result.status, {
+      ok: false,
+      error: result.error ?? "EMAIL_SEND_FAILED",
+      retryable: result.retryable === true,
+    });
+  }
+  return jsonResponse(200, { ok: true, id: result.id });
+}
+
 async function dispatchJobsToOrigin(
   env: ApiWorkerEnv,
   jobs: string[],
@@ -842,6 +983,13 @@ export function createApiWorker() {
         return handleAnalyticsSite(request, env);
       }
 
+      if (pathname === "/email/send") {
+        if (request.method !== "POST") {
+          return jsonResponse(405, { ok: false, error: "METHOD_NOT_ALLOWED" }, { Allow: "POST" });
+        }
+        return handleEmailSend(request, env);
+      }
+
       if (pathname === "/webhooks/ses" || pathname === "/api/webhooks/ses") {
         if (request.method !== "POST") {
           return jsonResponse(405, { ok: false, error: "METHOD_NOT_ALLOWED" }, { Allow: "POST" });
@@ -946,6 +1094,15 @@ export function createApiWorker() {
         const job = typeof message.body?.job === "string" ? message.body.job.trim() : "";
         if (!job) {
           message.ack();
+          continue;
+        }
+        if (job === "email.send" && message.body?.payload) {
+          const sent = await deliverEmailPayload(env, message.body.payload);
+          if (sent.ok || !sent.retryable) {
+            message.ack();
+          } else {
+            message.retry();
+          }
           continue;
         }
         const result = await dispatchJobsToOrigin(env, [job], message.body?.payload);

@@ -65,6 +65,19 @@ export type DomainPointerStore = Pick<
   "getPointer" | "writePointer" | "writeHostPointer" | "deleteHostPointer"
 >;
 
+export type HostnameHealthProbe = {
+  ok: boolean;
+  httpStatus: number | null;
+  cloudflareErrorCode: number | null;
+  errorKind:
+    | "ok"
+    | "cloudflare_origin_error"
+    | "worker_not_found"
+    | "network_or_tls"
+    | "http_error";
+  detail: string | null;
+};
+
 export type DomainServiceOptions = {
   supabase: SupabaseLike;
   provider?: HostnameProvider;
@@ -74,6 +87,7 @@ export type DomainServiceOptions = {
   pointers?: DomainPointerStore;
   publishConfig?: PublishConfig;
   healthCheck?: (hostname: string) => Promise<boolean>;
+  probeHealth?: (hostname: string) => Promise<HostnameHealthProbe>;
   publish?: typeof publishProject;
   now?: () => Date;
 };
@@ -169,7 +183,33 @@ export type AddAddressInput = {
   mode: HostnameMode;
 };
 
-async function defaultHealthCheck(hostname: string): Promise<boolean> {
+function sslNeedsRetry(sslStatus: string | null | undefined): boolean {
+  const ssl = (sslStatus ?? "").trim().toLowerCase();
+  return (
+    !ssl ||
+    ssl === "initializing" ||
+    ssl === "pending_validation" ||
+    ssl === "validation_timed_out" ||
+    ssl === "expired" ||
+    ssl === "deleted"
+  );
+}
+
+function extractCloudflareErrorCode(status: number, body: string): number | null {
+  if (status >= 520 && status <= 530) return status;
+  const match = body.match(/Error code (52[0-9]|530)\b/i);
+  if (match?.[1]) return Number(match[1]);
+  return null;
+}
+
+async function defaultProbeHealth(hostname: string): Promise<HostnameHealthProbe> {
+  let lastProbe: HostnameHealthProbe = {
+    ok: false,
+    httpStatus: null,
+    cloudflareErrorCode: null,
+    errorKind: "network_or_tls",
+    detail: null,
+  };
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const response = await fetch(
@@ -184,17 +224,56 @@ async function defaultHealthCheck(hostname: string): Promise<boolean> {
           signal: AbortSignal.timeout(5000),
         },
       );
-      if (response.ok && (await response.text()).trim() === "ok") {
-        return true;
+      const body = await response.text().catch(() => "");
+      if (response.ok && body.trim() === "ok") {
+        return {
+          ok: true,
+          httpStatus: response.status,
+          cloudflareErrorCode: null,
+          errorKind: "ok",
+          detail: null,
+        };
       }
-    } catch {
-      // Retry transient TLS/edge propagation once before failing health check.
+      const cfCode = extractCloudflareErrorCode(response.status, body);
+      if (cfCode != null) {
+        lastProbe = {
+          ok: false,
+          httpStatus: response.status,
+          cloudflareErrorCode: cfCode,
+          errorKind: "cloudflare_origin_error",
+          detail: `Cloudflare returned HTTP ${cfCode}`,
+        };
+      } else if (response.status === 404) {
+        lastProbe = {
+          ok: false,
+          httpStatus: 404,
+          cloudflareErrorCode: null,
+          errorKind: "worker_not_found",
+          detail: "HTTP 404",
+        };
+      } else {
+        lastProbe = {
+          ok: false,
+          httpStatus: response.status,
+          cloudflareErrorCode: null,
+          errorKind: "http_error",
+          detail: `HTTP ${response.status}`,
+        };
+      }
+    } catch (error) {
+      lastProbe = {
+        ok: false,
+        httpStatus: null,
+        cloudflareErrorCode: null,
+        errorKind: "network_or_tls",
+        detail: error instanceof Error ? error.message : null,
+      };
     }
     if (attempt === 0) {
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
   }
-  return false;
+  return lastProbe;
 }
 
 function pollDelayMs(attempts: number, status?: HostnameStatus): number {
@@ -217,6 +296,7 @@ export class DomainService {
   private readonly config: DomainsConfig;
   private readonly pointers: DomainPointerStore;
   private readonly publishConfig: PublishConfig;
+  private readonly probeHealth: (hostname: string) => Promise<HostnameHealthProbe>;
   private readonly healthCheck: (hostname: string) => Promise<boolean>;
   private readonly publish: typeof publishProject;
   private readonly now: () => Date;
@@ -233,7 +313,24 @@ export class DomainService {
       new RdapClient({ bootstrapUrl: this.config.rdapBootstrapUrl });
     this.publishConfig = options.publishConfig ?? readPublishConfig();
     this.pointers = options.pointers ?? createPublishStore(this.publishConfig);
-    this.healthCheck = options.healthCheck ?? defaultHealthCheck;
+    if (options.probeHealth) {
+      this.probeHealth = options.probeHealth;
+    } else if (options.healthCheck) {
+      const check = options.healthCheck;
+      this.probeHealth = async (hostname) => {
+        const ok = await check(hostname);
+        return {
+          ok,
+          httpStatus: ok ? 200 : null,
+          cloudflareErrorCode: null,
+          errorKind: ok ? "ok" : "http_error",
+          detail: null,
+        };
+      };
+    } else {
+      this.probeHealth = defaultProbeHealth;
+    }
+    this.healthCheck = async (hostname) => (await this.probeHealth(hostname)).ok;
     this.publish = options.publish ?? publishProject;
     this.now = options.now ?? (() => new Date());
   }
@@ -663,6 +760,13 @@ export class DomainService {
   }
 
   async refreshAddress(hostnameId: string): Promise<DomainHostname> {
+    return this.refreshAddressInternal(hostnameId);
+  }
+
+  private async refreshAddressInternal(
+    hostnameId: string,
+    options: { skipProviderRetry?: boolean } = {},
+  ): Promise<DomainHostname> {
     const host = await this.loadHostname(hostnameId);
     if (host.status === "removed") {
       await this.logStep(hostnameId, hostnameId, "refresh_removed", "Address already removed, skipping", {
@@ -762,21 +866,19 @@ export class DomainService {
       providerStatus === "live";
 
     // When DNS records (CNAME or prepare TXTs) are visible in public DNS but the
-    // provider is still waiting for validation/retry backoff, trigger an explicit
+    // provider is still waiting for SSL validation/retry backoff, trigger an explicit
     // validation retry so Cloudflare picks up the records without multi-hour delays.
+    // Never retry when SSL is already active or pending_deployment, because PATCHing
+    // ssl settings resets an active/deploying certificate back to Preparing.
     if (
+      !options.skipProviderRetry &&
       host.providerId &&
       !providerReady &&
       providerStatus !== "moved" &&
       providerStatus !== "blocked"
     ) {
       const sslLower = (latestProvider?.sslStatus ?? host.sslStatus ?? "").toLowerCase();
-      const waitingValidation =
-        !sslLower ||
-        sslLower === "initializing" ||
-        sslLower === "pending_validation" ||
-        sslLower === "validation_timed_out" ||
-        (latestProvider?.status ?? "").toLowerCase() === "pending";
+      const waitingValidation = sslNeedsRetry(sslLower);
 
       if (waitingValidation) {
         const ownershipRecord = latestProvider?.ownershipTxt ?? host.ownershipTxt;
@@ -1458,18 +1560,31 @@ export class DomainService {
         expectedTarget,
       ).catch(() => null);
 
-      const providerWaiting =
+      let latestProvider: ProviderHostname | null = null;
+      if (host.providerId && host.status !== "live" && host.status !== "blocked") {
+        latestProvider = await this.provider
+          .getHostname(host.providerId, host.mode)
+          .catch(() => null);
+        if (latestProvider) {
+          await this.updateHostname(host.id, {
+            ...this.providerColumns(latestProvider),
+          });
+          host = await this.loadHostname(host.id);
+        }
+      }
+
+      const currentSsl = latestProvider?.sslStatus ?? host.sslStatus;
+      const shouldRetryValidation =
         host.providerId != null &&
         host.status !== "live" &&
         host.status !== "blocked" &&
-        host.providerStatus !== "active";
-      if (
-        host.providerId &&
-        (providerWaiting || host.status === "error" || host.status === "moved") &&
+        host.status !== "moved" &&
+        sslNeedsRetry(currentSsl) &&
         (dnsCheck?.cname === expectedTarget.toLowerCase() ||
           hasPrepareTxt ||
-          host.sslStatus !== "active")
-      ) {
+          (currentSsl ?? "").toLowerCase() === "validation_timed_out");
+
+      if (shouldRetryValidation && host.providerId) {
         try {
           const retried = await this.provider.retryValidation(host.providerId, host.mode);
           const beforeProvider = `${host.providerStatus}/${host.sslStatus}`;
@@ -1479,7 +1594,7 @@ export class DomainService {
             status_reason: null,
           });
           host = await this.loadHostname(host.id);
-          if (beforeProvider !== afterProvider || host.sslStatus !== "active") {
+          if (beforeProvider !== afterProvider || sslNeedsRetry(retried.sslStatus)) {
             fixed.push(`Retried validation with edge provider for ${host.hostname}.`);
           }
         } catch {
@@ -1487,7 +1602,7 @@ export class DomainService {
         }
       }
 
-      host = await this.refreshAddress(host.id);
+      host = await this.refreshAddressInternal(host.id, { skipProviderRetry: true });
 
       if (beforeStatus !== "live" && host.status === "live") {
         fixed.push(`Connected ${host.hostname} and marked it live.`);
@@ -1569,9 +1684,28 @@ export class DomainService {
         }
 
         if (host.status === "active" && host.statusReason === "health_failed") {
-          issues.push(
-            `${host.hostname} is routed with HTTPS, but the reachability check has not passed yet.`,
-          );
+          const probe = await this.probeHealth(host.hostname).catch(() => null);
+          if (probe?.cloudflareErrorCode != null) {
+            if (actor === "admin") {
+              issues.push(
+                `${host.hostname} reached Cloudflare (HTTPS active), but Cloudflare returned Error ${probe.cloudflareErrorCode} (origin connection timed out). Ensure the get-on-sites Worker has a catch-all */* route on ${this.publishConfig.rootDomain} (with exclusion routes for platform hosts) and that the SaaS fallback origin is active and reachable.`,
+              );
+              const setup = await this.provider.checkSetup().catch(() => null);
+              if (setup && !setup.ok) {
+                for (const problem of setup.problems) {
+                  issues.push(`Cloudflare setup: ${problem}`);
+                }
+              }
+            } else {
+              issues.push(
+                `${host.hostname} DNS and HTTPS reached Cloudflare, but Cloudflare returned Error ${probe.cloudflareErrorCode} (origin connection timed out). Platform Worker/origin routing needs attention from support.`,
+              );
+            }
+          } else {
+            issues.push(
+              `${host.hostname} is routed with HTTPS, but the reachability check has not passed yet.`,
+            );
+          }
         }
       }
 

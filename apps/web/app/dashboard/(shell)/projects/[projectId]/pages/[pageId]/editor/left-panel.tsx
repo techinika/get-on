@@ -803,7 +803,10 @@ const LayersTab = React.memo(function LayersTab({ rootId, count }: { rootId: str
   const [collapsedIds, setCollapsedIds] = React.useState<Set<string>>(() => new Set());
   const [filter, setFilter] = React.useState("");
   const draggedIdRef = React.useRef<string | null>(null);
+  const storeDraggingId = useEditorStore((state) => state.draggingId);
+  const setStoreDragging = useEditorStore((state) => state.setDragging);
   const [draggedId, setDraggedId] = React.useState<string | null>(null);
+  const effectiveDraggedId = draggedId ?? storeDraggingId;
   const [dropTarget, setDropTarget] = React.useState<DropTargetState>(null);
 
   const maxNodes = customCodeLimits.maxNodes;
@@ -830,18 +833,21 @@ const LayersTab = React.memo(function LayersTab({ rootId, count }: { rootId: str
   const handleStartDrag = React.useCallback((id: string) => {
     draggedIdRef.current = id;
     setDraggedId(id);
-  }, []);
+    setStoreDragging(id);
+  }, [setStoreDragging]);
 
   const handleEndDrag = React.useCallback(() => {
     draggedIdRef.current = null;
     setDraggedId(null);
+    setStoreDragging(null);
     setDropTarget(null);
-  }, []);
+  }, [setStoreDragging]);
 
-  const handleDrop = React.useCallback((targetId: string, position: DropPosition) => {
-    const srcId = draggedIdRef.current;
+  const handleDrop = React.useCallback((targetId: string, position: DropPosition, transferId?: string) => {
+    const srcId = draggedIdRef.current || useEditorStore.getState().draggingId || transferId || null;
     draggedIdRef.current = null;
     setDraggedId(null);
+    setStoreDragging(null);
     setDropTarget(null);
     if (!srcId || srcId === targetId) return;
 
@@ -867,7 +873,7 @@ const LayersTab = React.memo(function LayersTab({ rootId, count }: { rootId: str
       insertIdx -= 1;
     }
     store.move(srcId, targetParentInfo.parentId, insertIdx);
-  }, []);
+  }, [setStoreDragging]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -914,7 +920,7 @@ const LayersTab = React.memo(function LayersTab({ rootId, count }: { rootId: str
           collapsedIds={collapsedIds}
           onToggleCollapse={toggleCollapse}
           filterNeedle={needle}
-          draggedId={draggedId}
+          draggedId={effectiveDraggedId}
           dropTarget={dropTarget}
           onDragStartNode={handleStartDrag}
           onDragEndNode={handleEndDrag}
@@ -953,7 +959,7 @@ const LayerRow = React.memo(function LayerRow({
   onDragStartNode: (id: string) => void;
   onDragEndNode: () => void;
   onSetDropTarget: (next: DropTargetState) => void;
-  onDropNode: (targetId: string, position: DropPosition) => void;
+  onDropNode: (targetId: string, position: DropPosition, transferId?: string) => void;
 }) {
   const node = useNodeById(nodeId);
   const childIds = useNodeChildrenIds(nodeId);
@@ -975,6 +981,7 @@ const LayerRow = React.memo(function LayerRow({
 
   const smartSubs = node.type === "smart" ? getSmartSubLayers(node) : [];
   const hasRealChildren = childIds.length > 0;
+  const isContainer = isContainerType(node.type);
   const hasAnyChildren = hasRealChildren || smartSubs.length > 0;
   const isOpen = filterNeedle.length > 0 || !collapsedIds.has(node.id);
   const Icon = NODE_ICONS[node.type] ?? Box;
@@ -988,13 +995,14 @@ const LayerRow = React.memo(function LayerRow({
     if (!node) return "after";
     const rect = event.currentTarget.getBoundingClientRect();
     const relY = (event.clientY - rect.top) / Math.max(1, rect.height);
-    const storeRoot = useEditorStore.getState().content.root;
-    const draggedNode = draggedId ? getTreeIndex(storeRoot).nodesById.get(draggedId) : undefined;
+    const state = useEditorStore.getState();
+    const activeDragId = draggedId ?? state.draggingId;
+    const draggedNode = activeDragId ? getTreeIndex(state.content.root).nodesById.get(activeDragId) : undefined;
     const canDropInside =
-      isContainerType(node.type) && Boolean(draggedNode && acceptsChild(node, draggedNode));
+      isContainer && (draggedNode ? acceptsChild(node, draggedNode) : true);
 
     if (isRoot) return "inside";
-    if (canDropInside && relY > 0.28 && relY < 0.72) return "inside";
+    if (canDropInside && relY > 0.2 && relY < 0.8) return "inside";
     return relY < 0.5 ? "before" : "after";
   }
 
@@ -1008,7 +1016,7 @@ const LayerRow = React.memo(function LayerRow({
             : isSelected
               ? "bg-surface-muted font-semibold text-text"
               : "text-text hover:bg-surface-muted",
-          activeDropPos === "inside" && draggedId !== node.id ? "ring-2 ring-primary bg-primary-soft/50" : "",
+          activeDropPos === "inside" && draggedId !== node.id ? "ring-2 ring-primary bg-primary-soft/60" : "",
           activeDropPos === "before" && draggedId !== node.id ? "border-t-2 border-primary" : "",
           activeDropPos === "after" && draggedId !== node.id ? "border-b-2 border-primary" : "",
           draggedId === node.id ? "opacity-40" : "",
@@ -1024,7 +1032,8 @@ const LayerRow = React.memo(function LayerRow({
         }}
         onDragEnd={() => onDragEndNode()}
         onDragOver={(event) => {
-          if (!draggedId || draggedId === node.id) return;
+          const activeDragId = draggedId ?? useEditorStore.getState().draggingId;
+          if (activeDragId === node.id) return;
           event.preventDefault();
           event.stopPropagation();
           event.dataTransfer.dropEffect = "move";
@@ -1036,8 +1045,9 @@ const LayerRow = React.memo(function LayerRow({
         onDrop={(event) => {
           event.preventDefault();
           event.stopPropagation();
+          const transferId = event.dataTransfer.getData("text/plain") || undefined;
           const nextPos = computeDropPosition(event);
-          onDropNode(node.id, nextPos);
+          onDropNode(node.id, nextPos, transferId);
         }}
       >
         {!isRoot ? (
@@ -1123,6 +1133,29 @@ const LayerRow = React.memo(function LayerRow({
             />
           ))
         : null}
+
+      {isOpen && isContainer && !hasRealChildren && draggedId && draggedId !== node.id ? (
+        <div
+          onDragOver={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            event.dataTransfer.dropEffect = "move";
+            if (dropTarget?.targetId !== node.id || dropTarget?.position !== "inside") {
+              onSetDropTarget({ targetId: node.id, position: "inside" });
+            }
+          }}
+          onDrop={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            const transferId = event.dataTransfer.getData("text/plain") || undefined;
+            onDropNode(node.id, "inside", transferId);
+          }}
+          className="my-0.5 rounded-input border border-dashed border-primary/70 bg-primary-soft/40 py-1 pr-2 text-[11px] font-medium text-primary"
+          style={{ marginLeft: Math.min(depth + 1, 7) * 14 + 8 }}
+        >
+          Drop inside {nodeLabel(node)}
+        </div>
+      ) : null}
 
       {isOpen && smartSubs.length > 0
         ? smartSubs.map((sub) => (

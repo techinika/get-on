@@ -1,4 +1,5 @@
 import { createAdminClient } from "@/lib/supabase/admin";
+import { ensureBucket } from "@/lib/supabase/storage";
 
 export type PackageBucket = "backups" | "exports" | "imports";
 
@@ -19,10 +20,15 @@ export async function putPackage(
   contentType: string,
 ): Promise<void> {
   const admin = createAdminClient();
+  const bucket = bucketName(kind);
+  await ensureBucket(admin, bucket, { public: false });
   const { error } = await admin.storage
-    .from(bucketName(kind))
+    .from(bucket)
     .upload(key, arrayBufferOf(bytes), { contentType, upsert: false });
-  if (error) throw new Error("PACKAGE_WRITE_FAILED");
+  if (error) {
+    console.error("[site-package] putPackage upload failed", bucket, error.message);
+    throw new Error("PACKAGE_WRITE_FAILED");
+  }
 }
 
 export async function readPackage(kind: PackageBucket, key: string): Promise<Uint8Array> {

@@ -203,41 +203,91 @@ export const THEME_TOKENS = [
   "border",
 ] as const;
 
-const GOOGLE_FONT_SPECS: Record<string, string> = {
-  Anton: "Anton:wght@400",
-  "Baloo 2": "Baloo+2:wght@500;600;700",
-  "Bodoni Moda": "Bodoni+Moda:ital,opsz,wght@0,6..96,500;0,6..96,700;1,6..96,500",
-  "Bricolage Grotesque": "Bricolage+Grotesque:wght@500;600;700",
-  "Cormorant Garamond": "Cormorant+Garamond:ital,wght@0,400;0,500;0,600;0,700;1,400",
-  "DM Serif Display": "DM+Serif+Display:ital@0;1",
-  Figtree: "Figtree:wght@400;500;600;700",
-  Fraunces: "Fraunces:opsz,wght@9..144,400;9..144,600;9..144,700",
-  "IBM Plex Mono": "IBM+Plex+Mono:wght@400;500;600",
-  Inter: "Inter:wght@400;500;600;700",
-  "JetBrains Mono": "JetBrains+Mono:wght@400;600;700",
-  "Libre Baskerville": "Libre+Baskerville:wght@400;700",
-  "Libre Caslon Text": "Libre+Caslon+Text:ital,wght@0,400;0,700;1,400",
-  Lora: "Lora:wght@400;600;700",
-  Manrope: "Manrope:wght@400;500;600;700",
-  Montserrat: "Montserrat:wght@400;500;600;700",
-  Nunito: "Nunito:wght@400;600;700",
-  "Nunito Sans": "Nunito+Sans:wght@400;600;700",
-  Oswald: "Oswald:wght@500;600;700",
-  "Playfair Display": "Playfair+Display:wght@500;600;700",
-  Poppins: "Poppins:wght@500;600;700",
-  Quicksand: "Quicksand:wght@500;600;700",
-  "Source Sans 3": "Source+Sans+3:wght@400;500;600;700",
-  "Space Grotesk": "Space+Grotesk:wght@500;600;700",
-};
+export const GOOGLE_FONT_CATALOG: Array<{
+  id: string;
+  category: "sans" | "serif" | "display" | "mono";
+  spec: string;
+}> = [
+  // Clean & Modern Sans
+  { id: "Plus Jakarta Sans", category: "sans", spec: "Plus+Jakarta+Sans:wght@400;500;600;700;800" },
+  { id: "Inter", category: "sans", spec: "Inter:wght@400;500;600;700" },
+  { id: "Figtree", category: "sans", spec: "Figtree:wght@400;500;600;700" },
+  { id: "DM Sans", category: "sans", spec: "DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400" },
+  { id: "Manrope", category: "sans", spec: "Manrope:wght@400;500;600;700;800" },
+  { id: "Work Sans", category: "sans", spec: "Work+Sans:wght@400;500;600;700" },
+  { id: "Outfit", category: "sans", spec: "Outfit:wght@400;500;600;700" },
+  { id: "Sora", category: "sans", spec: "Sora:wght@400;500;600;700" },
+  { id: "Urbanist", category: "sans", spec: "Urbanist:wght@400;500;600;700" },
+  { id: "Onest", category: "sans", spec: "Onest:wght@400;500;600;700" },
+  { id: "Instrument Sans", category: "sans", spec: "Instrument+Sans:wght@400;500;600;700" },
+  { id: "Public Sans", category: "sans", spec: "Public+Sans:wght@400;500;600;700" },
+  { id: "Archivo", category: "sans", spec: "Archivo:wght@400;500;600;700" },
+  { id: "Barlow", category: "sans", spec: "Barlow:wght@400;500;600;700" },
+  { id: "Rubik", category: "sans", spec: "Rubik:wght@400;500;600;700" },
+  { id: "Poppins", category: "sans", spec: "Poppins:wght@400;500;600;700" },
+  { id: "Montserrat", category: "sans", spec: "Montserrat:wght@400;500;600;700" },
+  { id: "Raleway", category: "sans", spec: "Raleway:wght@400;500;600;700" },
+  { id: "Nunito", category: "sans", spec: "Nunito:wght@400;600;700" },
+  { id: "Nunito Sans", category: "sans", spec: "Nunito+Sans:wght@400;600;700" },
+  { id: "Source Sans 3", category: "sans", spec: "Source+Sans+3:wght@400;500;600;700" },
+  { id: "Karla", category: "sans", spec: "Karla:wght@400;500;600;700" },
+  { id: "Mulish", category: "sans", spec: "Mulish:wght@400;500;600;700" },
+  { id: "Quicksand", category: "sans", spec: "Quicksand:wght@500;600;700" },
+  { id: "Space Grotesk", category: "sans", spec: "Space+Grotesk:wght@400;500;600;700" },
+  { id: "Lato", category: "sans", spec: "Lato:wght@400;700" },
+  { id: "Open Sans", category: "sans", spec: "Open+Sans:wght@400;500;600;700" },
+  // Display & Expressive
+  { id: "Bricolage Grotesque", category: "display", spec: "Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700" },
+  { id: "Syne", category: "display", spec: "Syne:wght@500;600;700;800" },
+  { id: "Oswald", category: "display", spec: "Oswald:wght@500;600;700" },
+  { id: "Anton", category: "display", spec: "Anton:wght@400" },
+  { id: "Bebas Neue", category: "display", spec: "Bebas+Neue:wght@400" },
+  { id: "Baloo 2", category: "display", spec: "Baloo+2:wght@500;600;700" },
+  { id: "Cabinet Grotesk", category: "display", spec: "Space+Grotesk:wght@500;700" },
+  { id: "Righteous", category: "display", spec: "Righteous:wght@400" },
+  // Editorial & Classic Serif
+  { id: "Playfair Display", category: "serif", spec: "Playfair+Display:ital,wght@0,500;0,600;0,700;1,500" },
+  { id: "Fraunces", category: "serif", spec: "Fraunces:opsz,wght@9..144,400;9..144,600;9..144,700" },
+  { id: "Cormorant Garamond", category: "serif", spec: "Cormorant+Garamond:ital,wght@0,400;0,500;0,600;0,700;1,400" },
+  { id: "DM Serif Display", category: "serif", spec: "DM+Serif+Display:ital@0;1" },
+  { id: "Instrument Serif", category: "serif", spec: "Instrument+Serif:ital@0;1" },
+  { id: "Newsreader", category: "serif", spec: "Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400" },
+  { id: "Lora", category: "serif", spec: "Lora:ital,wght@0,400;0,600;0,700;1,400" },
+  { id: "Merriweather", category: "serif", spec: "Merriweather:wght@400;700" },
+  { id: "Libre Baskerville", category: "serif", spec: "Libre+Baskerville:wght@400;700" },
+  { id: "Libre Caslon Text", category: "serif", spec: "Libre+Caslon+Text:ital,wght@0,400;0,700;1,400" },
+  { id: "Bodoni Moda", category: "serif", spec: "Bodoni+Moda:ital,opsz,wght@0,6..96,500;0,6..96,700;1,6..96,500" },
+  { id: "Crimson Pro", category: "serif", spec: "Crimson+Pro:ital,wght@0,400;0,600;0,700;1,400" },
+  { id: "Source Serif 4", category: "serif", spec: "Source+Serif+4:opsz,wght@8..60,400;8..60,600;8..60,700" },
+  { id: "EB Garamond", category: "serif", spec: "EB+Garamond:ital,wght@0,400;0,600;0,700;1,400" },
+  { id: "Spectral", category: "serif", spec: "Spectral:ital,wght@0,400;0,600;0,700;1,400" },
+  { id: "Bitter", category: "serif", spec: "Bitter:wght@400;500;600;700" },
+  { id: "Vollkorn", category: "serif", spec: "Vollkorn:wght@400;600;700" },
+  // Monospace
+  { id: "JetBrains Mono", category: "mono", spec: "JetBrains+Mono:wght@400;500;600;700" },
+  { id: "IBM Plex Mono", category: "mono", spec: "IBM+Plex+Mono:wght@400;500;600" },
+  { id: "Fira Code", category: "mono", spec: "Fira+Code:wght@400;500;600" },
+  { id: "Space Mono", category: "mono", spec: "Space+Mono:wght@400;700" },
+  { id: "Roboto Mono", category: "mono", spec: "Roboto+Mono:wght@400;500;700" },
+];
+
+export const GOOGLE_FONT_SPECS: Record<string, string> = Object.fromEntries(
+  GOOGLE_FONT_CATALOG.map((item) => [item.id, item.spec]),
+);
 
 export function themeGoogleFontsUrl(theme?: Theme | null): string | null {
-  const candidates = [theme?.fonts?.heading?.id, theme?.fonts?.body?.id].filter(
-    (name): name is string => typeof name === "string" && name.trim().length > 0,
-  );
+  const headingId =
+    typeof theme?.fonts?.heading?.id === "string" && theme.fonts.heading.id.trim().length > 0
+      ? theme.fonts.heading.id.trim()
+      : "Plus Jakarta Sans";
+  const bodyId =
+    typeof theme?.fonts?.body?.id === "string" && theme.fonts.body.id.trim().length > 0
+      ? theme.fonts.body.id.trim()
+      : "Figtree";
   const specs = Array.from(
     new Set(
-      candidates
-        .map((id) => GOOGLE_FONT_SPECS[id.trim()])
+      [headingId, bodyId]
+        .map((id) => GOOGLE_FONT_SPECS[id])
         .filter((spec): spec is string => Boolean(spec)),
     ),
   );

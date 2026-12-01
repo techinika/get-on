@@ -3,6 +3,8 @@ import { NextResponse } from "next/server";
 import { runAiJobs } from "@/lib/ai/jobs";
 import { runDomainJob } from "@/lib/domains/admin-jobs";
 import type { JobMode } from "@/lib/domains/ops-store";
+import { processNotificationOutbox } from "@/lib/email/outbox";
+import { processEmailQueue } from "@/lib/email/send";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isAdminSupabaseConfigured } from "@/lib/supabase/fallback";
 
@@ -121,8 +123,44 @@ async function handleCron(request: Request) {
     });
   }
 
-  const ok = ai.failed === 0 && domains.every((item) => item.ok);
-  return NextResponse.json({ ok, ai, domains }, { status: ok ? 200 : 207 });
+  const runEmailOutbox =
+    !requested ||
+    requested.includes("email") ||
+    requested.includes("email.all") ||
+    requested.includes("email.outbox");
+  const runEmailRetry =
+    !requested ||
+    requested.includes("email") ||
+    requested.includes("email.all") ||
+    requested.includes("email.retry");
+
+  const email = {
+    outbox: { processed: 0, sent: 0, failed: 0, suppressed: 0, deferred: 0, error: undefined as string | undefined },
+    retry: { processed: 0, sent: 0, error: undefined as string | undefined },
+  };
+  if (runEmailOutbox) {
+    try {
+      const out = await processNotificationOutbox(50);
+      email.outbox = { ...out, error: undefined };
+    } catch (err) {
+      email.outbox.error = err instanceof Error ? err.message : "OUTBOX_FAILED";
+    }
+  }
+  if (runEmailRetry) {
+    try {
+      const retried = await processEmailQueue(50);
+      email.retry = { ...retried, error: undefined };
+    } catch (err) {
+      email.retry.error = err instanceof Error ? err.message : "RETRY_FAILED";
+    }
+  }
+
+  const ok =
+    ai.failed === 0 &&
+    domains.every((item) => item.ok) &&
+    !email.outbox.error &&
+    !email.retry.error;
+  return NextResponse.json({ ok, ai, domains, email }, { status: ok ? 200 : 207 });
 }
 
 export async function GET(request: Request) {

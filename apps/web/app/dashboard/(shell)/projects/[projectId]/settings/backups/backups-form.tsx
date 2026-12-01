@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { AppCard } from "@/components/app/card";
 import { Button } from "@/components/ui/button";
 import { createBackup } from "../actions";
@@ -22,6 +23,7 @@ const KIND_LABEL: Record<string, string> = {
 };
 
 export function BackupsForm({ projectId, backups = [] }: { projectId: string; backups?: Backup[] }) {
+  const router = useRouter();
   const [message, setMessage] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -30,6 +32,9 @@ export function BackupsForm({ projectId, backups = [] }: { projectId: string; ba
     setMessage(null);
     const res = await createBackup(projectId);
     setSaving(false);
+    if (res.ok) {
+      router.refresh();
+    }
     setMessage(
       res.ok
         ? "Backup made."
@@ -49,7 +54,7 @@ export function BackupsForm({ projectId, backups = [] }: { projectId: string; ba
         </div>
         {backups.length === 0 ? (
           <div className="mt-4 rounded-xl border border-border p-4 text-[15px] text-text-muted">
-            No backups yet. Backups are not switched on for this website yet.
+            No backups yet. Click &ldquo;Back up now&rdquo; to create your first backup.
           </div>
         ) : (
           <ul className="mt-4 flex flex-col divide-y divide-border rounded-xl border border-border">

@@ -45,13 +45,23 @@ export function aiConfig(): AiConfig {
       ? "https://api.get-on.tech"
       : "";
   const workerUrl = explicitWorkerUrl || inferredWorkerUrl;
+  const accountId = process.env.CF_AI_ACCOUNT_ID ?? "";
+  const apiToken = process.env.CF_AI_API_TOKEN ?? "";
+  const explicitProvider = (process.env.AI_PROVIDER ?? "").trim().toLowerCase();
+  const hasWorkersCreds = Boolean((workerUrl && workerSecret) || (accountId && apiToken));
+  const provider: AiProviderName =
+    explicitProvider === "fake"
+      ? "fake"
+      : explicitProvider === "workers-ai" || hasWorkersCreds
+        ? "workers-ai"
+        : "fake";
 
   return {
-    provider: process.env.AI_PROVIDER === "workers-ai" ? "workers-ai" : "fake",
+    provider,
     enabled: process.env.AI_ENABLED !== "false",
     imagesEnabled: process.env.AI_IMAGES_ENABLED !== "false",
-    accountId: process.env.CF_AI_ACCOUNT_ID ?? "",
-    apiToken: process.env.CF_AI_API_TOKEN ?? "",
+    accountId,
+    apiToken,
     gatewayId: process.env.AI_GATEWAY_ID ?? "",
     workerUrl,
     workerSecret,
