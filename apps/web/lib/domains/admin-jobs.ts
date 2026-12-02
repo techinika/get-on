@@ -273,19 +273,30 @@ export async function runDomainJob(mode: JobMode): Promise<JobRunResult> {
         if (config.kind === "cloudflare") {
           const { accountId, apiToken, kvNamespaceId, workerUrl, workerSecret } =
             requireCloudflareConfig(config);
+          const directReady = Boolean(accountId && apiToken && kvNamespaceId);
           let cursor: string | null = null;
+          let listedViaWorker = false;
           if (workerUrl && workerSecret) {
-            do {
-              const page = await listKvKeys("host:", cursor, 1000, {
-                workerUrl,
-                workerSecret,
-              });
-              for (const name of page.keys) {
-                if (name.startsWith("host:")) hostnames.push(name.slice("host:".length));
-              }
-              cursor = page.cursor;
-            } while (cursor);
-          } else {
+            try {
+              const workerHostnames: string[] = [];
+              do {
+                const page = await listKvKeys("host:", cursor, 1000, {
+                  workerUrl,
+                  workerSecret,
+                });
+                for (const name of page.keys) {
+                  if (name.startsWith("host:")) workerHostnames.push(name.slice("host:".length));
+                }
+                cursor = page.cursor;
+              } while (cursor);
+              hostnames.push(...workerHostnames);
+              listedViaWorker = true;
+            } catch (workerErr) {
+              if (!directReady) throw workerErr;
+              cursor = null;
+            }
+          }
+          if (!listedViaWorker) {
             do {
               const url = new URL(
                 `https://api.cloudflare.com/client/v4/accounts/${accountId}/storage/kv/namespaces/${kvNamespaceId}/keys`,

@@ -1946,4 +1946,68 @@ describe("domain service", () => {
     expect(retried).toBe(0);
     expect(adminReport.issues.some((i) => i.includes("*/*"))).toBe(true);
   });
+
+  it("recovers a hostname stuck with null providerId when refreshAddress runs", async () => {
+    const { service, resolver, provider, pointers, db } = setup();
+    const started = await service.startDomain({
+      projectId: "project-1",
+      domain: "rosebakery.com",
+    });
+    resolver.txt = [
+      {
+        type: "TXT",
+        name: "_geton-verify.rosebakery.com",
+        value: started.verificationValue,
+      },
+    ];
+    await service.verifyDomain(started.id);
+
+    db.rows.domain_hostnames!.push({
+      id: "host-missing-provider",
+      domain_id: started.id,
+      project_id: "project-1",
+      hostname: "www.rosebakery.com",
+      label: "www",
+      role: "main",
+      mode: "switch_now",
+      status: "error",
+      status_reason: "provider",
+      provider_id: null,
+      provider_status: null,
+      ssl_status: null,
+      verification_errors: [],
+      ownership_txt: null,
+      validation_txt: null,
+      cname_target: "customers.get-on.tech",
+      cname_seen: false,
+      cname_checked_at: null,
+      waiting_since: iso(),
+      next_poll_at: null,
+      poll_attempts: 0,
+      live_at: null,
+      attention_since: null,
+      health_failures: 0,
+      last_health_at: null,
+      created_at: iso(),
+      removed_at: null,
+    });
+    provider.markDnsReady("www.rosebakery.com");
+    resolver.cname = [
+      {
+        type: "CNAME",
+        name: "www.rosebakery.com",
+        value: "customers.get-on.tech",
+      },
+    ];
+
+    const firstRefresh = await service.refreshAddress("host-missing-provider");
+    expect(firstRefresh.providerId).toBeTruthy();
+    expect(firstRefresh.status).toBe("pending");
+    expect(firstRefresh.statusReason).toBeNull();
+
+    provider.markDnsReady("www.rosebakery.com");
+    const live = await service.refreshAddress("host-missing-provider");
+    expect(live.status).toBe("live");
+    expect(pointers.site.hosts).toContain("www.rosebakery.com");
+  });
 });

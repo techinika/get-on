@@ -151,4 +151,45 @@ describe("Cloudflare site pointers", () => {
     expect(calls[1]?.url).toContain("https://api.get-on.tech/kv/value?key=host%3A");
     expect(calls[2]?.method).toBe("DELETE");
   });
+
+  it("falls back to direct Cloudflare KV and R2 API when api-worker fails and direct creds are present", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        urls.push(url);
+        if (url.startsWith("https://api.get-on.tech/")) {
+          return new Response(JSON.stringify({ ok: false, error: "NOT_FOUND" }), {
+            status: 404,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ success: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+
+    const dualConfig: PublishConfig = {
+      ...config,
+      workerUrl: "https://api.get-on.tech",
+      workerSecret: "worker-secret",
+    };
+
+    await createPublishStore(dualConfig).writePointer("geton.ubuhanga.tech", pointer);
+
+    expect(urls.some((u) => u.startsWith("https://api.get-on.tech/kv/value"))).toBe(true);
+    expect(
+      urls.some((u) =>
+        u.startsWith("https://api.cloudflare.com/client/v4/accounts/account/storage/kv/namespaces/namespace/values/site%3A"),
+      ),
+    ).toBe(true);
+    expect(
+      urls.some((u) =>
+        u.startsWith("https://api.cloudflare.com/client/v4/accounts/account/storage/kv/namespaces/namespace/values/host%3A"),
+      ),
+    ).toBe(true);
+  });
 });

@@ -25,6 +25,8 @@ async function cloudflareWrite(code: string, value: LinkValue | null): Promise<v
     requireCloudflareConfig(config);
   const key = `link:${code}`;
 
+  const directReady = Boolean(accountId && apiToken && kvNamespaceId);
+
   if (workerUrl && workerSecret) {
     try {
       if (value) {
@@ -34,7 +36,7 @@ async function cloudflareWrite(code: string, value: LinkValue | null): Promise<v
       }
       return;
     } catch {
-      throw new Error("LINK_WRITE_FAILED");
+      if (!directReady) throw new Error("LINK_WRITE_FAILED");
     }
   }
 

@@ -1048,5 +1048,84 @@ describe("api-worker", () => {
       "https://api.cloudflare.com/client/v4/zones/zone-999/custom_hostnames/fallback_origin",
     );
   });
+
+  it("rejects __ZONE__ on /domains/cloudflare without a zoneId and prefers parsed.apiToken over generic CLOUDFLARE_API_TOKEN", async () => {
+    const worker = createApiWorker();
+    const secret = "domain-token-precedence-secret";
+    const ts = String(Date.now());
+    const host = "api.get-on.tech";
+
+    const sign = async (body: string) =>
+      signWorkerRequest(secret, {
+        ts,
+        host,
+        ip: "",
+        bodyHash: await sha256Hex(body),
+      });
+
+    const noZoneBody = JSON.stringify({
+      path: "/zones/__ZONE__/custom_hostnames/fallback_origin",
+      method: "GET",
+    });
+    const noZoneRes = await worker.fetch(
+      new Request("https://api.get-on.tech/domains/cloudflare", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-gs-host": host,
+          "x-gs-ip": "",
+          "x-gs-ts": ts,
+          "x-gs-sig": await sign(noZoneBody),
+        },
+        body: noZoneBody,
+      }),
+      {
+        WORKER_SHARED_SECRET: secret,
+        CLOUDFLARE_API_TOKEN: "analytics-only-token",
+      },
+    );
+    expect(noZoneRes.status).toBe(503);
+    expect(await noZoneRes.json()).toMatchObject({
+      success: false,
+      errors: [{ code: 503, message: "DOMAINS_ZONE_NOT_CONFIGURED" }],
+    });
+
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ success: true, result: { id: "cf-1" } }), { status: 200 }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const tokenBody = JSON.stringify({
+      path: "/zones/__ZONE__/custom_hostnames/cf-1",
+      method: "GET",
+      zoneId: "zone-from-web",
+      apiToken: "explicit-domains-token",
+    });
+    const tokenRes = await worker.fetch(
+      new Request("https://api.get-on.tech/domains/cloudflare", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-gs-host": host,
+          "x-gs-ip": "",
+          "x-gs-ts": ts,
+          "x-gs-sig": await sign(tokenBody),
+        },
+        body: tokenBody,
+      }),
+      {
+        WORKER_SHARED_SECRET: secret,
+        CLOUDFLARE_API_TOKEN: "analytics-only-token",
+      },
+    );
+    expect(tokenRes.status).toBe(200);
+    const [upstreamUrl, upstreamInit] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(upstreamUrl).toBe(
+      "https://api.cloudflare.com/client/v4/zones/zone-from-web/custom_hostnames/cf-1",
+    );
+    expect((upstreamInit.headers as Record<string, string>).Authorization).toBe(
+      "Bearer explicit-domains-token",
+    );
+  });
 });
 

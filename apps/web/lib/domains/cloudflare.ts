@@ -351,6 +351,25 @@ export class CloudflareHostnameProvider implements HostnameProvider {
     return result.result;
   }
 
+  private async directRequest(
+    path: string,
+    options: { method?: string; body?: string },
+  ): Promise<Response> {
+    const resolvedPath =
+      path.includes("__ZONE__") && this.zoneId
+        ? path.replace("__ZONE__", encodeURIComponent(this.zoneId))
+        : path;
+    return this.fetchImpl(`https://api.cloudflare.com/client/v4${resolvedPath}`, {
+      method: options.method ?? "GET",
+      headers: {
+        Authorization: `Bearer ${this.apiToken}`,
+        "Content-Type": "application/json",
+      },
+      body: options.body,
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+  }
+
   private async requestWithInfo<T>(
     path: string,
     options: {
@@ -366,14 +385,23 @@ export class CloudflareHostnameProvider implements HostnameProvider {
       throw new ProviderError("PROVIDER_UNAVAILABLE");
     }
 
+    const useWorker = Boolean(this.workerUrl && this.workerSecret);
+    const hasDirect = Boolean(this.zoneId && this.apiToken);
+
     this.requests += 1;
     let lastError: ProviderError | null = null;
     for (let attempt = 0; attempt <= this.retries; attempt += 1) {
       await this.takeSlot();
       try {
-        const useWorker = Boolean(this.workerUrl && this.workerSecret);
-        const response = useWorker
-          ? await signedWorkerFetch("/domains/cloudflare", {
+        let response: Response;
+        let payload: (CfEnvelope<T> & { ok?: boolean; error?: string }) | null = null;
+        let usedWorker = false;
+
+        if (useWorker) {
+          usedWorker = true;
+          let workerFallback = false;
+          try {
+            response = await signedWorkerFetch("/domains/cloudflare", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
@@ -387,32 +415,68 @@ export class CloudflareHostnameProvider implements HostnameProvider {
               workerSecret: this.workerSecret,
               fetchImpl: this.fetchImpl,
               timeoutMs: this.timeoutMs,
-            })
-          : await this.fetchImpl(
-              `https://api.cloudflare.com/client/v4${path}`,
-              {
-                method: options.method ?? "GET",
-                headers: {
-                  Authorization: `Bearer ${this.apiToken}`,
-                  "Content-Type": "application/json",
-                },
-                body: options.body,
-                signal: AbortSignal.timeout(this.timeoutMs),
-              },
-            );
+            });
+            payload = (await response.json().catch(() => null)) as
+              | (CfEnvelope<T> & { ok?: boolean; error?: string })
+              | null;
 
-        if (response.status === 404 && options.notFound) {
-          this.failures = 0;
-          this.lastSuccessAt = Date.now();
-          return {
-            result: null,
-            info: { page: 1, totalPages: 1, total: 0 },
-          };
+            const isCfEnvelope =
+              payload != null &&
+              typeof payload === "object" &&
+              typeof payload.success === "boolean";
+            const workerFailed =
+              !response.ok &&
+              (!isCfEnvelope ||
+                response.status === 401 ||
+                response.status === 403 ||
+                response.status >= 500);
+            if (workerFailed && hasDirect) {
+              workerFallback = true;
+            }
+          } catch {
+            if (!hasDirect) {
+              throw new ProviderError("PROVIDER_UNAVAILABLE", { retryable: true });
+            }
+            workerFallback = true;
+            response = undefined as unknown as Response;
+          }
+
+          if (workerFallback && hasDirect) {
+            usedWorker = false;
+            response = await this.directRequest(path, options);
+            payload = (await response.json().catch(() => null)) as
+              | (CfEnvelope<T> & { ok?: boolean; error?: string })
+              | null;
+          }
+        } else {
+          response = await this.directRequest(path, options);
+          payload = (await response.json().catch(() => null)) as
+            | (CfEnvelope<T> & { ok?: boolean; error?: string })
+            | null;
         }
 
-        const payload = (await response.json().catch(() => null)) as
-          | CfEnvelope<T>
-          | null;
+        const isCfEnvelope =
+          payload != null &&
+          typeof payload === "object" &&
+          typeof payload.success === "boolean";
+
+        if (response.status === 404) {
+          if (usedWorker && !isCfEnvelope) {
+            // 404 came from an undeployed worker route, not Cloudflare's API.
+            throw new ProviderError("PROVIDER_UNAVAILABLE", {
+              status: 404,
+              retryable: true,
+            });
+          }
+          if (options.notFound) {
+            this.failures = 0;
+            this.lastSuccessAt = Date.now();
+            return {
+              result: null,
+              info: { page: 1, totalPages: 1, total: 0 },
+            };
+          }
+        }
 
         if (response.ok && payload?.success !== false) {
           this.failures = 0;

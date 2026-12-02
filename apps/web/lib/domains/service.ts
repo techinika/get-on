@@ -767,7 +767,7 @@ export class DomainService {
     hostnameId: string,
     options: { skipProviderRetry?: boolean } = {},
   ): Promise<DomainHostname> {
-    const host = await this.loadHostname(hostnameId);
+    let host = await this.loadHostname(hostnameId);
     if (host.status === "removed") {
       await this.logStep(hostnameId, hostnameId, "refresh_removed", "Address already removed, skipping", {
         hostnameId,
@@ -800,6 +800,28 @@ export class DomainService {
       return host;
     }
 
+    if (!host.providerId && !options.skipProviderRetry && host.status !== "blocked") {
+      const ensured = await this.ensureProviderHostname(
+        host,
+        host.cnameTarget || this.cnameTarget(),
+      );
+      host = ensured.host;
+      if (ensured.fixedReason) {
+        await this.logStep(
+          domain.id,
+          hostnameId,
+          "refresh_provider_recovered",
+          ensured.fixedReason,
+          {
+            hostnameId,
+            hostname: host.hostname,
+            providerId: host.providerId,
+          },
+        );
+      }
+      if (host.status === "removed") return host;
+    }
+
     let providerStatus: Exclude<HostnameStatus, "removed"> = host.status;
     let latestProvider: ProviderHostname | null = null;
     if (host.providerId) {
@@ -827,6 +849,27 @@ export class DomainService {
             sslStatus: provider.sslStatus,
             mappedStatus: providerStatus,
           });
+        } else if (!options.skipProviderRetry && host.status !== "blocked") {
+          const ensured = await this.ensureProviderHostname(
+            host,
+            host.cnameTarget || this.cnameTarget(),
+          );
+          host = ensured.host;
+          if (ensured.fixedReason) {
+            await this.logStep(
+              domain.id,
+              hostnameId,
+              "refresh_provider_recovered",
+              ensured.fixedReason,
+              {
+                hostnameId,
+                hostname: host.hostname,
+                providerId: host.providerId,
+              },
+            );
+          }
+          if (host.status === "removed") return host;
+          providerStatus = host.status;
         }
       } catch {
         await this.logStep(domain.id, hostnameId, "refresh_provider_failed", "Provider hostname poll failed", {
@@ -834,6 +877,7 @@ export class DomainService {
           hostname: host.hostname,
           providerId: host.providerId,
         });
+        if (host.status === "removed") return host;
         providerStatus = host.status;
       }
     }

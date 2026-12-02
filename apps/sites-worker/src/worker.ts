@@ -63,6 +63,22 @@ function memoStore(base: SiteStore): SiteStore {
   };
 }
 
+function isPlatformPassThroughHost(
+  rawHostHeader: string | null,
+  rootDomain: string,
+): boolean {
+  const host = (rawHostHeader ?? "").trim().toLowerCase().split(":")[0] ?? "";
+  const root = rootDomain.trim().toLowerCase().split(":")[0] ?? "";
+  if (!host || !root) return false;
+  return (
+    host === root ||
+    host === `www.${root}` ||
+    host === `app.${root}` ||
+    host === `admin.${root}` ||
+    host === `api.${root}`
+  );
+}
+
 async function serve(
   request: Request,
   env: WorkerEnv,
@@ -70,6 +86,18 @@ async function serve(
   cache: CacheLike | null,
 ): Promise<Response> {
   const rootDomain = env.ROOT_DOMAIN || DEFAULT_ROOT_DOMAIN;
+  const rawHost =
+    request.headers.get("host") ||
+    (() => {
+      try {
+        return new URL(request.url).host;
+      } catch {
+        return null;
+      }
+    })();
+  if (isPlatformPassThroughHost(rawHost, rootDomain)) {
+    return fetch(request);
+  }
   const base = createCloudflareStore({
     kv: env.SITES_KV,
     bucket: env.SITES_BUCKET,

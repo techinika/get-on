@@ -120,6 +120,7 @@ function cloudflareStore(config: PublishConfig): PublishStore {
   const { accountId, apiToken, kvNamespaceId, r2Bucket, workerUrl, workerSecret } =
     requireCloudflareConfig(config);
   const useWorker = Boolean(workerUrl && workerSecret);
+  const directReady = Boolean(accountId && apiToken && kvNamespaceId && r2Bucket);
   const workerOpts = useWorker ? { workerUrl, workerSecret } : undefined;
   const headers = { Authorization: `Bearer ${apiToken}` };
 
@@ -134,7 +135,7 @@ function cloudflareStore(config: PublishConfig): PublishStore {
         );
         return;
       } catch {
-        throw new Error("UPLOAD_FAILED");
+        if (!directReady) throw new Error("UPLOAD_FAILED");
       }
     }
     const url = `${API}/accounts/${accountId}/r2/buckets/${encodeURIComponent(
@@ -153,12 +154,22 @@ function cloudflareStore(config: PublishConfig): PublishStore {
 
   async function getObject(key: string): Promise<Uint8Array> {
     if (useWorker) {
-      const object = await getR2Object(key, workerOpts).catch(() => null);
-      if (!object) {
-        console.error(`[publish] could not verify ${key} via worker`);
-        throw new Error("UPLOAD_FAILED");
+      try {
+        const object = await getR2Object(key, workerOpts);
+        if (!object) {
+          if (!directReady) {
+            console.error(`[publish] could not verify ${key} via worker`);
+            throw new Error("UPLOAD_FAILED");
+          }
+        } else {
+          return object.bytes;
+        }
+      } catch {
+        if (!directReady) {
+          console.error(`[publish] could not verify ${key} via worker`);
+          throw new Error("UPLOAD_FAILED");
+        }
       }
-      return object.bytes;
     }
     const url = `${API}/accounts/${accountId}/r2/buckets/${encodeURIComponent(
       r2Bucket,
@@ -173,7 +184,11 @@ function cloudflareStore(config: PublishConfig): PublishStore {
 
   async function readValue(key: string): Promise<unknown> {
     if (useWorker) {
-      return getKvJson(key, workerOpts);
+      try {
+        return await getKvJson(key, workerOpts);
+      } catch {
+        if (!directReady) return null;
+      }
     }
     const url = `${API}/accounts/${accountId}/storage/kv/namespaces/${encodeURIComponent(
       kvNamespaceId,
@@ -190,8 +205,12 @@ function cloudflareStore(config: PublishConfig): PublishStore {
 
   async function putValue(key: string, value: unknown): Promise<void> {
     if (useWorker) {
-      await putKvJson(key, value, workerOpts);
-      return;
+      try {
+        await putKvJson(key, value, workerOpts);
+        return;
+      } catch {
+        if (!directReady) throw new Error("POINTER_WRITE_FAILED");
+      }
     }
     const url = `${API}/accounts/${accountId}/storage/kv/namespaces/${encodeURIComponent(
       kvNamespaceId,
@@ -209,8 +228,12 @@ function cloudflareStore(config: PublishConfig): PublishStore {
 
   async function deleteValue(key: string): Promise<void> {
     if (useWorker) {
-      await deleteKvKey(key, workerOpts);
-      return;
+      try {
+        await deleteKvKey(key, workerOpts);
+        return;
+      } catch {
+        if (!directReady) throw new Error("POINTER_DELETE_FAILED");
+      }
     }
     const url = `${API}/accounts/${accountId}/storage/kv/namespaces/${encodeURIComponent(
       kvNamespaceId,

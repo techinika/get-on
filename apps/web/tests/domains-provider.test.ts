@@ -386,6 +386,84 @@ describe("cloudflare hostname provider", () => {
       status: "active",
     });
   });
+
+  it("falls back to direct Cloudflare API when api-worker returns 404 or 503 and direct creds exist", async () => {
+    const dualConfig = readDomainsConfig(
+      env({
+        DOMAINS_PROVIDER: "cloudflare",
+        CF_SAAS_ZONE_ID: "zone-direct",
+        CF_API_TOKEN_DOMAINS: "direct-token",
+        CF_SAAS_CNAME_TARGET: "customers.get-on.tech",
+        AI_WORKER_URL: "https://api.get-on.tech",
+        WORKER_SHARED_SECRET: "domains-worker-secret",
+      }),
+    );
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("https://api.get-on.tech/")) {
+        return new Response(JSON.stringify({ ok: false, error: "NOT_FOUND" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      expect(url).toBe(
+        "https://api.cloudflare.com/client/v4/zones/zone-direct/custom_hostnames/cf-fallback",
+      );
+      return new Response(
+        JSON.stringify({
+          success: true,
+          result: {
+            id: "cf-fallback",
+            hostname: "geton.ubuhanga.tech",
+            status: "active",
+            ssl: { status: "active" },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    const provider = new CloudflareHostnameProvider(dualConfig, {
+      fetch: fetchMock as typeof globalThis.fetch,
+      sleep: async () => {},
+      retries: 0,
+    });
+    const host = await provider.getHostname("cf-fallback");
+    expect(host).toMatchObject({
+      id: "cf-fallback",
+      hostname: "geton.ubuhanga.tech",
+      status: "active",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not mistake a worker 404 NOT_FOUND for a missing hostname when direct creds are absent", async () => {
+    const workerOnlyConfig = readDomainsConfig(
+      env({
+        DOMAINS_PROVIDER: "cloudflare",
+        CF_SAAS_CNAME_TARGET: "customers.get-on.tech",
+        AI_WORKER_URL: "https://api.get-on.tech",
+        WORKER_SHARED_SECRET: "domains-worker-secret",
+      }),
+    );
+
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ ok: false, error: "NOT_FOUND" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const provider = new CloudflareHostnameProvider(workerOnlyConfig, {
+      fetch: fetchMock as typeof globalThis.fetch,
+      sleep: async () => {},
+      retries: 0,
+    });
+
+    await expect(provider.getHostname("cf-missing-route")).rejects.toMatchObject({
+      code: "PROVIDER_UNAVAILABLE",
+    });
+  });
 });
 
 function dohFetch(answer: unknown, status = 200) {

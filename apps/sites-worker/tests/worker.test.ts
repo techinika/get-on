@@ -509,5 +509,56 @@ describe("health, CSP, and interactive endpoints", () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  it("passes platform hosts through via fetch(request) while serving custom domains and /_gs/health", async () => {
+    const worker = createSiteWorker({ cache: null });
+    const env = buildEnv({
+      hostname: "geton.ubuhanga.tech",
+      files: {
+        "sites/site-1/v/pub-1/index.html": objectOf("<!doctype html><title>Ubuhanga</title>"),
+      },
+    });
+    const originalFetch = globalThis.fetch;
+    const proxiedHosts: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const req = input instanceof Request ? input : new Request(String(input));
+      proxiedHosts.push(new URL(req.url).host);
+      return new Response("origin-ok", { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      for (const platformHost of [
+        "get-on.tech",
+        "www.get-on.tech",
+        "app.get-on.tech",
+        "admin.get-on.tech",
+        "api.get-on.tech",
+      ]) {
+        const res = await worker.fetch(requestFor(platformHost, "/"), env);
+        expect(res.status).toBe(200);
+        expect(await res.text()).toBe("origin-ok");
+      }
+      expect(proxiedHosts).toEqual([
+        "get-on.tech",
+        "www.get-on.tech",
+        "app.get-on.tech",
+        "admin.get-on.tech",
+        "api.get-on.tech",
+      ]);
+
+      const customHealth = await worker.fetch(
+        requestFor("geton.ubuhanga.tech", "/_gs/health"),
+        env,
+      );
+      expect(customHealth.status).toBe(200);
+      expect(await customHealth.text()).toBe("ok");
+
+      const customPage = await worker.fetch(requestFor("geton.ubuhanga.tech", "/"), env);
+      expect(customPage.status).toBe(200);
+      expect(await customPage.text()).toContain("Ubuhanga");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });
 

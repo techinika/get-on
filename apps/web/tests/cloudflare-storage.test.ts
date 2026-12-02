@@ -120,4 +120,34 @@ describe("cloudflare storage and turnstile worker client", () => {
     ).resolves.toEqual({ ok: true });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it("throws WORKER_ENDPOINT_NOT_FOUND on worker 404 NOT_FOUND but returns null on KEY_NOT_FOUND", async () => {
+    const missingKeyFetch = vi.fn(async () =>
+      new Response(JSON.stringify({ ok: false, error: "KEY_NOT_FOUND" }), {
+        status: 404,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    await expect(
+      getKvJson("host:missing.example.com", {
+        workerUrl: "https://api.get-on.tech",
+        workerSecret: "secret-1",
+        fetchImpl: missingKeyFetch as typeof globalThis.fetch,
+      }),
+    ).resolves.toBeNull();
+
+    const undeployedRouteFetch = vi.fn(async () =>
+      new Response(JSON.stringify({ ok: false, error: "NOT_FOUND" }), {
+        status: 404,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    await expect(
+      getKvJson("host:demo.example.com", {
+        workerUrl: "https://api.get-on.tech",
+        workerSecret: "secret-1",
+        fetchImpl: undeployedRouteFetch as typeof globalThis.fetch,
+      }),
+    ).rejects.toThrow("WORKER_ENDPOINT_NOT_FOUND");
+  });
 });

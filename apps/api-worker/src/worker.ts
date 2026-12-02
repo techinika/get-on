@@ -1284,6 +1284,12 @@ async function handleDomainsCloudflareProxy(
     typeof parsed.zoneId === "string" && parsed.zoneId.trim()
       ? parsed.zoneId.trim()
       : defaultZoneId;
+  if (rawPath.includes("__ZONE__") && !requestedZoneId) {
+    return jsonResponse(503, {
+      success: false,
+      errors: [{ code: 503, message: "DOMAINS_ZONE_NOT_CONFIGURED" }],
+    });
+  }
   const resolvedPath = rawPath.includes("__ZONE__") && requestedZoneId
     ? rawPath.replace("__ZONE__", encodeURIComponent(requestedZoneId))
     : rawPath;
@@ -1297,8 +1303,8 @@ async function handleDomainsCloudflareProxy(
 
   const apiToken = (
     env.CF_API_TOKEN_DOMAINS ||
-    env.CLOUDFLARE_API_TOKEN ||
     (typeof parsed.apiToken === "string" ? parsed.apiToken : "") ||
+    env.CLOUDFLARE_API_TOKEN ||
     ""
   ).trim();
   if (!apiToken) {

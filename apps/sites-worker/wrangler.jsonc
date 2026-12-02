@@ -7,7 +7,7 @@
 	"preview_urls": false,
 	"routes": [
 		{
-			"pattern": "*.get-on.tech/*",
+			"pattern": "*/*",
 			"zone_name": "get-on.tech"
 		}
 	],

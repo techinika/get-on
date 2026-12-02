@@ -47,7 +47,16 @@ export async function getR2Object(
     workerSecret: options?.workerSecret,
     fetchImpl: options?.fetchImpl,
   });
-  if (response.status === 404) return null;
+  if (response.status === 404) {
+    const contentType = response.headers.get("content-type") ?? "";
+    if (contentType.includes("application/json")) {
+      const errBody = (await response.json().catch(() => null)) as { error?: string } | null;
+      if (errBody?.error === "NOT_FOUND") {
+        throw new Error("WORKER_ENDPOINT_NOT_FOUND");
+      }
+    }
+    return null;
+  }
   if (!response.ok) {
     console.error(`[cloudflare-storage] GET ${key} failed: ${response.status}`);
     throw new Error("R2_READ_FAILED");
@@ -89,8 +98,16 @@ export async function getKvJson<T = unknown>(
     workerSecret: options?.workerSecret,
     fetchImpl: options?.fetchImpl,
   });
-  if (response.status === 404) return null;
-  if (!response.ok) return null;
+  if (response.status === 404) {
+    const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+    if (payload?.error === "NOT_FOUND") {
+      throw new Error("WORKER_ENDPOINT_NOT_FOUND");
+    }
+    return null;
+  }
+  if (!response.ok) {
+    throw new Error("POINTER_READ_FAILED");
+  }
   const payload = (await response.json().catch(() => null)) as { ok?: boolean; value?: T } | null;
   return payload?.value ?? null;
 }
