@@ -1071,7 +1071,11 @@ export async function purgeProject(
   const { data: media } = await admin.from("media").select("path").eq("project_id", projectId);
   const paths = (media ?? []).map((item) => item.path).filter(Boolean);
   if (paths.length > 0) {
-    await admin.storage.from("project-media").remove(paths);
+    const { deleteR2Objects, hasWorkerCredentials } = await import("@/lib/cloudflare/storage");
+    if (hasWorkerCredentials()) {
+      await deleteR2Objects(paths.map((p) => `media/${p}`)).catch(() => undefined);
+    }
+    await admin.storage.from("project-media").remove(paths).catch(() => undefined);
   }
 
   await logActivity({

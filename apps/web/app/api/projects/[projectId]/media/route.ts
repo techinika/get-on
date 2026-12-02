@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { requireProject } from "../pages/_lib";
 import { touchProject } from "@/lib/project-activity";
 import { planLimits } from "@/lib/team";
+import { deleteR2Objects, hasWorkerCredentials, putR2Object } from "@/lib/cloudflare/storage";
+import { publicMediaUrl } from "@/lib/media";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { ensureBucket } from "@/lib/supabase/storage";
 
@@ -90,16 +92,31 @@ export async function POST(request: Request, { params }: Params) {
   const height = Number.isFinite(rawHeight) && rawHeight > 0 ? Math.round(rawHeight) : null;
   const name = `${projectId}/${crypto.randomUUID()}-${slug(file.name)}.${ext}`;
 
-  const storageAdmin = createAdminClient();
-  await ensureBucket(storageAdmin, BUCKET, { public: false });
-
   const buffer = await file.arrayBuffer();
-  const { error: uploadError } = await storageAdmin.storage
-    .from(BUCKET)
-    .upload(name, buffer, { contentType: file.type, upsert: false });
-  if (uploadError) {
-    console.error("[media] storage upload failed:", uploadError.message);
-    return NextResponse.json({ error: "UPLOAD_FAILED" }, { status: 500 });
+  const bytes = new Uint8Array(buffer);
+  const useCloudflareR2 = hasWorkerCredentials();
+
+  if (useCloudflareR2) {
+    try {
+      await putR2Object(`media/${name}`, bytes, file.type);
+    } catch (uploadError) {
+      console.error(
+        "[media] R2 upload failed:",
+        uploadError instanceof Error ? uploadError.message : uploadError,
+      );
+      return NextResponse.json({ error: "UPLOAD_FAILED" }, { status: 500 });
+    }
+  } else {
+    const storageAdmin = createAdminClient();
+    await ensureBucket(storageAdmin, BUCKET, { public: false });
+
+    const { error: uploadError } = await storageAdmin.storage
+      .from(BUCKET)
+      .upload(name, buffer, { contentType: file.type, upsert: false });
+    if (uploadError) {
+      console.error("[media] storage upload failed:", uploadError.message);
+      return NextResponse.json({ error: "UPLOAD_FAILED" }, { status: 500 });
+    }
   }
 
   const { data: media, error: insertError } = await ctx.supabase
@@ -119,14 +136,24 @@ export async function POST(request: Request, { params }: Params) {
 
   if (insertError || !media) {
     console.error("[media] db insert failed:", insertError?.message);
-    await storageAdmin.storage.from(BUCKET).remove([name]);
+    if (useCloudflareR2) {
+      await deleteR2Objects([`media/${name}`]).catch(() => undefined);
+    } else {
+      const storageAdmin = createAdminClient();
+      await storageAdmin.storage.from(BUCKET).remove([name]);
+    }
     return NextResponse.json({ error: "UNKNOWN" }, { status: 500 });
   }
 
   await touchProject(ctx.supabase, projectId);
 
-  const { data: signed } = await storageAdmin.storage.from(BUCKET).createSignedUrl(name, 3600);
-  return NextResponse.json({ media: { ...media, url: signed?.signedUrl ?? null } });
+  let url = publicMediaUrl(name);
+  if (!useCloudflareR2 && url.startsWith("/api/media/")) {
+    const storageAdmin = createAdminClient();
+    const { data: signed } = await storageAdmin.storage.from(BUCKET).createSignedUrl(name, 3600);
+    if (signed?.signedUrl) url = signed.signedUrl;
+  }
+  return NextResponse.json({ media: { ...media, url } });
 }
 
 
@@ -194,8 +221,11 @@ export async function DELETE(request: Request, { params }: Params) {
   }
 
   if (ctx.current.team.role === "owner" || ctx.current.team.role === "admin") {
+    if (hasWorkerCredentials()) {
+      await deleteR2Objects([`media/${media.path}`]).catch(() => undefined);
+    }
     const storageAdmin = createAdminClient();
-    await storageAdmin.storage.from(BUCKET).remove([media.path]);
+    await storageAdmin.storage.from(BUCKET).remove([media.path]).catch(() => undefined);
     const { error } = await ctx.supabase.from("media").delete().eq("id", media.id);
     if (error) {
       return NextResponse.json({ error: "UNKNOWN" }, { status: 500 });

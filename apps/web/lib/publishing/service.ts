@@ -23,6 +23,7 @@ import {
 } from "./live-pointer";
 import { createPublishStore } from "./store";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { getR2Object, hasWorkerCredentials } from "@/lib/cloudflare/storage";
 import { markReferralPublished } from "@/lib/referral-rewards";
 import { logTeamActivity } from "@/lib/activity/log";
 
@@ -205,12 +206,20 @@ async function readImageBytes(
   media: SourceMedia[],
 ): Promise<Map<string, Uint8Array>> {
   const bytes = new Map<string, Uint8Array>();
+  const useR2 = hasWorkerCredentials();
   let cursor = 0;
   const workers = Array.from({ length: Math.min(4, media.length) }, async () => {
     while (cursor < media.length) {
       const item = media[cursor]!;
       cursor += 1;
       try {
+        if (useR2) {
+          const object = await getR2Object(`media/${item.path}`).catch(() => null);
+          if (object && object.bytes.byteLength > 0) {
+            bytes.set(item.id, object.bytes);
+            continue;
+          }
+        }
         const { data, error } = await supabase.storage
           .from("project-media")
           .download(item.path);

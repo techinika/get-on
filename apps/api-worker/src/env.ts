@@ -43,9 +43,42 @@ export interface ScheduledControllerLike {
   noRetry?: () => void;
 }
 
+export interface KvListResultLike {
+  keys: Array<{ name: string; expiration?: number; metadata?: unknown }>;
+  list_complete: boolean;
+  cursor?: string;
+}
+
 export interface KvNamespaceLike {
-  get(key: string, type: "json" | "text"): Promise<unknown>;
+  get(key: string, type?: "json" | "text" | { type?: "json" | "text"; cacheTtl?: number }): Promise<unknown>;
   put?(key: string, value: string): Promise<void>;
+  delete?(key: string): Promise<void>;
+  list?(options?: { prefix?: string; limit?: number; cursor?: string }): Promise<KvListResultLike>;
+}
+
+export interface R2HttpMetadataLike {
+  contentType?: string;
+}
+
+export interface R2ObjectLike {
+  etag?: string;
+  httpEtag?: string;
+  size?: number;
+  httpMetadata?: R2HttpMetadataLike;
+  arrayBuffer(): Promise<ArrayBuffer>;
+}
+
+export interface R2PutOptionsLike {
+  httpMetadata?: {
+    contentType?: string;
+    cacheControl?: string;
+  };
+}
+
+export interface R2BucketLike {
+  get(key: string): Promise<R2ObjectLike | null>;
+  put(key: string, value: ArrayBuffer | ArrayBufferView | string | ReadableStream, options?: R2PutOptionsLike): Promise<unknown>;
+  delete(keys: string | string[]): Promise<void>;
 }
 
 export interface AiGatewayOptions {
@@ -84,10 +117,17 @@ export interface ApiWorkerEnv {
   CF_API_TOKEN_DOMAINS?: string;
   CLOUDFLARE_ZONE_ID?: string;
   CF_SAAS_ZONE_ID?: string;
+  TURNSTILE_SECRET_KEY?: string;
   RESEND_API_KEY?: string;
+  EMAIL_FROM_TRANSACTIONAL?: string;
+  EMAIL_FROM_BILLING?: string;
+  EMAIL_FROM_MARKETING?: string;
   EMAIL_RELAY_URL?: string;
   EMAIL_RELAY_SECRET?: string;
   AI?: AiBindingLike;
   JOBS_QUEUE?: QueueLike<JobMessageBody>;
   SITES_KV?: KvNamespaceLike;
+  SITES_BUCKET?: R2BucketLike;
+  ASSETS_BUCKET?: R2BucketLike;
+  get_on_sites?: R2BucketLike;
 }

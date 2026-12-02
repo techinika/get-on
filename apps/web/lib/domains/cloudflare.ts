@@ -1,3 +1,4 @@
+import { signedWorkerFetch } from "@/lib/cloudflare/worker-client";
 import type { DomainsConfig } from "./config";
 import { requireCloudflareDomainsConfig } from "./config";
 import { ProviderError } from "./errors";
@@ -129,6 +130,8 @@ export class CloudflareHostnameProvider implements HostnameProvider {
   private readonly zoneId: string;
   private readonly apiToken: string;
   private readonly cnameTarget: string;
+  private readonly workerUrl?: string;
+  private readonly workerSecret?: string;
   private readonly includedHostnames: number;
   private readonly maximumHostnames: number;
   private readonly providerRps: number;
@@ -150,6 +153,8 @@ export class CloudflareHostnameProvider implements HostnameProvider {
     this.zoneId = required.zoneId;
     this.apiToken = required.apiToken;
     this.cnameTarget = required.cnameTarget;
+    this.workerUrl = required.workerUrl;
+    this.workerSecret = required.workerSecret;
     this.includedHostnames = config.includedHostnames;
     this.maximumHostnames =
       options.maximumHostnames ?? config.maximumHostnames;
@@ -162,12 +167,16 @@ export class CloudflareHostnameProvider implements HostnameProvider {
     this.retries = options.retries ?? 3;
   }
 
+  private zoneSlug(): string {
+    return this.zoneId ? encodeURIComponent(this.zoneId) : "__ZONE__";
+  }
+
   async checkSetup(): Promise<ProviderSetup> {
     const problems: string[] = [];
     if (!this.cnameTarget) problems.push("The connection target is not set.");
     try {
       const result = await this.request<{ status?: string; origin?: string }>(
-        `/zones/${encodeURIComponent(this.zoneId)}/custom_hostnames/fallback_origin`,
+        `/zones/${this.zoneSlug()}/custom_hostnames/fallback_origin`,
       );
       if (result?.status !== "active") {
         problems.push(
@@ -183,7 +192,7 @@ export class CloudflareHostnameProvider implements HostnameProvider {
     try {
       const routes = await this.request<
         { id?: string; pattern?: string; script?: string }[]
-      >(`/zones/${encodeURIComponent(this.zoneId)}/workers/routes`);
+      >(`/zones/${this.zoneSlug()}/workers/routes`);
       if (Array.isArray(routes)) {
         const hasCatchAll = routes.some((route) => {
           const pattern = (route.pattern ?? "").trim();
@@ -207,7 +216,7 @@ export class CloudflareHostnameProvider implements HostnameProvider {
 
   async createHostname(input: CreateHostnameInput): Promise<ProviderHostname> {
     const raw = await this.request<CfHostname>(
-      `/zones/${encodeURIComponent(this.zoneId)}/custom_hostnames`,
+      `/zones/${this.zoneSlug()}/custom_hostnames`,
       {
         method: "POST",
         body: JSON.stringify({
@@ -226,7 +235,7 @@ export class CloudflareHostnameProvider implements HostnameProvider {
     mode: HostnameMode = "switch_now",
   ): Promise<ProviderHostname | null> {
     const raw = await this.request<CfHostname>(
-      `/zones/${encodeURIComponent(this.zoneId)}/custom_hostnames/${encodeURIComponent(id)}`,
+      `/zones/${this.zoneSlug()}/custom_hostnames/${encodeURIComponent(id)}`,
       { notFound: true },
     );
     return raw ? mapHostname(raw, mode) : null;
@@ -238,7 +247,7 @@ export class CloudflareHostnameProvider implements HostnameProvider {
   ): Promise<ProviderHostname | null> {
     const normalized = hostname.trim().toLowerCase();
     const list = await this.request<CfHostname[]>(
-      `/zones/${encodeURIComponent(this.zoneId)}/custom_hostnames?hostname=${encodeURIComponent(normalized)}&per_page=10`,
+      `/zones/${this.zoneSlug()}/custom_hostnames?hostname=${encodeURIComponent(normalized)}&per_page=10`,
     );
     const match = (list ?? []).find(
       (item) => item.hostname?.toLowerCase() === normalized,
@@ -251,7 +260,7 @@ export class CloudflareHostnameProvider implements HostnameProvider {
     mode: HostnameMode = "switch_now",
   ): Promise<ProviderHostname> {
     const raw = await this.request<CfHostname>(
-      `/zones/${encodeURIComponent(this.zoneId)}/custom_hostnames/${encodeURIComponent(id)}`,
+      `/zones/${this.zoneSlug()}/custom_hostnames/${encodeURIComponent(id)}`,
       {
         method: "PATCH",
         body: JSON.stringify({ ssl: sslSettings(mode) }),
@@ -264,14 +273,14 @@ export class CloudflareHostnameProvider implements HostnameProvider {
 
   async deleteHostname(id: string): Promise<void> {
     await this.request(
-      `/zones/${encodeURIComponent(this.zoneId)}/custom_hostnames/${encodeURIComponent(id)}`,
+      `/zones/${this.zoneSlug()}/custom_hostnames/${encodeURIComponent(id)}`,
       { method: "DELETE", notFound: true },
     );
   }
 
   async listHostnames(page: number): Promise<ProviderPage> {
     const result = await this.requestWithInfo<CfHostname[]>(
-      `/zones/${encodeURIComponent(this.zoneId)}/custom_hostnames?page=${Math.max(
+      `/zones/${this.zoneSlug()}/custom_hostnames?page=${Math.max(
         1,
         page,
       )}&per_page=50`,
@@ -362,18 +371,35 @@ export class CloudflareHostnameProvider implements HostnameProvider {
     for (let attempt = 0; attempt <= this.retries; attempt += 1) {
       await this.takeSlot();
       try {
-        const response = await this.fetchImpl(
-          `https://api.cloudflare.com/client/v4${path}`,
-          {
-            method: options.method ?? "GET",
-            headers: {
-              Authorization: `Bearer ${this.apiToken}`,
-              "Content-Type": "application/json",
-            },
-            body: options.body,
-            signal: AbortSignal.timeout(this.timeoutMs),
-          },
-        );
+        const useWorker = Boolean(this.workerUrl && this.workerSecret);
+        const response = useWorker
+          ? await signedWorkerFetch("/domains/cloudflare", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                path,
+                method: options.method ?? "GET",
+                ...(options.body !== undefined ? { body: options.body } : {}),
+                ...(this.zoneId ? { zoneId: this.zoneId } : {}),
+                ...(this.apiToken ? { apiToken: this.apiToken } : {}),
+              }),
+              workerUrl: this.workerUrl,
+              workerSecret: this.workerSecret,
+              fetchImpl: this.fetchImpl,
+              timeoutMs: this.timeoutMs,
+            })
+          : await this.fetchImpl(
+              `https://api.cloudflare.com/client/v4${path}`,
+              {
+                method: options.method ?? "GET",
+                headers: {
+                  Authorization: `Bearer ${this.apiToken}`,
+                  "Content-Type": "application/json",
+                },
+                body: options.body,
+                signal: AbortSignal.timeout(this.timeoutMs),
+              },
+            );
 
         if (response.status === 404 && options.notFound) {
           this.failures = 0;

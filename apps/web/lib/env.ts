@@ -27,7 +27,10 @@ function getEnv(): Env {
     privacyEmail: process.env.TEAM_EMAIL ?? process.env.SUPPORT_EMAIL ?? "team@get-on.tech",
     abuseEmail: process.env.TEAM_EMAIL ?? process.env.ABUSE_EMAIL ?? "team@get-on.tech",
     teamEmail: process.env.TEAM_EMAIL ?? "team@get-on.tech",
-    emailTransport: process.env.EMAIL_TRANSPORT ?? "console",
+    emailTransport:
+      process.env.EMAIL_PROVIDER ??
+      process.env.EMAIL_TRANSPORT ??
+      (process.env.WORKER_SHARED_SECRET ? "worker" : "console"),
     workerSharedSecret: process.env.WORKER_SHARED_SECRET ?? "",
     appOrigin: process.env.APP_ORIGIN ?? "",
     formTokenSecret: process.env.FORM_TOKEN_SECRET ?? "dev-form-token-secret-change-me",

@@ -12,6 +12,13 @@ import {
   writeNodeSitePointer,
 } from "@get-on/site-server/node";
 import type { SitePointer } from "@get-on/site-server";
+import {
+  deleteKvKey,
+  getKvJson,
+  getR2Object,
+  putKvJson,
+  putR2Object,
+} from "@/lib/cloudflare/storage";
 import type { PublishConfig } from "./config";
 import { requireCloudflareConfig } from "./config";
 
@@ -110,11 +117,26 @@ async function readCloudflareResponse(
 }
 
 function cloudflareStore(config: PublishConfig): PublishStore {
-  const { accountId, apiToken, kvNamespaceId, r2Bucket } =
+  const { accountId, apiToken, kvNamespaceId, r2Bucket, workerUrl, workerSecret } =
     requireCloudflareConfig(config);
+  const useWorker = Boolean(workerUrl && workerSecret);
+  const workerOpts = useWorker ? { workerUrl, workerSecret } : undefined;
   const headers = { Authorization: `Bearer ${apiToken}` };
 
   async function putObject(key: string, file: BuiltFile): Promise<void> {
+    if (useWorker) {
+      try {
+        await putR2Object(
+          key,
+          file.body,
+          file.contentType || "application/octet-stream",
+          workerOpts,
+        );
+        return;
+      } catch {
+        throw new Error("UPLOAD_FAILED");
+      }
+    }
     const url = `${API}/accounts/${accountId}/r2/buckets/${encodeURIComponent(
       r2Bucket,
     )}/objects/${encodeObjectKey(key)}`;
@@ -130,6 +152,14 @@ function cloudflareStore(config: PublishConfig): PublishStore {
   }
 
   async function getObject(key: string): Promise<Uint8Array> {
+    if (useWorker) {
+      const object = await getR2Object(key, workerOpts).catch(() => null);
+      if (!object) {
+        console.error(`[publish] could not verify ${key} via worker`);
+        throw new Error("UPLOAD_FAILED");
+      }
+      return object.bytes;
+    }
     const url = `${API}/accounts/${accountId}/r2/buckets/${encodeURIComponent(
       r2Bucket,
     )}/objects/${encodeObjectKey(key)}`;
@@ -142,6 +172,9 @@ function cloudflareStore(config: PublishConfig): PublishStore {
   }
 
   async function readValue(key: string): Promise<unknown> {
+    if (useWorker) {
+      return getKvJson(key, workerOpts);
+    }
     const url = `${API}/accounts/${accountId}/storage/kv/namespaces/${encodeURIComponent(
       kvNamespaceId,
     )}/values/${encodeURIComponent(key)}`;
@@ -156,6 +189,10 @@ function cloudflareStore(config: PublishConfig): PublishStore {
   }
 
   async function putValue(key: string, value: unknown): Promise<void> {
+    if (useWorker) {
+      await putKvJson(key, value, workerOpts);
+      return;
+    }
     const url = `${API}/accounts/${accountId}/storage/kv/namespaces/${encodeURIComponent(
       kvNamespaceId,
     )}/values/${encodeURIComponent(key)}`;
@@ -168,6 +205,19 @@ function cloudflareStore(config: PublishConfig): PublishStore {
       body: JSON.stringify(value),
     });
     await readCloudflareResponse(response, "POINTER_WRITE_FAILED");
+  }
+
+  async function deleteValue(key: string): Promise<void> {
+    if (useWorker) {
+      await deleteKvKey(key, workerOpts);
+      return;
+    }
+    const url = `${API}/accounts/${accountId}/storage/kv/namespaces/${encodeURIComponent(
+      kvNamespaceId,
+    )}/values/${encodeURIComponent(key)}`;
+    const response = await fetch(url, { method: "DELETE", headers });
+    if (response.status === 404) return;
+    await readCloudflareResponse(response, "POINTER_DELETE_FAILED");
   }
 
   return {
@@ -255,12 +305,7 @@ function cloudflareStore(config: PublishConfig): PublishStore {
       });
     },
     async deleteHostPointer(hostname) {
-      const url = `${API}/accounts/${accountId}/storage/kv/namespaces/${encodeURIComponent(
-        kvNamespaceId,
-      )}/values/${encodeURIComponent(`host:${hostname}`)}`;
-      const response = await fetch(url, { method: "DELETE", headers });
-      if (response.status === 404) return;
-      await readCloudflareResponse(response, "POINTER_DELETE_FAILED");
+      await deleteValue(`host:${hostname}`);
     },
   };
 }

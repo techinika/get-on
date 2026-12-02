@@ -1,6 +1,7 @@
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { linkPath } from "@get-on/site-server/node";
+import { deleteKvKey, putKvJson } from "@/lib/cloudflare/storage";
 import { readPublishConfig, requireCloudflareConfig } from "@/lib/publishing/config";
 
 const API = "https://api.cloudflare.com/client/v4";
@@ -20,8 +21,23 @@ function encodeObjectKey(key: string): string {
 
 async function cloudflareWrite(code: string, value: LinkValue | null): Promise<void> {
   const config = readPublishConfig();
-  const { accountId, apiToken, kvNamespaceId } = requireCloudflareConfig(config);
+  const { accountId, apiToken, kvNamespaceId, workerUrl, workerSecret } =
+    requireCloudflareConfig(config);
   const key = `link:${code}`;
+
+  if (workerUrl && workerSecret) {
+    try {
+      if (value) {
+        await putKvJson(key, value, { workerUrl, workerSecret });
+      } else {
+        await deleteKvKey(key, { workerUrl, workerSecret });
+      }
+      return;
+    } catch {
+      throw new Error("LINK_WRITE_FAILED");
+    }
+  }
+
   const url = `${API}/accounts/${accountId}/storage/kv/namespaces/${encodeURIComponent(
     kvNamespaceId,
   )}/values/${encodeObjectKey(key)}`;

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolveApiWorkerOrigin, resolveWorkerSecret } from "@/lib/cloudflare/worker-client";
 
 export type PublishStoreKind = "cloudflare" | "local";
 
@@ -12,6 +13,8 @@ export type PublishConfig = {
   apiToken?: string;
   kvNamespaceId?: string;
   r2Bucket?: string;
+  workerUrl?: string;
+  workerSecret?: string;
 };
 
 function trimmed(value: string | undefined): string {
@@ -19,7 +22,8 @@ function trimmed(value: string | undefined): string {
 }
 
 /**
- * Publishing storage is Cloudflare when every credential is present, and the
+ * Publishing storage is Cloudflare when either the Cloudflare api-worker is
+ * configured or every direct Cloudflare API credential is present, and the
  * local folder otherwise. `PUBLISH_STORE` can force either mode.
  */
 export function readPublishConfig(
@@ -29,10 +33,14 @@ export function readPublishConfig(
   const apiToken = trimmed(env.CLOUDFLARE_API_TOKEN);
   const kvNamespaceId = trimmed(env.CLOUDFLARE_KV_NAMESPACE_ID);
   const r2Bucket = trimmed(env.CLOUDFLARE_R2_BUCKET);
+  const workerUrl = resolveApiWorkerOrigin(env);
+  const workerSecret = resolveWorkerSecret(env);
 
-  const cloudflareReady = Boolean(
+  const workerReady = Boolean(workerUrl && workerSecret);
+  const directReady = Boolean(
     accountId && apiToken && kvNamespaceId && r2Bucket,
   );
+  const cloudflareReady = workerReady || directReady;
   const requested = trimmed(env.PUBLISH_STORE).toLowerCase();
   const kind: PublishStoreKind =
     requested === "local"
@@ -58,6 +66,8 @@ export function readPublishConfig(
     apiToken,
     kvNamespaceId,
     r2Bucket,
+    ...(workerUrl ? { workerUrl } : {}),
+    ...(workerSecret ? { workerSecret } : {}),
   };
 }
 
@@ -98,9 +108,23 @@ export function requireCloudflareConfig(config: PublishConfig): {
   apiToken: string;
   kvNamespaceId: string;
   r2Bucket: string;
+  workerUrl?: string;
+  workerSecret?: string;
 } {
+  if (config.kind !== "cloudflare") {
+    throw new Error("PUBLISH_NOT_CONFIGURED");
+  }
+  if (config.workerUrl && config.workerSecret) {
+    return {
+      accountId: config.accountId ?? "",
+      apiToken: config.apiToken ?? "",
+      kvNamespaceId: config.kvNamespaceId ?? "",
+      r2Bucket: config.r2Bucket ?? "",
+      workerUrl: config.workerUrl,
+      workerSecret: config.workerSecret,
+    };
+  }
   if (
-    config.kind !== "cloudflare" ||
     !config.accountId ||
     !config.apiToken ||
     !config.kvNamespaceId ||

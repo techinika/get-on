@@ -1,8 +1,8 @@
 import {
   describeEmailKind,
   getSender,
-  readTransport,
   safeHeader,
+  transportForMessage,
   type EmailStream,
   type EmailTransport,
 } from "@get-on/email";
@@ -149,7 +149,7 @@ async function sentTodayCount(admin: AdminClient): Promise<number> {
 async function overDailyGuard(admin: AdminClient, kind: string): Promise<boolean> {
   const limit = Number(process.env.SES_DAILY_LIMIT ?? "");
   if (!Number.isFinite(limit) || limit <= 0) return false;
-  const transport = readTransport() ?? (describeEmailKind(kind).stream === "marketing" ? "ses" : "resend");
+  const transport = transportForMessage({ kind });
   if (transport !== "ses") return false;
   if (CRITICAL_KINDS.has(kind)) return false;
   return (await sentTodayCount(admin)) >= Math.floor(limit * 0.9);

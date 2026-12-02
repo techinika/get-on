@@ -17,9 +17,10 @@
     "API_ORIGIN": "https://api.get-on.tech"
   },
   // Secrets set with `wrangler secret put`:
-  //   CRON_SECRET, JOBS_SECRET, WORKER_SHARED_SECRET
-  // Optional analytics secrets:
-  //   CLOUDFLARE_ANALYTICS_API_TOKEN (or CLOUDFLARE_API_TOKEN), CLOUDFLARE_ZONE_ID
+  //   CRON_SECRET, JOBS_SECRET, WORKER_SHARED_SECRET, RESEND_API_KEY
+  // Optional Cloudflare integration secrets:
+  //   CLOUDFLARE_ANALYTICS_API_TOKEN (or CLOUDFLARE_API_TOKEN), CLOUDFLARE_ZONE_ID,
+  //   CF_API_TOKEN_DOMAINS, CF_SAAS_ZONE_ID, TURNSTILE_SECRET_KEY
   "ai": {
     "binding": "AI"
   },
@@ -45,6 +46,17 @@
     {
       "binding": "SITES_KV",
       "id": "93c90072f8fc4568a6abe94c78cc54fb",
+      "remote": true
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "SITES_BUCKET",
+      "bucket_name": "get-on-sites-sites-bucket"
+    },
+    {
+      "bucket_name": "get-on-sites",
+      "binding": "get_on_sites",
       "remote": true
     }
   ],

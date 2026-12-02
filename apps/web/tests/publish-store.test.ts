@@ -112,4 +112,43 @@ describe("Cloudflare site pointers", () => {
     expect(puts[0]?.key).toBe(`site:${pointer.siteId}`);
     expect(JSON.parse(puts[0]!.body)).toEqual(pointer);
   });
+
+  it("routes R2 and KV operations through api-worker when worker credentials exist", async () => {
+    const calls: Array<{ url: string; method: string; sig?: string }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        calls.push({
+          url: String(input),
+          method: init?.method ?? "GET",
+          sig: headers["x-gs-sig"],
+        });
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+
+    const workerConfig: PublishConfig = {
+      kind: "cloudflare",
+      rootDomain: "get-on.tech",
+      localRootDomain: "localhost",
+      localPort: 8787,
+      localDir: "/tmp/not-used",
+      workerUrl: "https://api.get-on.tech",
+      workerSecret: "worker-secret",
+    };
+
+    await createPublishStore(workerConfig).writePointer("rose.get-on.tech", pointer);
+    await createPublishStore(workerConfig).deleteHostPointer("rose.get-on.tech");
+
+    expect(calls).toHaveLength(3);
+    expect(calls[0]?.url).toContain("https://api.get-on.tech/kv/value?key=site%3A");
+    expect(calls[0]?.method).toBe("PUT");
+    expect(calls[0]?.sig).toMatch(/^[a-f0-9]{64}$/);
+    expect(calls[1]?.url).toContain("https://api.get-on.tech/kv/value?key=host%3A");
+    expect(calls[2]?.method).toBe("DELETE");
+  });
 });

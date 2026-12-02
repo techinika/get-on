@@ -1,4 +1,5 @@
 import {
+  contentTypeFor,
   fetchCloudflareSiteAnalytics,
   normalizeAnalyticsHostnames,
   resolveAnalyticsDateWindow,
@@ -11,6 +12,7 @@ import type {
   ExecutionContextLike,
   JobMessageBody,
   MessageBatchLike,
+  R2BucketLike,
   ScheduledControllerLike,
 } from "./env.js";
 
@@ -95,7 +97,7 @@ function cronSecretOf(env: ApiWorkerEnv): string {
 
 async function verifySignedEdgePayload(
   request: Request,
-  rawBody: string,
+  rawBody: string | Uint8Array,
   env: ApiWorkerEnv,
   requireConfiguredSecret = false,
 ): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
@@ -746,6 +748,19 @@ const EMAIL_FROM_BY_STREAM: Record<string, string> = {
   marketing: "no-reply@mail.get-on.tech",
 };
 
+function emailFromAddress(env: ApiWorkerEnv, stream: string): string {
+  if (stream === "billing" && env.EMAIL_FROM_BILLING?.trim()) {
+    return env.EMAIL_FROM_BILLING.trim();
+  }
+  if (stream === "marketing" && env.EMAIL_FROM_MARKETING?.trim()) {
+    return env.EMAIL_FROM_MARKETING.trim();
+  }
+  if (stream === "transactional" && env.EMAIL_FROM_TRANSACTIONAL?.trim()) {
+    return env.EMAIL_FROM_TRANSACTIONAL.trim();
+  }
+  return EMAIL_FROM_BY_STREAM[stream] ?? EMAIL_FROM_BY_STREAM.transactional;
+}
+
 async function deliverEmailPayload(
   env: ApiWorkerEnv,
   payload: Record<string, unknown>,
@@ -779,7 +794,7 @@ async function deliverEmailPayload(
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          from: EMAIL_FROM_BY_STREAM[stream] ?? EMAIL_FROM_BY_STREAM.transactional,
+          from: emailFromAddress(env, stream),
           to,
           subject,
           html: html || `<pre>${text}</pre>`,
@@ -845,12 +860,12 @@ async function deliverEmailPayload(
 async function handleEmailSend(
   request: Request,
   env: ApiWorkerEnv,
+  forceAsync = false,
 ): Promise<Response> {
   const rawBody = await request.text();
-  const hasSecret = Boolean((env.WORKER_SHARED_SECRET ?? "").trim());
   const bearerOk = resolveBearerAuthorized(request, env);
   if (!bearerOk) {
-    const verified = await verifySignedEdgePayload(request, rawBody, env, !hasSecret ? true : true);
+    const verified = await verifySignedEdgePayload(request, rawBody, env, true);
     if (!verified.ok) {
       return jsonResponse(verified.status, { ok: false, error: verified.error });
     }
@@ -863,6 +878,24 @@ async function handleEmailSend(
     return jsonResponse(400, { ok: false, error: "INVALID_JSON" });
   }
 
+  const url = new URL(request.url);
+  const wantsAsync = forceAsync || url.searchParams.get("async") === "1" || parsed.async === true;
+  if (wantsAsync && env.JOBS_QUEUE) {
+    const to = typeof parsed.to === "string" ? parsed.to.trim() : "";
+    const subject = typeof parsed.subject === "string" ? parsed.subject.trim() : "";
+    const html = typeof parsed.html === "string" ? parsed.html : "";
+    const text = typeof parsed.text === "string" ? parsed.text : "";
+    if (!to || !subject || (!html && !text)) {
+      return jsonResponse(400, { ok: false, error: "INVALID_EMAIL_PAYLOAD", retryable: false });
+    }
+    await env.JOBS_QUEUE.send({
+      job: "email.send",
+      payload: parsed,
+      enqueuedAt: new Date().toISOString(),
+    });
+    return jsonResponse(202, { ok: true, queued: true });
+  }
+
   const result = await deliverEmailPayload(env, parsed);
   if (!result.ok) {
     return jsonResponse(result.status, {
@@ -872,6 +905,441 @@ async function handleEmailSend(
     });
   }
   return jsonResponse(200, { ok: true, id: result.id });
+}
+
+function resolveBucket(env: ApiWorkerEnv): R2BucketLike | null {
+  return env.ASSETS_BUCKET ?? env.SITES_BUCKET ?? env.get_on_sites ?? null;
+}
+
+function sanitizeStorageKey(raw: string | null | undefined): string | null {
+  const key = (raw ?? "").trim().replace(/^\/+/, "");
+  if (!key || key.length > 512) return null;
+  if (key.includes("..") || key.includes("\\") || key.includes("\0")) return null;
+  if (!/^[a-zA-Z0-9._/@-]+$/.test(key)) return null;
+  return key;
+}
+
+async function handleStorageObject(
+  request: Request,
+  env: ApiWorkerEnv,
+): Promise<Response> {
+  const bucket = resolveBucket(env);
+  if (!bucket) {
+    return jsonResponse(503, { ok: false, error: "STORAGE_NOT_CONFIGURED" });
+  }
+  const url = new URL(request.url);
+
+  if (request.method === "GET" || request.method === "HEAD") {
+    const verified = await verifySignedEdgePayload(request, "", env, true);
+    if (!verified.ok) {
+      return jsonResponse(verified.status, { ok: false, error: verified.error });
+    }
+    const key = sanitizeStorageKey(url.searchParams.get("key"));
+    if (!key) return jsonResponse(400, { ok: false, error: "INVALID_KEY" });
+    const object = await bucket.get(key);
+    if (!object) return jsonResponse(404, { ok: false, error: "OBJECT_NOT_FOUND" });
+    const contentType = object.httpMetadata?.contentType || contentTypeFor(key);
+    const headers: Record<string, string> = {
+      "Content-Type": contentType,
+      ...SECURITY_HEADERS,
+    };
+    if (object.httpEtag || object.etag) {
+      headers.ETag = object.httpEtag ?? `"${String(object.etag).replace(/^"|"$/g, "")}"`;
+    }
+    if (request.method === "HEAD") {
+      return new Response(null, { status: 200, headers });
+    }
+    return new Response(await object.arrayBuffer(), { status: 200, headers });
+  }
+
+  if (request.method === "PUT") {
+    const key = sanitizeStorageKey(url.searchParams.get("key"));
+    if (!key) return jsonResponse(400, { ok: false, error: "INVALID_KEY" });
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    const verified = await verifySignedEdgePayload(request, bytes, env, true);
+    if (!verified.ok) {
+      return jsonResponse(verified.status, { ok: false, error: verified.error });
+    }
+    const contentType =
+      request.headers.get("content-type")?.trim() || contentTypeFor(key);
+    await bucket.put(key, bytes, {
+      httpMetadata: {
+        contentType,
+        ...(key.startsWith("media/")
+          ? { cacheControl: "public, max-age=31536000, immutable" }
+          : {}),
+      },
+    });
+    return jsonResponse(200, { ok: true, key, size: bytes.byteLength });
+  }
+
+  if (request.method === "DELETE") {
+    const rawBody = await request.text();
+    const verified = await verifySignedEdgePayload(request, rawBody, env, true);
+    if (!verified.ok) {
+      return jsonResponse(verified.status, { ok: false, error: verified.error });
+    }
+    const keys: string[] = [];
+    const singleKey = sanitizeStorageKey(url.searchParams.get("key"));
+    if (singleKey) keys.push(singleKey);
+    if (rawBody.trim()) {
+      try {
+        const parsed = JSON.parse(rawBody) as { keys?: unknown };
+        if (Array.isArray(parsed.keys)) {
+          for (const entry of parsed.keys) {
+            const clean = sanitizeStorageKey(typeof entry === "string" ? entry : "");
+            if (clean) keys.push(clean);
+          }
+        }
+      } catch {
+        return jsonResponse(400, { ok: false, error: "INVALID_JSON" });
+      }
+    }
+    if (keys.length === 0) {
+      return jsonResponse(400, { ok: false, error: "INVALID_KEY" });
+    }
+    await bucket.delete(keys.length === 1 ? keys[0]! : keys);
+    return jsonResponse(200, { ok: true, deleted: keys.length });
+  }
+
+  return jsonResponse(405, { ok: false, error: "METHOD_NOT_ALLOWED" }, { Allow: "GET, HEAD, PUT, DELETE" });
+}
+
+async function handlePublicMedia(
+  request: Request,
+  pathname: string,
+  env: ApiWorkerEnv,
+  ctx?: ExecutionContextLike,
+): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return jsonResponse(405, { ok: false, error: "METHOD_NOT_ALLOWED" }, { Allow: "GET, HEAD" });
+  }
+  const rel = pathname.slice("/media/".length);
+  const safeRel = sanitizeStorageKey(rel);
+  if (!safeRel) {
+    return new Response("Not found", { status: 404, headers: SECURITY_HEADERS });
+  }
+  const r2Key = `media/${safeRel}`;
+  const bucket = resolveBucket(env);
+
+  const globalCaches = (globalThis as { caches?: { default?: { match(req: Request): Promise<Response | undefined>; put(req: Request, res: Response): Promise<void> } } }).caches?.default;
+  const cacheKey = new Request(request.url, { method: "GET" });
+  if (globalCaches) {
+    const hit = await globalCaches.match(cacheKey).catch(() => undefined);
+    if (hit) {
+      if (request.method === "HEAD") {
+        return new Response(null, { status: hit.status, headers: hit.headers });
+      }
+      return hit;
+    }
+  }
+
+  if (bucket) {
+    const object = await bucket.get(r2Key);
+    if (object) {
+      const contentType = object.httpMetadata?.contentType || contentTypeFor(safeRel);
+      const headers: Record<string, string> = {
+        "Content-Type": contentType,
+        "Cache-Control": "public, max-age=31536000, immutable",
+        "Access-Control-Allow-Origin": "*",
+        "X-Content-Type-Options": "nosniff",
+      };
+      if (object.httpEtag || object.etag) {
+        headers.ETag = object.httpEtag ?? `"${String(object.etag).replace(/^"|"$/g, "")}"`;
+      }
+      const res = new Response(
+        request.method === "HEAD" ? null : await object.arrayBuffer(),
+        { status: 200, headers },
+      );
+      if (globalCaches && request.method === "GET") {
+        ctx?.waitUntil(globalCaches.put(cacheKey, res.clone()).catch(() => undefined));
+      }
+      return res;
+    }
+  }
+
+  // Transparently backfill legacy uploads stored before Cloudflare R2 migration
+  const appOrigin = appOriginOf(env);
+  if (appOrigin) {
+    try {
+      const upstream = await fetch(`${appOrigin}/api/media/${safeRel}?legacy=1`);
+      if (upstream.ok) {
+        const contentType = upstream.headers.get("content-type") || contentTypeFor(safeRel);
+        const bytes = await upstream.arrayBuffer();
+        if (bucket && bytes.byteLength > 0) {
+          const backfill = bucket
+            .put(r2Key, bytes.slice(0), {
+              httpMetadata: {
+                contentType,
+                cacheControl: "public, max-age=31536000, immutable",
+              },
+            })
+            .catch(() => undefined);
+          ctx?.waitUntil(backfill);
+        }
+        const headers: Record<string, string> = {
+          "Content-Type": contentType,
+          "Cache-Control": "public, max-age=31536000, immutable",
+          "Access-Control-Allow-Origin": "*",
+          "X-Content-Type-Options": "nosniff",
+        };
+        const res = new Response(request.method === "HEAD" ? null : bytes, { status: 200, headers });
+        if (globalCaches && request.method === "GET") {
+          ctx?.waitUntil(globalCaches.put(cacheKey, res.clone()).catch(() => undefined));
+        }
+        return res;
+      }
+    } catch {
+      // Fall through to 404
+    }
+  }
+
+  return new Response("Not found", {
+    status: 404,
+    headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+  });
+}
+
+async function handleKvOperation(
+  request: Request,
+  pathname: string,
+  env: ApiWorkerEnv,
+): Promise<Response> {
+  if (!env.SITES_KV) {
+    return jsonResponse(503, { ok: false, error: "KV_NOT_CONFIGURED" });
+  }
+  const url = new URL(request.url);
+
+  if (pathname === "/kv/keys") {
+    if (request.method !== "GET") {
+      return jsonResponse(405, { ok: false, error: "METHOD_NOT_ALLOWED" }, { Allow: "GET" });
+    }
+    const verified = await verifySignedEdgePayload(request, "", env, true);
+    if (!verified.ok) {
+      return jsonResponse(verified.status, { ok: false, error: verified.error });
+    }
+    if (typeof env.SITES_KV.list !== "function") {
+      return jsonResponse(503, { ok: false, error: "KV_LIST_UNSUPPORTED" });
+    }
+    const prefix = url.searchParams.get("prefix") ?? undefined;
+    const cursor = url.searchParams.get("cursor") ?? undefined;
+    const limitRaw = Number(url.searchParams.get("limit") ?? 1000);
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(1000, Math.floor(limitRaw)) : 1000;
+    const listed = await env.SITES_KV.list({ prefix, cursor, limit });
+    return jsonResponse(200, {
+      ok: true,
+      keys: listed.keys.map((item) => item.name),
+      cursor: listed.list_complete ? null : (listed.cursor ?? null),
+    });
+  }
+
+  const key = (url.searchParams.get("key") ?? "").trim();
+  if (!key || key.length > 512) {
+    return jsonResponse(400, { ok: false, error: "INVALID_KEY" });
+  }
+
+  if (request.method === "GET") {
+    const verified = await verifySignedEdgePayload(request, "", env, true);
+    if (!verified.ok) {
+      return jsonResponse(verified.status, { ok: false, error: verified.error });
+    }
+    const value = await env.SITES_KV.get(key, "json");
+    if (value === null || value === undefined) {
+      return jsonResponse(404, { ok: false, error: "KEY_NOT_FOUND" });
+    }
+    return jsonResponse(200, { ok: true, key, value });
+  }
+
+  if (request.method === "PUT") {
+    const rawBody = await request.text();
+    const verified = await verifySignedEdgePayload(request, rawBody, env, true);
+    if (!verified.ok) {
+      return jsonResponse(verified.status, { ok: false, error: verified.error });
+    }
+    if (typeof env.SITES_KV.put !== "function") {
+      return jsonResponse(503, { ok: false, error: "KV_PUT_UNSUPPORTED" });
+    }
+    await env.SITES_KV.put(key, rawBody);
+    return jsonResponse(200, { ok: true, key });
+  }
+
+  if (request.method === "DELETE") {
+    const rawBody = await request.text();
+    const verified = await verifySignedEdgePayload(request, rawBody, env, true);
+    if (!verified.ok) {
+      return jsonResponse(verified.status, { ok: false, error: verified.error });
+    }
+    if (typeof env.SITES_KV.delete !== "function") {
+      return jsonResponse(503, { ok: false, error: "KV_DELETE_UNSUPPORTED" });
+    }
+    await env.SITES_KV.delete(key);
+    return jsonResponse(200, { ok: true, key });
+  }
+
+  return jsonResponse(405, { ok: false, error: "METHOD_NOT_ALLOWED" }, { Allow: "GET, PUT, DELETE" });
+}
+
+const TURNSTILE_TEST_SECRETS = new Set([
+  "1x0000000000000000000000000000000AA",
+  "2x0000000000000000000000000000000AA",
+]);
+
+async function handleTurnstileVerify(
+  request: Request,
+  env: ApiWorkerEnv,
+): Promise<Response> {
+  const rawBody = await request.text();
+  const verified = await verifySignedEdgePayload(request, rawBody, env, true);
+  if (!verified.ok) {
+    return jsonResponse(verified.status, { ok: false, error: verified.error });
+  }
+
+  let parsed: { token?: unknown; ip?: unknown; action?: unknown; hostname?: unknown; secret?: unknown };
+  try {
+    parsed = JSON.parse(rawBody) as typeof parsed;
+  } catch {
+    return jsonResponse(400, { ok: false, reason: "failed" });
+  }
+
+  const secret =
+    (env.TURNSTILE_SECRET_KEY ?? "").trim() ||
+    (typeof parsed.secret === "string" ? parsed.secret.trim() : "");
+  if (!secret) {
+    return jsonResponse(200, { ok: true });
+  }
+  if (TURNSTILE_TEST_SECRETS.has(secret)) {
+    return jsonResponse(200, { ok: true });
+  }
+  const token = typeof parsed.token === "string" ? parsed.token.trim() : "";
+  if (!token) {
+    return jsonResponse(200, { ok: false, reason: "missing" });
+  }
+
+  const form = new URLSearchParams({ secret, response: token });
+  if (typeof parsed.ip === "string" && parsed.ip.trim()) {
+    form.set("remoteip", parsed.ip.trim());
+  }
+
+  try {
+    const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: form,
+    });
+    if (!res.ok) {
+      return jsonResponse(200, { ok: false, reason: "unavailable" });
+    }
+    const data = (await res.json()) as { success?: boolean; action?: string; hostname?: string };
+    if (!data.success) {
+      return jsonResponse(200, { ok: false, reason: "failed" });
+    }
+    if (
+      typeof parsed.action === "string" &&
+      parsed.action &&
+      data.action &&
+      data.action !== parsed.action
+    ) {
+      return jsonResponse(200, { ok: false, reason: "failed" });
+    }
+    if (
+      typeof parsed.hostname === "string" &&
+      parsed.hostname &&
+      data.hostname &&
+      data.hostname !== parsed.hostname
+    ) {
+      return jsonResponse(200, { ok: false, reason: "failed" });
+    }
+    return jsonResponse(200, { ok: true });
+  } catch {
+    return jsonResponse(200, { ok: false, reason: "unavailable" });
+  }
+}
+
+async function handleDomainsCloudflareProxy(
+  request: Request,
+  env: ApiWorkerEnv,
+): Promise<Response> {
+  const rawBody = await request.text();
+  const verified = await verifySignedEdgePayload(request, rawBody, env, true);
+  if (!verified.ok) {
+    return jsonResponse(verified.status, {
+      success: false,
+      errors: [{ code: verified.status, message: verified.error }],
+    });
+  }
+
+  let parsed: { path?: unknown; method?: unknown; body?: unknown; zoneId?: unknown; apiToken?: unknown };
+  try {
+    parsed = JSON.parse(rawBody) as typeof parsed;
+  } catch {
+    return jsonResponse(400, {
+      success: false,
+      errors: [{ code: 400, message: "Invalid JSON body." }],
+    });
+  }
+
+  const rawPath = typeof parsed.path === "string" ? parsed.path.trim() : "";
+  const defaultZoneId = (env.CF_SAAS_ZONE_ID || env.CLOUDFLARE_ZONE_ID || "").trim();
+  const requestedZoneId =
+    typeof parsed.zoneId === "string" && parsed.zoneId.trim()
+      ? parsed.zoneId.trim()
+      : defaultZoneId;
+  const resolvedPath = rawPath.includes("__ZONE__") && requestedZoneId
+    ? rawPath.replace("__ZONE__", encodeURIComponent(requestedZoneId))
+    : rawPath;
+
+  if (!/^\/zones\/[a-zA-Z0-9_-]+\/(?:custom_hostnames(?:\/fallback_origin|\/[a-zA-Z0-9_-]+)?|workers\/routes)(?:\?.*)?$/.test(resolvedPath)) {
+    return jsonResponse(400, {
+      success: false,
+      errors: [{ code: 400, message: "Unsupported Cloudflare domain endpoint." }],
+    });
+  }
+
+  const apiToken = (
+    env.CF_API_TOKEN_DOMAINS ||
+    env.CLOUDFLARE_API_TOKEN ||
+    (typeof parsed.apiToken === "string" ? parsed.apiToken : "") ||
+    ""
+  ).trim();
+  if (!apiToken) {
+    return jsonResponse(503, {
+      success: false,
+      errors: [{ code: 503, message: "DOMAINS_API_TOKEN_NOT_CONFIGURED" }],
+    });
+  }
+
+  const method =
+    typeof parsed.method === "string" &&
+    ["GET", "POST", "PATCH", "DELETE"].includes(parsed.method.toUpperCase())
+      ? parsed.method.toUpperCase()
+      : "GET";
+  const forwardBody = typeof parsed.body === "string" ? parsed.body : undefined;
+
+  try {
+    const upstream = await fetch(`https://api.cloudflare.com/client/v4${resolvedPath}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${apiToken}`,
+        "Content-Type": "application/json",
+      },
+      ...(forwardBody !== undefined && method !== "GET" ? { body: forwardBody } : {}),
+    });
+    const text = await upstream.text();
+    const retryAfter = upstream.headers.get("retry-after");
+    return new Response(text, {
+      status: upstream.status,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        ...(retryAfter ? { "Retry-After": retryAfter } : {}),
+        ...SECURITY_HEADERS,
+      },
+    });
+  } catch {
+    return jsonResponse(502, {
+      success: false,
+      errors: [{ code: 502, message: "CLOUDFLARE_UPSTREAM_UNREACHABLE" }],
+    });
+  }
 }
 
 async function dispatchJobsToOrigin(
@@ -920,7 +1388,7 @@ export function createApiWorker() {
     async fetch(
       request: Request,
       env: ApiWorkerEnv,
-      _ctx?: ExecutionContextLike,
+      ctx?: ExecutionContextLike,
     ): Promise<Response> {
       const url = new URL(request.url);
       const pathname = url.pathname.replace(/\/+$/, "") || "/";
@@ -933,6 +1401,32 @@ export function createApiWorker() {
           });
         }
         return jsonResponse(200, { ok: true, service: "get-on-api" });
+      }
+
+      if (pathname.startsWith("/media/")) {
+        return handlePublicMedia(request, pathname, env, ctx);
+      }
+
+      if (pathname === "/storage/object") {
+        return handleStorageObject(request, env);
+      }
+
+      if (pathname === "/kv/value" || pathname === "/kv/keys") {
+        return handleKvOperation(request, pathname, env);
+      }
+
+      if (pathname === "/turnstile/verify") {
+        if (request.method !== "POST") {
+          return jsonResponse(405, { ok: false, error: "METHOD_NOT_ALLOWED" }, { Allow: "POST" });
+        }
+        return handleTurnstileVerify(request, env);
+      }
+
+      if (pathname === "/domains/cloudflare") {
+        if (request.method !== "POST") {
+          return jsonResponse(405, { ok: false, error: "METHOD_NOT_ALLOWED" }, { Allow: "POST" });
+        }
+        return handleDomainsCloudflareProxy(request, env);
       }
 
       if (pathname === "/ai/v1/chat/completions") {
@@ -987,7 +1481,21 @@ export function createApiWorker() {
         if (request.method !== "POST") {
           return jsonResponse(405, { ok: false, error: "METHOD_NOT_ALLOWED" }, { Allow: "POST" });
         }
-        return handleEmailSend(request, env);
+        return handleEmailSend(request, env, false);
+      }
+
+      if (pathname === "/email/enqueue") {
+        if (request.method !== "POST") {
+          return jsonResponse(405, { ok: false, error: "METHOD_NOT_ALLOWED" }, { Allow: "POST" });
+        }
+        return handleEmailSend(request, env, true);
+      }
+
+      if (pathname === "/webhooks/resend" || pathname === "/api/webhooks/resend") {
+        if (request.method !== "POST") {
+          return jsonResponse(405, { ok: false, error: "METHOD_NOT_ALLOWED" }, { Allow: "POST" });
+        }
+        return relayWebhookPost(request, "/api/webhooks/resend", env);
       }
 
       if (pathname === "/webhooks/ses" || pathname === "/api/webhooks/ses") {

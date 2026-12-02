@@ -165,6 +165,8 @@ describe("api-worker", () => {
     expect(sendBatch).toHaveBeenCalledTimes(1);
     const batchArg = (sendBatch.mock.calls[0] as unknown as [Array<{ body: JobMessageBody }>])[0];
     expect(batchArg.map((item) => item.body.job)).toEqual([
+      "email.outbox",
+      "email.retry",
       "domains.verify",
       "domains.poll",
       "ai.payloads",
@@ -710,6 +712,341 @@ describe("api-worker", () => {
     );
     expect(res.status).toBe(400);
     expect(await res.json()).toMatchObject({ ok: false, error: "INVALID_DATE_RANGE" });
+  });
+
+  it("handles signed /storage/object CRUD and public cached /media/* routes", async () => {
+    const worker = createApiWorker();
+    const secret = "storage-worker-secret";
+    const store = new Map<string, { body: Uint8Array; contentType?: string }>();
+    const env: ApiWorkerEnv = {
+      WORKER_SHARED_SECRET: secret,
+      APP_ORIGIN: "https://get-on.tech",
+      SITES_BUCKET: {
+        async get(key: string) {
+          const entry = store.get(key);
+          if (!entry) return null;
+          return {
+            body: new ReadableStream(),
+            etag: `"etag-${key}"`,
+            httpEtag: `"etag-${key}"`,
+            httpMetadata: { contentType: entry.contentType },
+            async arrayBuffer() {
+              const copy = new Uint8Array(entry.body.byteLength);
+              copy.set(entry.body);
+              return copy.buffer;
+            },
+          };
+        },
+        async put(key: string, value: ArrayBuffer | ArrayBufferView | string, opts) {
+          const bytes =
+            typeof value === "string"
+              ? new TextEncoder().encode(value)
+              : value instanceof ArrayBuffer
+                ? new Uint8Array(value)
+                : new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+          store.set(key, {
+            body: new Uint8Array(bytes),
+            contentType: opts?.httpMetadata?.contentType,
+          });
+        },
+        async delete(keys: string | string[]) {
+          const list = Array.isArray(keys) ? keys : [keys];
+          for (const k of list) store.delete(k);
+        },
+      },
+    };
+
+    const bytes = new Uint8Array([1, 2, 3, 4]);
+    const host = "api.get-on.tech";
+    const ts = String(Date.now());
+    const putSig = await signWorkerRequest(secret, {
+      ts,
+      host,
+      ip: "",
+      bodyHash: await sha256Hex(bytes),
+    });
+
+    const putRes = await worker.fetch(
+      new Request("https://api.get-on.tech/storage/object?key=media%2Fp1%2Fpic.webp", {
+        method: "PUT",
+        headers: {
+          "content-type": "image/webp",
+          "x-gs-host": host,
+          "x-gs-ip": "",
+          "x-gs-ts": ts,
+          "x-gs-sig": putSig,
+        },
+        body: bytes,
+      }),
+      env,
+    );
+    expect(putRes.status).toBe(200);
+    expect(store.has("media/p1/pic.webp")).toBe(true);
+
+    const mediaRes = await worker.fetch(
+      new Request("https://api.get-on.tech/media/p1/pic.webp"),
+      env,
+    );
+    expect(mediaRes.status).toBe(200);
+    expect(mediaRes.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(new Uint8Array(await mediaRes.arrayBuffer())).toEqual(bytes);
+
+    const delBody = JSON.stringify({ keys: ["media/p1/pic.webp"] });
+    const delSig = await signWorkerRequest(secret, {
+      ts,
+      host,
+      ip: "",
+      bodyHash: await sha256Hex(delBody),
+    });
+    const delRes = await worker.fetch(
+      new Request("https://api.get-on.tech/storage/object", {
+        method: "DELETE",
+        headers: {
+          "content-type": "application/json",
+          "x-gs-host": host,
+          "x-gs-ip": "",
+          "x-gs-ts": ts,
+          "x-gs-sig": delSig,
+        },
+        body: delBody,
+      }),
+      env,
+    );
+    expect(delRes.status).toBe(200);
+    expect(store.has("media/p1/pic.webp")).toBe(false);
+  });
+
+  it("handles signed /kv/value and /kv/keys operations", async () => {
+    const worker = createApiWorker();
+    const secret = "kv-worker-secret";
+    const kvData = new Map<string, string>();
+    const env: ApiWorkerEnv = {
+      WORKER_SHARED_SECRET: secret,
+      SITES_KV: {
+        async get<T = unknown>(key: string): Promise<T | null> {
+          const raw = kvData.get(key);
+          return raw ? (JSON.parse(raw) as T) : null;
+        },
+        async put(key: string, value: string) {
+          kvData.set(key, value);
+        },
+        async delete(key: string) {
+          kvData.delete(key);
+        },
+        async list(options) {
+          const prefix = options?.prefix ?? "";
+          const keys = [...kvData.keys()]
+            .filter((k) => k.startsWith(prefix))
+            .map((name) => ({ name }));
+          return { keys, list_complete: true };
+        },
+      },
+    };
+
+    const host = "api.get-on.tech";
+    const ts = String(Date.now());
+    const valBody = JSON.stringify({ siteId: "s1", publishId: "p1" });
+    const putSig = await signWorkerRequest(secret, {
+      ts,
+      host,
+      ip: "",
+      bodyHash: await sha256Hex(valBody),
+    });
+    const putRes = await worker.fetch(
+      new Request("https://api.get-on.tech/kv/value?key=host%3Ademo.get-on.tech", {
+        method: "PUT",
+        headers: {
+          "content-type": "application/json",
+          "x-gs-host": host,
+          "x-gs-ip": "",
+          "x-gs-ts": ts,
+          "x-gs-sig": putSig,
+        },
+        body: valBody,
+      }),
+      env,
+    );
+    expect(putRes.status).toBe(200);
+
+    const listSig = await signWorkerRequest(secret, {
+      ts,
+      host,
+      ip: "",
+      bodyHash: await sha256Hex(""),
+    });
+    const listRes = await worker.fetch(
+      new Request("https://api.get-on.tech/kv/keys?prefix=host%3A", {
+        method: "GET",
+        headers: {
+          "x-gs-host": host,
+          "x-gs-ip": "",
+          "x-gs-ts": ts,
+          "x-gs-sig": listSig,
+        },
+      }),
+      env,
+    );
+    expect(listRes.status).toBe(200);
+    expect(await listRes.json()).toEqual({
+      ok: true,
+      keys: ["host:demo.get-on.tech"],
+      cursor: null,
+    });
+  });
+
+  it("queues /email/enqueue onto JOBS_QUEUE and delivers email.send via Resend", async () => {
+    const worker = createApiWorker();
+    const secret = "email-worker-secret";
+    const sendMock = vi.fn(async () => undefined);
+    const env: ApiWorkerEnv = {
+      WORKER_SHARED_SECRET: secret,
+      RESEND_API_KEY: "re_worker_key",
+      JOBS_QUEUE: {
+        send: sendMock,
+        sendBatch: vi.fn(async () => undefined),
+      },
+    };
+
+    const body = JSON.stringify({
+      to: "owner@example.com",
+      subject: "Hello from queue",
+      html: "<p>Hi</p>",
+      text: "Hi",
+      kind: "team_invite",
+    });
+    const ts = String(Date.now());
+    const host = "api.get-on.tech";
+    const sig = await signWorkerRequest(secret, {
+      ts,
+      host,
+      ip: "",
+      bodyHash: await sha256Hex(body),
+    });
+
+    const res = await worker.fetch(
+      new Request("https://api.get-on.tech/email/enqueue", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-gs-host": host,
+          "x-gs-ip": "",
+          "x-gs-ts": ts,
+          "x-gs-sig": sig,
+        },
+        body,
+      }),
+      env,
+    );
+    expect(res.status).toBe(202);
+    expect(sendMock).toHaveBeenCalledTimes(1);
+    const queued = (sendMock.mock.calls[0] as unknown as [JobMessageBody])[0];
+    expect(queued.job).toBe("email.send");
+
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ id: "resend_queued_1" }), { status: 200 }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const ack = vi.fn();
+    const retry = vi.fn();
+    await worker.queue(
+      {
+        queue: "get-on-jobs",
+        messages: [
+          {
+            id: "q1",
+            timestamp: new Date(),
+            attempts: 1,
+            body: queued,
+            ack,
+            retry,
+          },
+        ],
+        ackAll: vi.fn(),
+        retryAll: vi.fn(),
+      },
+      env,
+    );
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+    expect((fetchMock.mock.calls[0] as unknown as [string])[0]).toBe("https://api.resend.com/emails");
+  });
+
+  it("handles signed /turnstile/verify and /domains/cloudflare requests", async () => {
+    const worker = createApiWorker();
+    const secret = "edge-proxy-secret";
+    const env: ApiWorkerEnv = {
+      WORKER_SHARED_SECRET: secret,
+      TURNSTILE_SECRET_KEY: "turnstile-secret",
+      CF_API_TOKEN_DOMAINS: "cf-domains-token",
+      CF_SAAS_ZONE_ID: "zone-999",
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("turnstile/v0/siteverify")) {
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({ success: true, result: { status: "active" } }),
+        { status: 200 },
+      );
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const ts = String(Date.now());
+    const host = "api.get-on.tech";
+
+    const turnstileBody = JSON.stringify({ token: "cf-tok", ip: "1.2.3.4" });
+    const turnstileRes = await worker.fetch(
+      new Request("https://api.get-on.tech/turnstile/verify", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-gs-host": host,
+          "x-gs-ip": "",
+          "x-gs-ts": ts,
+          "x-gs-sig": await signWorkerRequest(secret, {
+            ts,
+            host,
+            ip: "",
+            bodyHash: await sha256Hex(turnstileBody),
+          }),
+        },
+        body: turnstileBody,
+      }),
+      env,
+    );
+    expect(turnstileRes.status).toBe(200);
+    expect(await turnstileRes.json()).toEqual({ ok: true });
+
+    const domainBody = JSON.stringify({
+      path: "/zones/__ZONE__/custom_hostnames/fallback_origin",
+      method: "GET",
+    });
+    const domainRes = await worker.fetch(
+      new Request("https://api.get-on.tech/domains/cloudflare", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-gs-host": host,
+          "x-gs-ip": "",
+          "x-gs-ts": ts,
+          "x-gs-sig": await signWorkerRequest(secret, {
+            ts,
+            host,
+            ip: "",
+            bodyHash: await sha256Hex(domainBody),
+          }),
+        },
+        body: domainBody,
+      }),
+      env,
+    );
+    expect(domainRes.status).toBe(200);
+    expect((fetchMock.mock.calls[1] as unknown as [string])[0]).toBe(
+      "https://api.cloudflare.com/client/v4/zones/zone-999/custom_hostnames/fallback_origin",
+    );
   });
 });
 

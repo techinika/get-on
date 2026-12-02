@@ -3,6 +3,7 @@ import { isAdminSupabaseConfigured } from "@/lib/supabase/fallback";
 import { readDomainsConfig } from "@/lib/domains/config";
 import { DomainService } from "@/lib/domains/service";
 import { createHostnameProvider } from "@/lib/domains/provider-factory";
+import { listKvKeys } from "@/lib/cloudflare/storage";
 import { readPublishConfig, requireCloudflareConfig } from "@/lib/publishing/config";
 import { createPublishStore } from "@/lib/publishing/store";
 import { parseHost } from "@get-on/site-server";
@@ -270,28 +271,42 @@ export async function runDomainJob(mode: JobMode): Promise<JobRunResult> {
         const store = createPublishStore(config);
         const hostnames: string[] = [];
         if (config.kind === "cloudflare") {
-          const { accountId, apiToken, kvNamespaceId } = requireCloudflareConfig(config);
+          const { accountId, apiToken, kvNamespaceId, workerUrl, workerSecret } =
+            requireCloudflareConfig(config);
           let cursor: string | null = null;
-          do {
-            const url = new URL(
-              `https://api.cloudflare.com/client/v4/accounts/${accountId}/storage/kv/namespaces/${kvNamespaceId}/keys`,
-            );
-            url.searchParams.set("prefix", "host:");
-            url.searchParams.set("limit", "1000");
-            if (cursor) url.searchParams.set("cursor", cursor);
-            const response = await fetch(url, {
-              headers: { Authorization: ["Bearer", apiToken].join(" ") },
-            });
-            if (!response.ok) throw new Error("POINTER_LIST_FAILED");
-            const payload = (await response.json()) as {
-              result?: { name?: string }[];
-              result_info?: { cursor?: string };
-            };
-            for (const item of payload.result ?? []) {
-              if (item.name?.startsWith("host:")) hostnames.push(item.name.slice("host:".length));
-            }
-            cursor = payload.result_info?.cursor || null;
-          } while (cursor);
+          if (workerUrl && workerSecret) {
+            do {
+              const page = await listKvKeys("host:", cursor, 1000, {
+                workerUrl,
+                workerSecret,
+              });
+              for (const name of page.keys) {
+                if (name.startsWith("host:")) hostnames.push(name.slice("host:".length));
+              }
+              cursor = page.cursor;
+            } while (cursor);
+          } else {
+            do {
+              const url = new URL(
+                `https://api.cloudflare.com/client/v4/accounts/${accountId}/storage/kv/namespaces/${kvNamespaceId}/keys`,
+              );
+              url.searchParams.set("prefix", "host:");
+              url.searchParams.set("limit", "1000");
+              if (cursor) url.searchParams.set("cursor", cursor);
+              const response = await fetch(url, {
+                headers: { Authorization: ["Bearer", apiToken].join(" ") },
+              });
+              if (!response.ok) throw new Error("POINTER_LIST_FAILED");
+              const payload = (await response.json()) as {
+                result?: { name?: string }[];
+                result_info?: { cursor?: string };
+              };
+              for (const item of payload.result ?? []) {
+                if (item.name?.startsWith("host:")) hostnames.push(item.name.slice("host:".length));
+              }
+              cursor = payload.result_info?.cursor || null;
+            } while (cursor);
+          }
         } else {
           const fs = await import("node:fs/promises");
           const path = await import("node:path");

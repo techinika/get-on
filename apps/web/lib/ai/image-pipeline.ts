@@ -15,6 +15,8 @@ import {
 import sharp from "sharp";
 import { PLAN_BY_ID } from "@/lib/plans";
 import { touchProject } from "@/lib/project-activity";
+import { deleteR2Objects, hasWorkerCredentials, putR2Object } from "@/lib/cloudflare/storage";
+import { publicMediaUrl } from "@/lib/media";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { ensureBucket } from "@/lib/supabase/storage";
 import { aiConfig } from "./config";
@@ -442,13 +444,28 @@ export async function runImageTask(
     }
 
     storagePath = `${input.projectId}/${randomUUID()}-ai.webp`;
-    await ensureBucket(admin, BUCKET, { public: false });
-    const { error: uploadError } = await admin.storage
-      .from(BUCKET)
-      .upload(storagePath, processed.data, {
-        contentType: "image/webp",
-        upsert: false,
-      });
+    const useCloudflareR2 = hasWorkerCredentials();
+    let uploadError: unknown = null;
+    if (useCloudflareR2) {
+      try {
+        await putR2Object(
+          `media/${storagePath}`,
+          new Uint8Array(processed.data),
+          "image/webp",
+        );
+      } catch (err) {
+        uploadError = err;
+      }
+    } else {
+      await ensureBucket(admin, BUCKET, { public: false });
+      const { error: sbError } = await admin.storage
+        .from(BUCKET)
+        .upload(storagePath, processed.data, {
+          contentType: "image/webp",
+          upsert: false,
+        });
+      uploadError = sbError;
+    }
     if (uploadError) {
       const mapped = new AiError("AI_PROVIDER_ERROR", { cause: uploadError });
       await releaseRequest(admin, requestId);
@@ -481,7 +498,11 @@ export async function runImageTask(
       .select("id, path, filename, mime, size_bytes, width, height, alt, created_at")
       .single();
     if (insertError || !media) {
-      await admin.storage.from(BUCKET).remove([storagePath]);
+      if (useCloudflareR2) {
+        await deleteR2Objects([`media/${storagePath}`]).catch(() => undefined);
+      } else {
+        await admin.storage.from(BUCKET).remove([storagePath]);
+      }
       const mapped = new AiError("AI_PROVIDER_ERROR", { cause: insertError });
       await releaseRequest(admin, requestId);
       await updateRequest(admin, requestId, {
@@ -511,7 +532,11 @@ export async function runImageTask(
       if (settleError) {
         const mapped = mapDbError(settleError);
         await admin.from("media").delete().eq("id", mediaId);
-        await admin.storage.from(BUCKET).remove([storagePath]);
+        if (useCloudflareR2) {
+          await deleteR2Objects([`media/${storagePath}`]).catch(() => undefined);
+        } else {
+          await admin.storage.from(BUCKET).remove([storagePath]);
+        }
         mediaId = undefined;
         storagePath = undefined;
         await releaseRequest(admin, requestId);
@@ -557,16 +582,20 @@ export async function runImageTask(
     );
     await recordUsage(admin, input.teamId, charged, imageUsage.totalNeurons);
 
-    const { data: signed } = await admin.storage
-      .from(BUCKET)
-      .createSignedUrl(storagePath, 3600);
+    let mediaUrl: string | null = publicMediaUrl(storagePath);
+    if (!useCloudflareR2 && mediaUrl.startsWith("/api/media/")) {
+      const { data: signed } = await admin.storage
+        .from(BUCKET)
+        .createSignedUrl(storagePath, 3600);
+      mediaUrl = signed?.signedUrl ?? mediaUrl;
+    }
 
     return {
       ok: true,
       requestId,
       mediaId: String(media.id),
       path: storagePath,
-      url: signed?.signedUrl ?? null,
+      url: mediaUrl,
       media: {
         id: String(media.id),
         path: String(media.path),
@@ -601,7 +630,10 @@ export async function runImageTask(
       await admin.from("media").delete().eq("id", mediaId);
     }
     if (storagePath) {
-      await admin.storage.from(BUCKET).remove([storagePath]);
+      if (hasWorkerCredentials()) {
+        await deleteR2Objects([`media/${storagePath}`]).catch(() => undefined);
+      }
+      await admin.storage.from(BUCKET).remove([storagePath]).catch(() => undefined);
     }
     return failure(mapped, requestId);
   }

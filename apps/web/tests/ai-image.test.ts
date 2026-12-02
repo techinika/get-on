@@ -272,15 +272,22 @@ describe("AI image prompt and generation", () => {
       },
     ];
 
-    const fetchMock = vi.fn(async () =>
-      new Response(
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/storage/object")) {
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(
         JSON.stringify({
           result: { image: `data:image/png;base64,${SAMPLE_PNG_BASE64}` },
           mime: "image/png",
         }),
         { status: 200, headers: { "content-type": "application/json" } },
-      ),
-    );
+      );
+    });
     vi.stubGlobal("fetch", fetchMock);
 
     const outcome = await runImageTask({
@@ -291,11 +298,14 @@ describe("AI image prompt and generation", () => {
     });
 
     expect(outcome.ok).toBe(true);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("https://api.get-on.tech/ai/images/generate");
     const parsedBody = JSON.parse(String(init.body)) as Record<string, unknown>;
     expect(parsedBody.model).toBe("@cf/black-forest-labs/flux-1-schnell");
+    const [r2Url, r2Init] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+    expect(r2Url).toContain("https://api.get-on.tech/storage/object?key=media%2Fproj-1%2F");
+    expect(r2Init.method).toBe("PUT");
   });
 });
 

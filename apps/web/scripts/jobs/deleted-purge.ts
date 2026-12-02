@@ -21,6 +21,10 @@ async function main() {
       .eq("project_id", project.id);
     const paths = (media ?? []).map((item) => item.path).filter(Boolean);
     if (paths.length > 0) {
+      const { deleteR2Objects, hasWorkerCredentials } = await import("../../lib/cloudflare/storage");
+      if (hasWorkerCredentials()) {
+        await deleteR2Objects(paths.map((p) => `media/${p}`)).catch(() => undefined);
+      }
       const { error: storageError } = await admin.storage.from("project-media").remove(paths);
       if (storageError) console.error(`[purge] media cleanup failed for ${project.id}`, storageError);
     }

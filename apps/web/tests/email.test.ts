@@ -78,19 +78,37 @@ describe("email transport routing", () => {
   beforeEach(() => {
     delete process.env.EMAIL_PROVIDER;
     delete process.env.EMAIL_TRANSPORT;
+    delete process.env.WORKER_SHARED_SECRET;
+    delete process.env.AI_WORKER_URL;
+    delete process.env.API_ORIGIN;
+    delete process.env.APP_ORIGIN;
+    delete process.env.NEXT_PUBLIC_SITE_URL;
     resetTransportCache();
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
     delete process.env.RESEND_API_KEY;
+    delete process.env.WORKER_SHARED_SECRET;
+    delete process.env.AI_WORKER_URL;
+    delete process.env.API_ORIGIN;
+    delete process.env.APP_ORIGIN;
+    delete process.env.NEXT_PUBLIC_SITE_URL;
     resetTransportCache();
   });
 
-  it("sends one-person mail through Resend and campaigns through SES", () => {
+  it("sends one-person mail through Resend and campaigns through SES when worker is unconfigured", () => {
     expect(transportForMessage(messageFor("transactional"))).toBe("resend");
     expect(transportForMessage(messageFor("billing"))).toBe("resend");
     expect(transportForMessage(messageFor("marketing"))).toBe("ses");
+  });
+
+  it("routes all mail through Cloudflare api-worker when worker credentials are configured", () => {
+    process.env.AI_WORKER_URL = "https://api.get-on.tech";
+    process.env.WORKER_SHARED_SECRET = "worker-secret";
+    expect(transportForMessage(messageFor("transactional"))).toBe("worker");
+    expect(transportForMessage(messageFor("billing"))).toBe("worker");
+    expect(transportForMessage(messageFor("marketing"))).toBe("worker");
   });
 
   it("honours an explicit provider override", () => {
@@ -233,6 +251,7 @@ describe("ApiWorkerSender", () => {
 
   it("signs and delivers email requests through the Cloudflare api-worker", async () => {
     const { ApiWorkerSender } = await import("@get-on/email");
+    const { sha256Hex, verifyWorkerRequest } = await import("@get-on/site-server");
     const fetchMock = vi.fn(async () =>
       new Response(JSON.stringify({ id: "worker_email_1" }), {
         status: 200,
@@ -253,5 +272,13 @@ describe("ApiWorkerSender", () => {
     const headers = init.headers as Record<string, string>;
     expect(headers["x-gs-host"]).toBe("api.get-on.tech");
     expect(headers["x-gs-sig"]).toMatch(/^[a-f0-9]{64}$/);
+    const verified = await verifyWorkerRequest("worker-secret-123", {
+      ts: headers["x-gs-ts"]!,
+      host: headers["x-gs-host"]!,
+      ip: headers["x-gs-ip"] ?? "",
+      bodyHash: await sha256Hex(String(init.body ?? "")),
+      sig: headers["x-gs-sig"]!,
+    });
+    expect(verified).toBe(true);
   });
 });

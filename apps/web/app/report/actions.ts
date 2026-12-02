@@ -4,7 +4,7 @@ import { headers } from "next/headers";
 import { abuseReportAlertEmail } from "@get-on/email";
 import { enqueueEmail } from "@/lib/email/enqueue";
 import { hashIp, verifyTimeToken } from "@/lib/spam";
-import { isTurnstileEnabled } from "@/lib/security/turnstile-flag";
+import { verifyTurnstile } from "@/lib/security/turnstile";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { normalizeSiteName, reportSchema, REPORT_REASON_LABELS } from "@/lib/report";
 
@@ -19,22 +19,6 @@ export type ReportResult =
 function text(form: FormData, key: string): string {
   const value = form.get(key);
   return typeof value === "string" ? value : "";
-}
-
-async function verifyTurnstile(token: string, ip: string): Promise<boolean> {
-  if (!isTurnstileEnabled()) return true;
-  const secret = process.env.TURNSTILE_SECRET_KEY;
-  if (!secret) return true;
-  if (!token) return false;
-  const body = new URLSearchParams({ secret, response: token });
-  if (ip) body.set("remoteip", ip);
-  const response = await fetch(
-    "https://challenges.cloudflare.com/turnstile/v0/siteverify",
-    { method: "POST", body },
-  );
-  if (!response.ok) return false;
-  const result = (await response.json().catch(() => null)) as { success?: boolean } | null;
-  return result?.success === true;
 }
 
 export async function submitReport(form: FormData): Promise<ReportResult> {
@@ -52,10 +36,8 @@ export async function submitReport(form: FormData): Promise<ReportResult> {
     return { ok: false, code: "SERVER" };
   }
 
-  if (isTurnstileEnabled() && process.env.TURNSTILE_SECRET_KEY) {
-    const valid = await verifyTurnstile(text(form, "turnstileToken"), ip);
-    if (!valid) return { ok: false, code: "SERVER" };
-  }
+  const turnstileCheck = await verifyTurnstile(text(form, "turnstileToken"), { ip });
+  if (!turnstileCheck.ok) return { ok: false, code: "SERVER" };
 
   const parsed = reportSchema.safeParse({
     site: text(form, "site"),

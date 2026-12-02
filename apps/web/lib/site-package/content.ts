@@ -16,6 +16,7 @@ import {
 } from "@get-on/site-package";
 import type { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { getR2Object, hasWorkerCredentials } from "@/lib/cloudflare/storage";
 import { primaryAddress, readPublishConfig } from "@/lib/publishing/config";
 import {
   buildSiteInput,
@@ -236,6 +237,7 @@ async function readMediaBytes(
   media: SourceMedia[],
 ): Promise<Map<string, Uint8Array>> {
   const out = new Map<string, Uint8Array>();
+  const useR2 = hasWorkerCredentials();
   let storageClient: Supabase | ReturnType<typeof createAdminClient> = supabase;
   try {
     storageClient = createAdminClient();
@@ -247,6 +249,13 @@ async function readMediaBytes(
     while (cursor < media.length) {
       const item = media[cursor]!;
       cursor += 1;
+      if (useR2) {
+        const object = await getR2Object(`media/${item.path}`).catch(() => null);
+        if (object && object.bytes.byteLength > 0) {
+          out.set(item.id, object.bytes);
+          continue;
+        }
+      }
       const { data, error } = await storageClient.storage.from("project-media").download(item.path);
       if (!error && data) {
         out.set(item.id, new Uint8Array(await data.arrayBuffer()));

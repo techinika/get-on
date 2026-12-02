@@ -343,6 +343,49 @@ describe("cloudflare hostname provider", () => {
       emptyProvider.findHostname("missing.example.com"),
     ).resolves.toBeNull();
   });
+
+  it("proxies domain calls through api-worker when worker credentials are configured", async () => {
+    const workerDomainsConfig = readDomainsConfig(
+      env({
+        DOMAINS_PROVIDER: "cloudflare",
+        CF_SAAS_CNAME_TARGET: "customers.get-on.tech",
+        AI_WORKER_URL: "https://api.get-on.tech",
+        WORKER_SHARED_SECRET: "domains-worker-secret",
+      }),
+    );
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe("https://api.get-on.tech/domains/cloudflare");
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      expect(headers["x-gs-sig"]).toMatch(/^[a-f0-9]{64}$/);
+      const body = JSON.parse(String(init?.body)) as { path: string; method: string };
+      expect(body.path).toBe("/zones/__ZONE__/custom_hostnames/cf-123");
+      expect(body.method).toBe("GET");
+      return new Response(
+        JSON.stringify({
+          success: true,
+          result: {
+            id: "cf-123",
+            hostname: "shop.example.com",
+            status: "active",
+            ssl: { status: "active" },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    const provider = new CloudflareHostnameProvider(workerDomainsConfig, {
+      fetch: fetchMock as typeof globalThis.fetch,
+      sleep: async () => {},
+    });
+    const host = await provider.getHostname("cf-123");
+    expect(host).toMatchObject({
+      id: "cf-123",
+      hostname: "shop.example.com",
+      status: "active",
+    });
+  });
 });
 
 function dohFetch(answer: unknown, status = 200) {

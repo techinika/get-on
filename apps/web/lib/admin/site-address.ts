@@ -3,18 +3,21 @@
  * settings, never publishing clients or stored content.
  */
 
+import { isApiWorkerConfigured } from "@/lib/cloudflare/worker-client";
+
 function trimmed(value: string | undefined): string {
   return (value ?? "").trim();
 }
 
 function localStore(): { local: boolean; port: number } {
   const requested = trimmed(process.env.PUBLISH_STORE).toLowerCase();
-  const cloudflareReady = Boolean(
+  const directReady = Boolean(
     trimmed(process.env.CLOUDFLARE_ACCOUNT_ID) &&
       trimmed(process.env.CLOUDFLARE_API_TOKEN) &&
       trimmed(process.env.CLOUDFLARE_KV_NAMESPACE_ID) &&
       trimmed(process.env.CLOUDFLARE_R2_BUCKET),
   );
+  const cloudflareReady = directReady || isApiWorkerConfigured();
   const local =
     requested === "local" ? true : requested === "cloudflare" ? false : !cloudflareReady;
   const port = Number(trimmed(process.env.PUBLISH_PORT) || 8787);

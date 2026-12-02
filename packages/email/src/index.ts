@@ -146,6 +146,9 @@ export function transportForMessage(
   if (override) return override;
   const configured = readTransport();
   if (configured) return configured;
+  if (resolveWorkerOrigin() && (process.env.WORKER_SHARED_SECRET ?? "").trim()) {
+    return "worker";
+  }
   const stream = message.stream ?? streamForKind(message.kind);
   return stream === "marketing" ? "ses" : "resend";
 }
@@ -269,7 +272,7 @@ export class ApiWorkerSender implements EmailSender {
     });
     const ts = String(Date.now());
     const bodyHash = await sha256HexString(rawBody);
-    const sig = await hmacHex(this.sharedSecret, `${ts}\n${workerHost}\n\n${bodyHash}`);
+    const sig = await hmacHex(this.sharedSecret, `${ts}.${workerHost}..${bodyHash}`);
 
     const response = await fetch(targetUrl, {
       method: "POST",

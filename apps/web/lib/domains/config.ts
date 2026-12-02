@@ -1,3 +1,5 @@
+import { resolveApiWorkerOrigin, resolveWorkerSecret } from "@/lib/cloudflare/worker-client";
+
 export type DomainsProviderKind = "fake" | "cloudflare";
 
 export type DomainsConfig = {
@@ -5,6 +7,8 @@ export type DomainsConfig = {
   cnameTarget: string;
   zoneId: string;
   apiToken: string;
+  workerUrl?: string;
+  workerSecret?: string;
   includedHostnames: number;
   maximumHostnames: number;
   maxPendingHostnames: number;
@@ -29,6 +33,8 @@ export function readDomainsConfig(
   const requested = trimmed(env.DOMAINS_PROVIDER).toLowerCase();
   const provider: DomainsProviderKind =
     requested === "cloudflare" ? "cloudflare" : "fake";
+  const workerUrl = resolveApiWorkerOrigin(env);
+  const workerSecret = resolveWorkerSecret(env);
 
   const dohEndpoints = trimmed(env.DOH_ENDPOINTS)
     .split(",")
@@ -40,6 +46,8 @@ export function readDomainsConfig(
     cnameTarget: trimmed(env.CF_SAAS_CNAME_TARGET),
     zoneId: trimmed(env.CF_SAAS_ZONE_ID),
     apiToken: trimmed(env.CF_API_TOKEN_DOMAINS),
+    ...(workerUrl ? { workerUrl } : {}),
+    ...(workerSecret ? { workerSecret } : {}),
     includedHostnames: positiveInt(env.CF_SAAS_HOSTNAMES_INCLUDED, 100),
     maximumHostnames: positiveInt(env.CF_SAAS_MAX_HOSTNAMES, 50_000),
     maxPendingHostnames: positiveInt(env.DOMAINS_MAX_PENDING_HOSTNAMES, 200),
@@ -62,13 +70,18 @@ export function requireCloudflareDomainsConfig(config: DomainsConfig): {
   zoneId: string;
   apiToken: string;
   cnameTarget: string;
+  workerUrl?: string;
+  workerSecret?: string;
 } {
-  if (!config.zoneId || !config.apiToken || !config.cnameTarget) {
+  const hasWorker = Boolean(config.workerUrl && config.workerSecret);
+  if (!config.cnameTarget || (!hasWorker && (!config.zoneId || !config.apiToken))) {
     throw new Error("PROVIDER_NOT_CONFIGURED");
   }
   return {
     zoneId: config.zoneId,
     apiToken: config.apiToken,
     cnameTarget: config.cnameTarget,
+    ...(config.workerUrl ? { workerUrl: config.workerUrl } : {}),
+    ...(config.workerSecret ? { workerSecret: config.workerSecret } : {}),
   };
 }

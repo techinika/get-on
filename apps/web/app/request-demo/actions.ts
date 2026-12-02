@@ -5,7 +5,7 @@ import { demoRequestSchema, RATE_LIMIT_PER_DAY, RATE_LIMIT_PER_HOUR } from "@/li
 import { demoRequestAckEmail, demoRequestAlertEmail } from "@get-on/email";
 import { enqueueEmail } from "@/lib/email/enqueue";
 import { hashIp, verifyTimeToken } from "@/lib/spam";
-import { isTurnstileEnabled } from "@/lib/security/turnstile-flag";
+import { verifyTurnstile } from "@/lib/security/turnstile";
 import { createAdminClient } from "@/lib/supabase/admin";
 import env from "@/lib/env";
 
@@ -20,22 +20,6 @@ export type DemoRequestResult =
 function text(form: FormData, key: string): string {
   const value = form.get(key);
   return typeof value === "string" ? value : "";
-}
-
-async function verifyTurnstile(token: string, ip: string): Promise<boolean> {
-  if (!isTurnstileEnabled()) return true;
-  const secret = process.env.TURNSTILE_SECRET_KEY;
-  if (!secret) return true;
-  if (!token) return false;
-  const body = new URLSearchParams({ secret, response: token });
-  if (ip) body.set("remoteip", ip);
-  const response = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
-    method: "POST",
-    body,
-  });
-  if (!response.ok) return false;
-  const result = (await response.json().catch(() => null)) as { success?: boolean } | null;
-  return result?.success === true;
 }
 
 function firstName(fullName: string): string {
@@ -62,11 +46,9 @@ export async function submitDemoRequest(form: FormData): Promise<DemoRequestResu
   }
 
   const turnstileToken = text(form, "turnstileToken");
-  if (isTurnstileEnabled() && process.env.TURNSTILE_SECRET_KEY) {
-    const valid = await verifyTurnstile(turnstileToken, ip);
-    if (!valid) {
-      return { ok: false, code: "SERVER" };
-    }
+  const turnstileCheck = await verifyTurnstile(turnstileToken, { ip });
+  if (!turnstileCheck.ok) {
+    return { ok: false, code: "SERVER" };
   }
 
   const parsed = demoRequestSchema.safeParse({
