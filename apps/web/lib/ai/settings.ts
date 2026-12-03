@@ -34,7 +34,7 @@ export const DEFAULT_AI_SETTINGS: AiSettings = {
   freeGrantCredits: 25,
   maxPromptChars: 20000,
   moderationEnabled: true,
-  imagesEnabled: false,
+  imagesEnabled: true,
   payloadRetentionDays: 30,
   gatewayId: null,
   defaultLanguage: "en",
@@ -71,7 +71,7 @@ export async function loadAiSettings(admin: Admin): Promise<AiSettings> {
       DEFAULT_AI_SETTINGS.maxPromptChars,
     ),
     moderationEnabled: data.moderation_enabled !== false,
-    imagesEnabled: data.images_enabled === true,
+    imagesEnabled: data.images_enabled !== false,
     payloadRetentionDays: numeric(
       data.payload_retention_days,
       DEFAULT_AI_SETTINGS.payloadRetentionDays,

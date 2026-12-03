@@ -10,6 +10,7 @@ import { type ToolContext, type ToolExecutor } from "@/lib/agent/loop";
 import { runTask } from "@/lib/ai/pipeline";
 import { publishProject, unpublishProject, PublishError } from "@/lib/publishing/service";
 import { logActivity } from "@/lib/activity";
+import { sendEmail } from "@/lib/email/send";
 import { recordSecurityEvent } from "@/lib/security/events";
 import { can } from "@/lib/permissions";
 import { friendlyError } from "@/lib/errors";
@@ -1259,8 +1260,55 @@ export const setHomepage: ToolExecutor<SetHomepageInput, { projectId: string; pa
     }
     const fields = input as SetHomepageInput;
 
+    const admin = createAdminClient();
+    if (!(await verifyAgentProject(admin, actor.teamId, fields.projectId))) {
+      return { ok: false, code: "NOT_FOUND", message: "Website not found." };
+    }
+
     const supabase = await createClient();
-    await supabase.from("pages").update({ is_homepage: false, path: "/home" }).eq("project_id", fields.projectId).eq("is_homepage", true);
+    const { data: existingPages, error: listError } = await supabase
+      .from("pages")
+      .select("id, path, is_homepage")
+      .eq("project_id", fields.projectId);
+    if (listError || !existingPages) {
+      return { ok: false, code: "SET_FAILED", message: "We could not load the website pages." };
+    }
+    const target = existingPages.find((p) => p.id === fields.pageId);
+    if (!target) {
+      return { ok: false, code: "NOT_FOUND", message: "Page not found." };
+    }
+    if (target.is_homepage && target.path === "/") {
+      return { ok: true, data: { projectId: fields.projectId, pageId: fields.pageId } };
+    }
+
+    const takenPaths = new Set(
+      existingPages
+        .filter((p) => p.id !== fields.pageId && !p.is_homepage)
+        .map((p) => String(p.path)),
+    );
+    let suffix = 1;
+    const nextDemotedPath = () => {
+      let candidate = suffix === 1 ? "/home" : `/home-${suffix}`;
+      suffix += 1;
+      while (takenPaths.has(candidate)) {
+        candidate = `/home-${suffix}`;
+        suffix += 1;
+      }
+      takenPaths.add(candidate);
+      return candidate;
+    };
+
+    for (const prevHome of existingPages.filter((p) => (p.is_homepage || p.path === "/") && p.id !== fields.pageId)) {
+      const { error: demoteError } = await supabase
+        .from("pages")
+        .update({ is_homepage: false, path: nextDemotedPath() })
+        .eq("id", prevHome.id)
+        .eq("project_id", fields.projectId);
+      if (demoteError) {
+        return { ok: false, code: "SET_FAILED", message: "We could not update the previous homepage." };
+      }
+    }
+
     const { error } = await supabase
       .from("pages")
       .update({ is_homepage: true, path: "/" })
@@ -1639,6 +1687,23 @@ export const restoreVersion: ToolExecutor<RestoreVersionInput, { pageId: string;
     const fields = input as RestoreVersionInput;
 
     const admin = createAdminClient();
+    const { data: versionRow } = await admin
+      .from("page_versions")
+      .select("id, page_id")
+      .eq("id", fields.versionId)
+      .maybeSingle();
+    if (!versionRow) {
+      return { ok: false, code: "NOT_FOUND", message: "That version could not be found." };
+    }
+    const { data: pageRow } = await admin
+      .from("pages")
+      .select("id, project_id")
+      .eq("id", versionRow.page_id)
+      .maybeSingle();
+    if (!pageRow || !(await verifyAgentProject(admin, actor.teamId, String(pageRow.project_id)))) {
+      return { ok: false, code: "NOT_FOUND", message: "That version could not be found." };
+    }
+
     const { data: newRevision, error } = await admin.rpc("restore_page_version", { p_version_id: fields.versionId });
     if (error) {
       const code = (error as { code?: string })?.code;
@@ -1651,12 +1716,15 @@ export const restoreVersion: ToolExecutor<RestoreVersionInput, { pageId: string;
       return { ok: false, code: "RESTORE_FAILED", message: "We could not restore that version." };
     }
 
+    const resolvedPageId = String(pageRow.id);
+    const resolvedProjectId = String(pageRow.project_id);
+
     await logActivity({
-      projectId: "",
+      projectId: resolvedProjectId,
       actorUserId: actor.userId,
       event: "agent.restore_version",
       summary: "Assistant restored a page version",
-      meta: { versionId: fields.versionId },
+      meta: { versionId: fields.versionId, pageId: resolvedPageId },
     });
     await recordSecurityEvent({
       userId: actor.userId,
@@ -1665,12 +1733,16 @@ export const restoreVersion: ToolExecutor<RestoreVersionInput, { pageId: string;
       event: "agent.restore_version",
       severity: "notice",
       summary: "Assistant restored a page version",
-      meta: { versionId: fields.versionId },
+      meta: { versionId: fields.versionId, pageId: resolvedPageId },
       visibleToUser: true,
     });
-    await broadcastRun(ctx, "version_restored", { versionId: fields.versionId, revision: Number(newRevision) });
+    await broadcastRun(ctx, "version_restored", {
+      versionId: fields.versionId,
+      pageId: resolvedPageId,
+      revision: Number(newRevision),
+    });
 
-    return { ok: true, data: { pageId: "", revision: Number(newRevision) } };
+    return { ok: true, data: { pageId: resolvedPageId, revision: Number(newRevision) } };
   },
 };
 
@@ -1725,20 +1797,63 @@ export const sendReply: ToolExecutor<SendReplyInput, { messageId: string; sent: 
     }
     const fields = input as SendReplyInput;
 
+    const admin = createAdminClient();
     const supabase = await createClient();
     const { data: message } = await supabase
       .from("contact_messages")
-      .select("id, project_id, status, replied")
+      .select("id, project_id, status, replied, email, name")
       .eq("id", fields.messageId)
       .maybeSingle();
-    if (!message) return { ok: false, code: "NOT_FOUND", message: "Message not found." };
+    if (!message || !(await verifyAgentProject(admin, actor.teamId, String(message.project_id)))) {
+      return { ok: false, code: "NOT_FOUND", message: "Message not found." };
+    }
     if (message.replied) return { ok: false, code: "ALREADY_SENT", message: "This message has already been replied to." };
+
+    const recipientEmail = typeof message.email === "string" ? message.email.trim() : "";
+    if (!recipientEmail) {
+      return { ok: false, code: "NO_RECIPIENT", message: "This message does not have a reply email address." };
+    }
+
+    const { data: project } = await admin
+      .from("projects")
+      .select("name")
+      .eq("id", message.project_id)
+      .maybeSingle();
+    const siteName =
+      typeof project?.name === "string" && project.name.trim()
+        ? project.name.trim()
+        : "our team";
+    const textBody = fields.draftText.trim();
+    const escapeHtml = (value: string) =>
+      value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char] as string));
+    const htmlBody = `<div style="font-family:system-ui,-apple-system,sans-serif;line-height:1.5;color:#111"><p>${escapeHtml(textBody).replace(/\n/g, "<br />")}</p></div>`;
+
+    const sent = await sendEmail({
+      to: recipientEmail,
+      subject: `Re: Your message to ${siteName}`,
+      text: textBody,
+      html: htmlBody,
+      kind: "contact_notification",
+      stream: "transactional",
+      relatedType: "contact_message",
+      relatedId: String(message.id),
+    });
+    if (sent.status === "failed" || sent.status === "suppressed") {
+      return {
+        ok: false,
+        code: sent.status === "suppressed" ? "EMAIL_SUPPRESSED" : "SEND_FAILED",
+        message:
+          sent.status === "suppressed"
+            ? "That email address cannot receive replies."
+            : "We could not send the reply.",
+      };
+    }
 
     const { error } = await supabase
       .from("contact_messages")
       .update({ status: "read", replied: true })
       .eq("id", fields.messageId);
-    if (error) return { ok: false, code: "SEND_FAILED", message: "We could not send the reply." };
+    if (error) return { ok: false, code: "SEND_FAILED", message: "We could not update the message status after sending." };
 
     await recordSecurityEvent({
       userId: actor.userId,
@@ -1747,7 +1862,7 @@ export const sendReply: ToolExecutor<SendReplyInput, { messageId: string; sent: 
       event: "agent.send_reply",
       severity: "notice",
       summary: "Assistant sent a contact message reply",
-      meta: { messageId: fields.messageId },
+      meta: { messageId: fields.messageId, emailStatus: sent.status },
       visibleToUser: true,
     });
     await broadcastRun(ctx, "reply_sent", { messageId: fields.messageId });
@@ -1772,13 +1887,27 @@ export const generatePage: ToolExecutor<GeneratePageInput, { page: { id: string;
     properties: { projectId: JSON_SCHEMA_STRING, brief: JSON_SCHEMA_STRING },
     required: ["projectId", "brief"],
   },
-  execute: async (input) => {
+  execute: async (input, ctx) => {
     const actor = await getAgentActor();
     if (!actor) return { ok: false, code: "AUTH", message: "Please sign in again." };
     if (!can(actor.role, "page.edit")) {
       return { ok: false, code: "FORBIDDEN", message: "Only editors, admins and the owner can create pages." };
     }
     const fields = input as GeneratePageInput;
+
+    const admin = createAdminClient();
+    if (!(await verifyAgentProject(admin, actor.teamId, fields.projectId))) {
+      return { ok: false, code: "NOT_FOUND", message: "Website not found." };
+    }
+    const supabase = await createClient();
+    const plan = planLimits(actor.planId);
+    const { data: existingPages } = await supabase
+      .from("pages")
+      .select("id, path, position")
+      .eq("project_id", fields.projectId);
+    if (plan.maxPagesPerSite !== null && (existingPages?.length ?? 0) >= plan.maxPagesPerSite) {
+      return { ok: false, code: "LIMIT_PAGES_REACHED", message: "You have reached your plan's page limit." };
+    }
 
     const result = await runTask("page.generate", {
       teamId: actor.teamId,
@@ -1796,9 +1925,74 @@ export const generatePage: ToolExecutor<GeneratePageInput, { page: { id: string;
       return { ok: false, code: "AI_BAD_RESULT", message: "The assistant could not generate a page." };
     }
 
+    const baseSlug =
+      "/" +
+      (pageDraft.title
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, "-")
+        .replace(/[^a-z0-9-]/g, "-")
+        .replace(/-+/g, "-")
+        .replace(/^-|-$/g, "") || "new-page");
+    const takenPaths = new Set((existingPages ?? []).map((p) => String(p.path)));
+    let path = baseSlug;
+    let suffix = 2;
+    while (takenPaths.has(path)) {
+      path = `${baseSlug}-${suffix}`;
+      suffix += 1;
+    }
+    const maxPosition = (existingPages ?? []).reduce(
+      (max, p) => Math.max(max, typeof p.position === "number" ? p.position : -1),
+      -1,
+    );
+
+    const { data: createdPage, error } = await supabase
+      .from("pages")
+      .insert({
+        project_id: fields.projectId,
+        title: pageDraft.title,
+        path,
+        position: maxPosition + 1,
+        is_homepage: false,
+        blocks: pageDraft.blocks,
+        updated_by: actor.userId,
+      })
+      .select("id, title, path, blocks")
+      .single();
+    if (error || !createdPage) {
+      const dbCode = extractQuotaErrorCode(error, "PAGE_PATH_TAKEN") ?? "CREATE_FAILED";
+      return { ok: false, code: dbCode, message: friendlyError(dbCode) };
+    }
+
+    await logActivity({
+      projectId: fields.projectId,
+      actorUserId: actor.userId,
+      event: "agent.create_page",
+      summary: "Assistant generated a page",
+      meta: { pageId: createdPage.id },
+    });
+    await recordSecurityEvent({
+      userId: actor.userId,
+      teamId: actor.teamId,
+      category: "account",
+      event: "agent.create_page",
+      severity: "info",
+      summary: "Assistant generated a page",
+      meta: { pageId: createdPage.id },
+      visibleToUser: true,
+    });
+    await broadcastRun(ctx, "page_created", { projectId: fields.projectId, pageId: createdPage.id });
+
     return {
       ok: true,
-      data: { page: { id: "", title: pageDraft.title, path: "", blocks: pageDraft.blocks } },
+      data: {
+        page: {
+          id: String(createdPage.id),
+          title: String(createdPage.title),
+          path: String(createdPage.path),
+          blocks: createdPage.blocks,
+        },
+      },
     };
   },
 };

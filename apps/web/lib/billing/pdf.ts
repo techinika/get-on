@@ -10,11 +10,43 @@ function text(value: unknown): string {
 }
 
 function pdfText(value: string): string {
-  return value
+  const ascii = value
+    .replace(/[\u2018\u2019\u201a\u2032]/g, "'")
+    .replace(/[\u201c\u201d\u201e\u2033]/g, '"')
+    .replace(/[\u2013\u2014\u2212]/g, "-")
+    .replace(/[\u2022\u25cf]/g, "-")
+    .replace(/\u2026/g, "...")
+    .replace(/\u20ac/g, "EUR ")
+    .replace(/\u00a3/g, "GBP ")
+    .replace(/\u00a9/g, "(c)")
+    .replace(/\u00a0/g, " ")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "");
+  return ascii
     .replace(/[^\x20-\x7e]/g, "?")
     .replace(/\\/g, "\\\\")
     .replace(/\(/g, "\\(")
     .replace(/\)/g, "\\)");
+}
+
+function wrapWords(line: string, maxChars: number): string[] {
+  const trimmed = line.trim();
+  if (trimmed.length <= maxChars) return [trimmed];
+  const words = trimmed.split(/\s+/);
+  const lines: string[] = [];
+  let current = "";
+  for (const word of words) {
+    if (!current) {
+      current = word;
+    } else if (current.length + 1 + word.length <= maxChars) {
+      current = `${current} ${word}`;
+    } else {
+      lines.push(current);
+      current = word;
+    }
+  }
+  if (current) lines.push(current);
+  return lines;
 }
 
 function money(cents: unknown, currency: string): string {
@@ -133,15 +165,18 @@ export function invoicePdf(input: {
     y -= isTotal ? 26 : 16;
   }
 
-  if (planInfo && planInfo.features.length > 0 && y > 180) {
+  if (planInfo && planInfo.features.length > 0 && y > 130) {
     commands.push(`BT /F2 10 Tf 48 ${y} Td (${pdfText(`${planInfo.name} plan features included`)}) Tj ET`);
-    y -= 16;
+    y -= 15;
     for (const feature of planInfo.features) {
-      if (y < 95) break;
-      commands.push(`BT /F1 9.5 Tf 56 ${y} Td (${pdfText(`- ${feature}`)}) Tj ET`);
-      y -= 14;
+      for (const wrapped of wrapWords(`- ${feature}`, 86)) {
+        if (y < 86) break;
+        commands.push(`BT /F1 9.5 Tf 56 ${y} Td (${pdfText(wrapped)}) Tj ET`);
+        y -= 13;
+      }
+      if (y < 86) break;
     }
-    y -= 10;
+    y -= 8;
   }
 
   const footerY = Math.min(Math.max(y, 64), 108);

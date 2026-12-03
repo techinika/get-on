@@ -18,7 +18,6 @@ import { touchProject } from "@/lib/project-activity";
 import { deleteR2Objects, hasWorkerCredentials, putR2Object } from "@/lib/cloudflare/storage";
 import { publicMediaUrl } from "@/lib/media";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { ensureBucket } from "@/lib/supabase/storage";
 import { aiConfig } from "./config";
 import type { AiFlags } from "./guards";
 import {
@@ -49,7 +48,6 @@ import {
   type BrandContext,
 } from "./settings";
 
-const BUCKET = "project-media";
 const WIDTH = 1024;
 const HEIGHT = 1024;
 const STEPS = 4;
@@ -443,30 +441,30 @@ export async function runImageTask(
       return failure(mapped, requestId);
     }
 
-    storagePath = `${input.projectId}/${randomUUID()}-ai.webp`;
-    const useCloudflareR2 = hasWorkerCredentials();
-    let uploadError: unknown = null;
-    if (useCloudflareR2) {
-      try {
-        await putR2Object(
-          `media/${storagePath}`,
-          new Uint8Array(processed.data),
-          "image/webp",
-        );
-      } catch (err) {
-        uploadError = err;
-      }
-    } else {
-      await ensureBucket(admin, BUCKET, { public: false });
-      const { error: sbError } = await admin.storage
-        .from(BUCKET)
-        .upload(storagePath, processed.data, {
-          contentType: "image/webp",
-          upsert: false,
-        });
-      uploadError = sbError;
+    if (!hasWorkerCredentials()) {
+      const mapped = new AiError("AI_PROVIDER_ERROR", {
+        details: { reason: "r2_not_configured" },
+      });
+      await releaseRequest(admin, requestId);
+      await updateRequest(admin, requestId, {
+        status: "failed",
+        error_code: mapped.code,
+        usage: imageUsage,
+        latency_ms: Date.now() - startedAt,
+        finished_at: new Date().toISOString(),
+      });
+      await recordUsage(admin, input.teamId, 0, imageUsage.totalNeurons);
+      return failure(mapped, requestId);
     }
-    if (uploadError) {
+
+    storagePath = `${input.projectId}/${randomUUID()}-ai.webp`;
+    try {
+      await putR2Object(
+        `media/${storagePath}`,
+        new Uint8Array(processed.data),
+        "image/webp",
+      );
+    } catch (uploadError) {
       const mapped = new AiError("AI_PROVIDER_ERROR", { cause: uploadError });
       await releaseRequest(admin, requestId);
       await updateRequest(admin, requestId, {
@@ -498,11 +496,7 @@ export async function runImageTask(
       .select("id, path, filename, mime, size_bytes, width, height, alt, created_at")
       .single();
     if (insertError || !media) {
-      if (useCloudflareR2) {
-        await deleteR2Objects([`media/${storagePath}`]).catch(() => undefined);
-      } else {
-        await admin.storage.from(BUCKET).remove([storagePath]);
-      }
+      await deleteR2Objects([`media/${storagePath}`]).catch(() => undefined);
       const mapped = new AiError("AI_PROVIDER_ERROR", { cause: insertError });
       await releaseRequest(admin, requestId);
       await updateRequest(admin, requestId, {
@@ -532,11 +526,7 @@ export async function runImageTask(
       if (settleError) {
         const mapped = mapDbError(settleError);
         await admin.from("media").delete().eq("id", mediaId);
-        if (useCloudflareR2) {
-          await deleteR2Objects([`media/${storagePath}`]).catch(() => undefined);
-        } else {
-          await admin.storage.from(BUCKET).remove([storagePath]);
-        }
+        await deleteR2Objects([`media/${storagePath}`]).catch(() => undefined);
         mediaId = undefined;
         storagePath = undefined;
         await releaseRequest(admin, requestId);
@@ -582,13 +572,7 @@ export async function runImageTask(
     );
     await recordUsage(admin, input.teamId, charged, imageUsage.totalNeurons);
 
-    let mediaUrl: string | null = publicMediaUrl(storagePath);
-    if (!useCloudflareR2 && mediaUrl.startsWith("/api/media/")) {
-      const { data: signed } = await admin.storage
-        .from(BUCKET)
-        .createSignedUrl(storagePath, 3600);
-      mediaUrl = signed?.signedUrl ?? mediaUrl;
-    }
+    const mediaUrl: string | null = publicMediaUrl(storagePath);
 
     return {
       ok: true,
@@ -629,11 +613,8 @@ export async function runImageTask(
     if (mediaId) {
       await admin.from("media").delete().eq("id", mediaId);
     }
-    if (storagePath) {
-      if (hasWorkerCredentials()) {
-        await deleteR2Objects([`media/${storagePath}`]).catch(() => undefined);
-      }
-      await admin.storage.from(BUCKET).remove([storagePath]).catch(() => undefined);
+    if (storagePath && hasWorkerCredentials()) {
+      await deleteR2Objects([`media/${storagePath}`]).catch(() => undefined);
     }
     return failure(mapped, requestId);
   }

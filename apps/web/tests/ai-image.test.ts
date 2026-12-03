@@ -168,15 +168,6 @@ vi.mock("@/lib/supabase/admin", () => ({
       }
       return { data: null, error: null };
     },
-    storage: {
-      from: () => ({
-        upload: async () => ({ error: null }),
-        remove: async () => ({ error: null }),
-        createSignedUrl: async () => ({
-          data: { signedUrl: "https://cdn.example.com/signed.webp" },
-        }),
-      }),
-    },
   }),
 }));
 

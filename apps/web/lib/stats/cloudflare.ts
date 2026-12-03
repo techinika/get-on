@@ -90,7 +90,6 @@ export async function getCloudflareSiteAnalytics(
     options.apiToken ??
     process.env.CLOUDFLARE_ANALYTICS_API_TOKEN ??
     process.env.CLOUDFLARE_API_TOKEN ??
-    process.env.CF_API_TOKEN_DOMAINS ??
     ""
   ).trim();
   const zoneId = (

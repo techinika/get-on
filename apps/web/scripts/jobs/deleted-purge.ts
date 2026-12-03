@@ -25,8 +25,6 @@ async function main() {
       if (hasWorkerCredentials()) {
         await deleteR2Objects(paths.map((p) => `media/${p}`)).catch(() => undefined);
       }
-      const { error: storageError } = await admin.storage.from("project-media").remove(paths);
-      if (storageError) console.error(`[purge] media cleanup failed for ${project.id}`, storageError);
     }
 
     await logTeamActivity({

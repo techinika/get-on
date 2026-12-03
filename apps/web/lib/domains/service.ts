@@ -769,7 +769,7 @@ export class DomainService {
   ): Promise<DomainHostname> {
     let host = await this.loadHostname(hostnameId);
     if (host.status === "removed") {
-      await this.logStep(hostnameId, hostnameId, "refresh_removed", "Address already removed, skipping", {
+      await this.logStep(host.domainId, hostnameId, "refresh_removed", "Address already removed, skipping", {
         hostnameId,
         hostname: host.hostname,
       });
@@ -1659,16 +1659,20 @@ export class DomainService {
 
       const projectId = host.projectId ?? domain.projectId;
       if (projectId && (host.status === "live" || (host.status === "active" && host.cnameSeen))) {
-        const pointer = await this.pointers.getPointer(host.hostname).catch(() => null);
-        if (
-          !pointer ||
-          pointer.siteId !== projectId ||
-          pointer.planLapsed ||
-          pointer.supportPaused
-        ) {
-          const project = await this.loadProject(projectId);
-          await this.linkSitePointer(host, project);
-          fixed.push(`Created or repaired routing pointer for ${host.hostname}.`);
+        const project = await this.loadProject(projectId);
+        const freeHost = siteHostname(this.publishConfig, project.subdomain);
+        const freePointer = await this.pointers.getPointer(freeHost).catch(() => null);
+        if (freePointer) {
+          const pointer = await this.pointers.getPointer(host.hostname).catch(() => null);
+          if (
+            !pointer ||
+            pointer.siteId !== projectId ||
+            pointer.planLapsed ||
+            pointer.supportPaused
+          ) {
+            await this.linkSitePointer(host, project);
+            fixed.push(`Created or repaired routing pointer for ${host.hostname}.`);
+          }
         }
       }
 

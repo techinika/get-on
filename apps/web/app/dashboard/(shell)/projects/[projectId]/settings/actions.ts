@@ -1075,7 +1075,6 @@ export async function purgeProject(
     if (hasWorkerCredentials()) {
       await deleteR2Objects(paths.map((p) => `media/${p}`)).catch(() => undefined);
     }
-    await admin.storage.from("project-media").remove(paths).catch(() => undefined);
   }
 
   await logActivity({

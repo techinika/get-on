@@ -32,4 +32,29 @@ describe("invoice PDF", () => {
     expect(pdf).toContain("Priority support");
     expect(pdf.trimEnd().endsWith("%%EOF")).toBe(true);
   });
+
+  it("transliterates Unicode accents, smart punctuation, and Euro symbols cleanly", () => {
+    const bytes = invoicePdf({
+      invoice: {
+        number: "GO-2026-000002",
+        status: "open",
+        currency: "EUR",
+        total_cents: 1250,
+        subtotal_cents: 1250,
+        discount_cents: 0,
+        tax_cents: 0,
+        plan_id: "basic",
+        months: 1,
+        created_at: "2026-10-26T00:00:00Z",
+        due_at: "2026-10-26T00:00:00Z",
+        billing_name: "Café ‘Étoile’ — Paris",
+        billing_email: "owner@example.com",
+      },
+      lines: [{ id: "line-1", description: "Basic plan • €12.50", amount_cents: 1250 }],
+      teamName: "Café ‘Étoile’ — Paris",
+    });
+    const pdf = Buffer.from(bytes).toString("latin1");
+    expect(pdf).toContain("Cafe 'Etoile' - Paris");
+    expect(pdf).toContain("Basic plan - EUR 12.50");
+  });
 });

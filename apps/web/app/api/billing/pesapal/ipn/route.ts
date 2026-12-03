@@ -20,13 +20,12 @@ function value(payload: Record<string, unknown>, key: string): string {
   return typeof found === "string" ? found : "";
 }
 
-export async function POST(request: Request) {
-  const payload = await readPayload(request);
-  const orderTrackingId = value(payload, "OrderTrackingId");
-  const merchantReference = value(payload, "OrderMerchantReference");
-  const notificationType = value(payload, "OrderNotificationType") || "IPNCHANGE";
-
-  if (!orderTrackingId) {
+async function processNotification(input: {
+  orderTrackingId: string;
+  merchantReference: string;
+  notificationType: string;
+}) {
+  if (!input.orderTrackingId) {
     return NextResponse.json(
       { status: 400, message: "Missing OrderTrackingId" },
       { status: 400, headers: { "Cache-Control": "no-store" } },
@@ -34,12 +33,12 @@ export async function POST(request: Request) {
   }
 
   try {
-    await handleProviderStatus(orderTrackingId);
+    await handleProviderStatus(input.orderTrackingId);
     return NextResponse.json(
       {
-        orderNotificationType: notificationType,
-        orderTrackingId,
-        orderMerchantReference: merchantReference,
+        orderNotificationType: input.notificationType || "IPNCHANGE",
+        orderTrackingId: input.orderTrackingId,
+        orderMerchantReference: input.merchantReference,
         status: 200,
       },
       { headers: { "Cache-Control": "no-store" } },
@@ -50,4 +49,38 @@ export async function POST(request: Request) {
       { status: 500, headers: { "Cache-Control": "no-store" } },
     );
   }
+}
+
+export async function POST(request: Request) {
+  const url = new URL(request.url);
+  const payload = await readPayload(request);
+  return processNotification({
+    orderTrackingId: value(payload, "OrderTrackingId") || url.searchParams.get("OrderTrackingId") || "",
+    merchantReference:
+      value(payload, "OrderMerchantReference") ||
+      url.searchParams.get("OrderMerchantReference") ||
+      "",
+    notificationType:
+      value(payload, "OrderNotificationType") ||
+      url.searchParams.get("OrderNotificationType") ||
+      "IPNCHANGE",
+  });
+}
+
+export async function GET(request: Request) {
+  const url = new URL(request.url);
+  return processNotification({
+    orderTrackingId:
+      url.searchParams.get("OrderTrackingId") ??
+      url.searchParams.get("orderTrackingId") ??
+      "",
+    merchantReference:
+      url.searchParams.get("OrderMerchantReference") ??
+      url.searchParams.get("orderMerchantReference") ??
+      "",
+    notificationType:
+      url.searchParams.get("OrderNotificationType") ??
+      url.searchParams.get("orderNotificationType") ??
+      "IPNCHANGE",
+  });
 }

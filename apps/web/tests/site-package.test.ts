@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildContentBytes, buildContentDocument, type PackageSource } from "@/lib/site-package/content";
+import {
+  buildContentBytes,
+  buildContentDocument,
+  makeWebsiteFilesPortable,
+  type PackageSource,
+} from "@/lib/site-package/content";
 import { signDownloadToken, verifyDownloadToken } from "@/lib/site-package/token";
 
 function source(): PackageSource {
@@ -51,6 +56,18 @@ describe("content package", () => {
     expect(built.manifest.kind).toBe("export");
     expect(built.manifest.contentHash).toHaveLength(64);
     expect(new TextDecoder().decode(built.bytes)).toContain('"format": "getonsite"');
+  });
+
+  it("strips external stylesheets and localhost links from portable HTML", () => {
+    const html = `<!doctype html><html><head><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter"><link rel="canonical" href="http://localhost:3000/"></head><body><a href="/about">About</a><a href="http://localhost:3000/contact">Contact</a></body></html>`;
+    const { files } = makeWebsiteFilesPortable(
+      { "index.html": new TextEncoder().encode(html) },
+      "hello@example.com",
+    );
+    const out = new TextDecoder().decode(files["index.html"]);
+    expect(out).not.toContain('rel="stylesheet"');
+    expect(out.toLowerCase()).not.toContain("localhost");
+    expect(out).toContain('href="about"');
   });
 });
 

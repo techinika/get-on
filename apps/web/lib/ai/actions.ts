@@ -1,7 +1,7 @@
 "use server";
 
 import type { AiTaskId } from "@get-on/ai";
-import { MEDIA_BUCKET } from "@/lib/media";
+import { getR2Object, hasWorkerCredentials } from "@/lib/cloudflare/storage";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getCurrentTeam } from "@/lib/team";
 import { runTask, type RunTextTaskResult } from "./pipeline";
@@ -262,17 +262,23 @@ export async function describeImageWithAi(
     };
   }
 
-  const { data: file, error } = await admin.storage
-    .from(MEDIA_BUCKET)
-    .download(media.path);
-  if (error || !file) {
+  if (!hasWorkerCredentials()) {
+    return {
+      ok: false,
+      code: "AI_PROVIDER_ERROR",
+      message: "Media storage is not configured.",
+    };
+  }
+
+  const object = await getR2Object(`media/${media.path}`).catch(() => null);
+  if (!object || object.bytes.byteLength === 0) {
     return {
       ok: false,
       code: "AI_PROVIDER_ERROR",
       message: "We could not open that picture. Please try again.",
     };
   }
-  const buffer = Buffer.from(await file.arrayBuffer());
+  const buffer = Buffer.from(object.bytes);
   if (buffer.length > 10 * 1024 * 1024) {
     return {
       ok: false,
@@ -288,7 +294,7 @@ export async function describeImageWithAi(
     userInput: "Describe this picture for someone who cannot see it.",
     image: {
       base64: buffer.toString("base64"),
-      mime: media.mime || file.type || "image/jpeg",
+      mime: media.mime || object.contentType || "image/jpeg",
     },
   });
 }

@@ -1,20 +1,37 @@
 import type { NextConfig } from "next";
 
-function storagePattern() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  if (!url) return [];
-  try {
-    const parsed = new URL(url);
-    return [
-      {
+function r2MediaPatterns() {
+  const patterns: Array<{
+    protocol: "http" | "https";
+    hostname: string;
+    port?: string;
+    pathname: string;
+  }> = [
+    {
+      protocol: "https",
+      hostname: "api.get-on.tech",
+      pathname: "/media/**",
+    },
+  ];
+  const seen = new Set<string>(["https://api.get-on.tech"]);
+  for (const raw of [process.env.NEXT_PUBLIC_API_ORIGIN, process.env.API_ORIGIN, process.env.NEXT_PUBLIC_SITE_URL]) {
+    if (!raw) continue;
+    try {
+      const parsed = new URL(raw);
+      const key = `${parsed.protocol}//${parsed.host}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      patterns.push({
         protocol: parsed.protocol.replace(":", "") as "http" | "https",
         hostname: parsed.hostname,
-        pathname: "/storage/v1/object/public/**",
-      },
-    ];
-  } catch {
-    return [];
+        ...(parsed.port ? { port: parsed.port } : {}),
+        pathname: "/**",
+      });
+    } catch {
+      // ignore invalid env URLs
+    }
   }
+  return patterns;
 }
 
 const nextConfig: NextConfig = {
@@ -44,7 +61,7 @@ const nextConfig: NextConfig = {
     },
   },
   images: {
-    remotePatterns: storagePattern(),
+    remotePatterns: r2MediaPatterns(),
   },
 };
 

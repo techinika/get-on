@@ -52,11 +52,7 @@
   "r2_buckets": [
     {
       "binding": "SITES_BUCKET",
-      "bucket_name": "get-on-sites-sites-bucket"
-    },
-    {
       "bucket_name": "get-on-sites",
-      "binding": "get_on_sites",
       "remote": true
     }
   ],

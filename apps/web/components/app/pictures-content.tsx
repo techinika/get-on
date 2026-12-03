@@ -45,7 +45,7 @@ export function PicturesContent({
   teamName,
   projectName,
   items,
-  imagesEnabled = false,
+  imagesEnabled = true,
 }: PicturesContentProps) {
   const router = useRouter();
   const { toast } = useToast();

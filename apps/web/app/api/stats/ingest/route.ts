@@ -65,8 +65,8 @@ export async function POST(request: Request) {
     .eq("enabled", true)
     .limit(50);
   const allowed = new Set(DEFAULT_WHITELIST);
-  if (whitelistRows) allowed.clear();
-  if (Array.isArray(whitelistRows)) {
+  if (Array.isArray(whitelistRows) && whitelistRows.length > 0) {
+    allowed.clear();
     for (const row of whitelistRows) {
       if (typeof row.param_key === "string") allowed.add(row.param_key);
     }

@@ -448,7 +448,7 @@ describe("api-worker", () => {
     expect(fluxRes.status).toBe(200);
     expect(await fluxRes.json()).toEqual({
       result: { image: "iVBORw==" },
-      mime: "image/jpeg",
+      mime: "image/png",
       model: "@cf/black-forest-labs/flux-1-schnell",
     });
     expect(runMock).toHaveBeenNthCalledWith(
@@ -498,7 +498,7 @@ describe("api-worker", () => {
     expect(arrayBytesRes.status).toBe(200);
     expect(await arrayBytesRes.json()).toEqual({
       result: { image: "iVBORw==" },
-      mime: "image/jpeg",
+      mime: "image/png",
       model: "@cf/black-forest-labs/flux-1-schnell",
     });
   });

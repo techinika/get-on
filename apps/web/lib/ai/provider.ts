@@ -223,7 +223,7 @@ export class WorkersAiProvider implements AiProvider {
     try {
       const serialized = JSON.stringify(payloadObj);
       const ts = String(Date.now());
-      const host = new URL(workerUrl).hostname;
+      const host = new URL(workerUrl).host;
       const bodyHash = await sha256Hex(serialized);
       const sig = await signWorkerRequest(workerSecret, {
         ts,

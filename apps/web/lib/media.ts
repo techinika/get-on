@@ -1,18 +1,10 @@
-export const MEDIA_BUCKET = "project-media";
-
 function resolvePublicApiOrigin(): string {
   const explicitPublic = (process.env.NEXT_PUBLIC_API_ORIGIN ?? "").trim().replace(/\/+$/, "");
   if (explicitPublic) return explicitPublic;
 
-  if (typeof process !== "undefined") {
-    const serverExplicit = (process.env.AI_WORKER_URL || process.env.API_ORIGIN || "")
-      .trim()
-      .replace(/\/+$/, "");
-    if (serverExplicit) return serverExplicit;
-    const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL || process.env.APP_ORIGIN || "").trim();
-    if (/(?:^|\/\/)(?:www\.)?get-on\.tech(?:\/|$)/i.test(siteUrl)) {
-      return "https://api.get-on.tech";
-    }
+  const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "").trim();
+  if (/(?:^|\/\/)(?:www\.)?get-on\.tech(?:\/|$)/i.test(siteUrl)) {
+    return "https://api.get-on.tech";
   }
 
   if (typeof window !== "undefined") {

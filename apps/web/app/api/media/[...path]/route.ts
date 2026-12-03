@@ -1,11 +1,8 @@
 import { NextResponse } from "next/server";
 import { contentTypeFor } from "@get-on/site-server";
 import { getR2Object, hasWorkerCredentials } from "@/lib/cloudflare/storage";
-import { createAdminClient } from "@/lib/supabase/admin";
 
 type Params = { params: Promise<{ path: string[] }> };
-
-const MEDIA_BUCKET = "project-media";
 
 function cleanMediaPath(segments: string[]): string | null {
   const joined = segments
@@ -25,47 +22,27 @@ async function serveMedia(request: Request, { params }: Params) {
     return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   }
 
-  const url = new URL(request.url);
-  const legacyOnly = url.searchParams.get("legacy") === "1";
-
-  if (!legacyOnly && hasWorkerCredentials()) {
-    try {
-      const object = await getR2Object(`media/${key}`);
-      if (object) {
-        const headers = {
-          "Content-Type": object.contentType || contentTypeFor(key),
-          "Cache-Control": "public, max-age=31536000, immutable",
-          "X-Content-Type-Options": "nosniff",
-        };
-        if (request.method === "HEAD") {
-          return new NextResponse(null, { status: 200, headers });
-        }
-        const copy = new Uint8Array(object.bytes.byteLength);
-        copy.set(object.bytes);
-        return new NextResponse(copy.buffer, { status: 200, headers });
-      }
-    } catch {
-      // Fall back to legacy Supabase Storage below
-    }
+  if (!hasWorkerCredentials()) {
+    return NextResponse.json({ error: "STORAGE_NOT_CONFIGURED" }, { status: 503 });
   }
 
   try {
-    const admin = createAdminClient();
-    const { data, error } = await admin.storage.from(MEDIA_BUCKET).download(key);
-    if (!error && data) {
-      const bytes = new Uint8Array(await data.arrayBuffer());
+    const object = await getR2Object(`media/${key}`);
+    if (object) {
       const headers = {
-        "Content-Type": data.type || contentTypeFor(key),
+        "Content-Type": object.contentType || contentTypeFor(key),
         "Cache-Control": "public, max-age=31536000, immutable",
         "X-Content-Type-Options": "nosniff",
       };
       if (request.method === "HEAD") {
         return new NextResponse(null, { status: 200, headers });
       }
-      return new NextResponse(bytes.buffer as ArrayBuffer, { status: 200, headers });
+      const copy = new Uint8Array(object.bytes.byteLength);
+      copy.set(object.bytes);
+      return new NextResponse(copy.buffer, { status: 200, headers });
     }
   } catch {
-    // Missing or unavailable in Supabase
+    return NextResponse.json({ error: "STORAGE_UNAVAILABLE" }, { status: 502 });
   }
 
   return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });

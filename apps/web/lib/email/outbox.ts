@@ -291,7 +291,7 @@ async function deliverRow(
     traceId: trace,
     stage: "outbox.claimed",
     level: "debug",
-    template: payloadText(payload, "template", 200) ?? undefined,
+    template: payloadText(payload, "template", 200) || undefined,
     stream: row.stream,
     outboxId: row.id,
     meta: { kind: row.kind, scheduledFor: row.scheduled_for, attempts: row.attempts },
@@ -391,7 +391,7 @@ async function deliverRow(
     traceId: trace,
     stage: "template.render.start",
     level: "debug",
-    template: payloadText(payload, "template", 200) ?? row.kind,
+    template: payloadText(payload, "template", 200) || row.kind,
     stream: row.stream,
     outboxId: row.id,
   });
@@ -401,7 +401,7 @@ async function deliverRow(
       traceId: trace,
       stage: "template.render.ok",
       level: "debug",
-      template: payloadText(payload, "template", 200) ?? row.kind,
+      template: payloadText(payload, "template", 200) || row.kind,
       stream: row.stream,
       outboxId: row.id,
       durationMs: Date.now() - renderStart,
@@ -413,7 +413,7 @@ async function deliverRow(
       traceId: trace,
       stage: "template.render.fail",
       level: "error",
-      template: payloadText(payload, "template", 200) ?? row.kind,
+      template: payloadText(payload, "template", 200) || row.kind,
       stream: row.stream,
       outboxId: row.id,
       durationMs: Date.now() - renderStart,
@@ -445,12 +445,12 @@ async function deliverRow(
     traceId: trace,
     stage: "email.send.request",
     level: "debug",
-    template: payloadText(payload, "template", 200) ?? row.kind,
+    template: payloadText(payload, "template", 200) || row.kind,
     stream: row.stream,
     outboxId: row.id,
     toMasked: to,
     toCount: 1,
-    configSet: payloadText(payload, "configSet", 60) ?? undefined,
+    configSet: payloadText(payload, "configSet", 60) || undefined,
     fromIdentity: built.message.replyTo ?? undefined,
   });
   try {
@@ -460,7 +460,7 @@ async function deliverRow(
       traceId: trace,
       stage: "email.send.response",
       level: "info",
-      template: payloadText(payload, "template", 200) ?? row.kind,
+      template: payloadText(payload, "template", 200) || row.kind,
       stream: row.stream,
       outboxId: row.id,
       messageId: sent.id,
@@ -478,7 +478,7 @@ async function deliverRow(
       traceId: trace,
       stage: "email.final",
       level: "info",
-      template: payloadText(payload, "template", 200) ?? row.kind,
+      template: payloadText(payload, "template", 200) || row.kind,
       stream: row.stream,
       outboxId: row.id,
       messageId: sent.id,
@@ -493,7 +493,7 @@ async function deliverRow(
       traceId: trace,
       stage: "email.send.error",
       level: "error",
-      template: payloadText(payload, "template", 200) ?? row.kind,
+      template: payloadText(payload, "template", 200) || row.kind,
       stream: row.stream,
       outboxId: row.id,
       reason,
@@ -507,13 +507,6 @@ async function deliverRow(
       p_id: row.id,
       p_error: reason,
       p_retry_at: retryAt,
-    });
-    await writeLog(admin, row, {
-      status: transient ? "queued" : "failed",
-      to,
-      subject: built.message.subject,
-      attempts: row.attempts,
-      error: reason,
     });
     if (transient) {
       await recordTrace({
@@ -529,11 +522,18 @@ async function deliverRow(
       });
       result.deferred += 1;
     } else {
+      await writeLog(admin, row, {
+        status: "failed",
+        to,
+        subject: built.message.subject,
+        attempts: row.attempts,
+        error: reason,
+      });
       await recordTrace({
         traceId: trace,
         stage: "email.final",
         level: "error",
-        template: payloadText(payload, "template", 200) ?? row.kind,
+        template: payloadText(payload, "template", 200) || row.kind,
         stream: row.stream,
         outboxId: row.id,
         reason,

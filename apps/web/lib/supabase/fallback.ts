@@ -153,24 +153,6 @@ export function createMockSupabaseClient(): SupabaseClient {
     async rpc() {
       return { data: null, error: null, count: null, status: 200, statusText: "OK" };
     },
-    storage: {
-      from() {
-        return {
-          async upload() {
-            return { data: null, error: unconfiguredError };
-          },
-          async remove() {
-            return { data: [], error: null };
-          },
-          async createSignedUrl() {
-            return { data: null, error: unconfiguredError };
-          },
-          getPublicUrl(path: string) {
-            return { data: { publicUrl: path } };
-          },
-        };
-      },
-    },
   };
 
   return mock as unknown as SupabaseClient;

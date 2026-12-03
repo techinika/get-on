@@ -15,7 +15,6 @@ import {
   type SitePage,
 } from "@get-on/site-package";
 import type { createClient } from "@/lib/supabase/server";
-import { createAdminClient } from "@/lib/supabase/admin";
 import { getR2Object, hasWorkerCredentials } from "@/lib/cloudflare/storage";
 import { primaryAddress, readPublishConfig } from "@/lib/publishing/config";
 import {
@@ -233,37 +232,22 @@ export function buildContentBytes(source: PackageSource): { bytes: Uint8Array; m
 }
 
 async function readMediaBytes(
-  supabase: Supabase,
+  _supabase: Supabase,
   media: SourceMedia[],
 ): Promise<Map<string, Uint8Array>> {
   const out = new Map<string, Uint8Array>();
-  const useR2 = hasWorkerCredentials();
-  let storageClient: Supabase | ReturnType<typeof createAdminClient> = supabase;
-  try {
-    storageClient = createAdminClient();
-  } catch {
-    storageClient = supabase;
+  if (media.length === 0) return out;
+  if (!hasWorkerCredentials()) {
+    throw new SitePackageError("STORAGE_NOT_CONFIGURED", "Cloudflare R2 storage is not configured.");
   }
   let cursor = 0;
   const workers = Array.from({ length: Math.min(4, media.length) }, async () => {
     while (cursor < media.length) {
       const item = media[cursor]!;
       cursor += 1;
-      if (useR2) {
-        const object = await getR2Object(`media/${item.path}`).catch(() => null);
-        if (object && object.bytes.byteLength > 0) {
-          out.set(item.id, object.bytes);
-          continue;
-        }
-      }
-      const { data, error } = await storageClient.storage.from("project-media").download(item.path);
-      if (!error && data) {
-        out.set(item.id, new Uint8Array(await data.arrayBuffer()));
-      } else if (storageClient !== supabase) {
-        const fallback = await supabase.storage.from("project-media").download(item.path);
-        if (!fallback.error && fallback.data) {
-          out.set(item.id, new Uint8Array(await fallback.data.arrayBuffer()));
-        }
+      const object = await getR2Object(`media/${item.path}`).catch(() => null);
+      if (object && object.bytes.byteLength > 0) {
+        out.set(item.id, object.bytes);
       }
     }
   });
@@ -439,8 +423,11 @@ export function makeWebsiteFilesPortable(
       continue;
     }
     let html = decodeText(body);
-    // Remove Google Analytics, platform runtime scripts, and sandboxed third-party plugin frames.
+    // Remove Google Analytics, platform runtime scripts, external stylesheets, and sandboxed third-party plugin frames.
     html = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
+    html = html.replace(/<link\b[^>]*rel=["']?stylesheet["']?[^>]*>/gi, "");
+    html = html.replace(/<link\b[^>]*rel=["']?canonical["']?[^>]*>/gi, "");
+    html = html.replace(/<meta\b[^>]*(?:get-on\.tech|localhost|127\.0\.0\.1)[^>]*>/gi, "");
     html = html.replace(/<section\b[^>]*data-gs-plugin-section="1"[^>]*>[\s\S]*?<\/section>/gi, "");
     html = html.replace(/<div\b[^>]*data-gs-plugin-section="1"[^>]*>[\s\S]*?<\/div>/gi, "");
     html = html.replace(/<iframe\b[^>]*data-gs-plugin-frame="1"[^>]*>[\s\S]*?<\/iframe>/gi, "");
@@ -463,6 +450,8 @@ export function makeWebsiteFilesPortable(
       return `${attr}="${rest}"`;
     });
     html = html.replace(/(href|src)="https?:\/\/[^"]*get-on\.tech[^"]*"/gi, '$1="#"');
+    html = html.replace(/(href|src)="https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?[^"]*"/gi, '$1="#"');
+    html = html.replace(/https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?/gi, "");
     out[path] = encodeText(html);
   }
   return { files: out, removed };

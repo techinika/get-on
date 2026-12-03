@@ -202,29 +202,20 @@ async function loadSite(
 }
 
 async function readImageBytes(
-  supabase: Supabase,
+  _supabase: Supabase,
   media: SourceMedia[],
 ): Promise<Map<string, Uint8Array>> {
   const bytes = new Map<string, Uint8Array>();
-  const useR2 = hasWorkerCredentials();
+  if (!hasWorkerCredentials() || media.length === 0) return bytes;
   let cursor = 0;
   const workers = Array.from({ length: Math.min(4, media.length) }, async () => {
     while (cursor < media.length) {
       const item = media[cursor]!;
       cursor += 1;
       try {
-        if (useR2) {
-          const object = await getR2Object(`media/${item.path}`).catch(() => null);
-          if (object && object.bytes.byteLength > 0) {
-            bytes.set(item.id, object.bytes);
-            continue;
-          }
-        }
-        const { data, error } = await supabase.storage
-          .from("project-media")
-          .download(item.path);
-        if (!error && data) {
-          bytes.set(item.id, new Uint8Array(await data.arrayBuffer()));
+        const object = await getR2Object(`media/${item.path}`).catch(() => null);
+        if (object && object.bytes.byteLength > 0) {
+          bytes.set(item.id, object.bytes);
         }
       } catch {
         // A missing picture only means it is left out of the site.
@@ -561,18 +552,36 @@ export async function restorePublish(
   }
 
   const store = createPublishStore(config);
-  await store.writePointer(
-    siteHostname(config, loaded.project.subdomain),
-    {
-      siteId: ctx.project.id,
-      publishId: String(target.id),
-      state: "live",
-      builtAt: String(target.live_at ?? target.finished_at ?? target.created_at),
-      plan: ctx.team.planId,
-      pause: pauseFromSettings(loaded.settings?.maintenance),
-      redirects: redirectsFromRows(loaded.redirects),
-    },
-  );
+  const hostname = siteHostname(config, loaded.project.subdomain);
+  await store.writePointer(hostname, {
+    siteId: ctx.project.id,
+    publishId: String(target.id),
+    state: "live",
+    builtAt: String(target.live_at ?? target.finished_at ?? target.created_at),
+    plan: ctx.team.planId,
+    pause: pauseFromSettings(loaded.settings?.maintenance),
+    redirects: redirectsFromRows(loaded.redirects),
+    primaryHost: loaded.project.primary_host ?? null,
+    freeHost: hostname,
+    redirectToPrimary: loaded.project.redirect_free_address,
+  });
+
+  const { data: customHosts } = await ctx.supabase
+    .from("domain_hostnames")
+    .select("hostname")
+    .eq("project_id", ctx.project.id)
+    .in("status", ["active", "live"]);
+  for (const row of customHosts ?? []) {
+    const customHost = String(row.hostname ?? "").trim().toLowerCase();
+    if (!customHost || customHost === hostname) continue;
+    const existing = await store.getPointer(customHost).catch(() => null);
+    await store
+      .writeHostPointer(customHost, ctx.project.id, {
+        planLapsed: existing?.planLapsed === true,
+        supportPaused: existing?.supportPaused === true,
+      })
+      .catch(() => undefined);
+  }
 
   const now = new Date().toISOString();
   await ctx.supabase

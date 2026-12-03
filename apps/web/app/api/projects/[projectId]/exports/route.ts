@@ -130,7 +130,13 @@ export async function POST(request: Request, { params }: Params) {
     }
   } catch (error) {
     const code = (error as { code?: string }).code ?? "EXPORT_FAILED";
-    return NextResponse.json({ error: code }, { status: code === "EXPORT_NOT_VALID" ? 422 : 500 });
+    const status =
+      code === "EXPORT_NOT_VALID" || code === "EXPORT_NOT_PORTABLE"
+        ? 422
+        : code === "STORAGE_NOT_CONFIGURED"
+          ? 503
+          : 500;
+    return NextResponse.json({ error: code }, { status });
   }
 
   const id = crypto.randomUUID();
@@ -140,8 +146,12 @@ export async function POST(request: Request, { params }: Params) {
 
   try {
     await putPackage("exports", key, bytes, contentType);
-  } catch {
-    return NextResponse.json({ error: "EXPORT_FAILED" }, { status: 500 });
+  } catch (error) {
+    const code = (error as { code?: string }).code ?? "EXPORT_FAILED";
+    return NextResponse.json(
+      { error: code },
+      { status: code === "STORAGE_NOT_CONFIGURED" ? 503 : 500 },
+    );
   }
 
   const { error } = await ctx.supabase.from("project_exports").insert({

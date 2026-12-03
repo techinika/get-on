@@ -793,10 +793,13 @@ export async function startInvoicePayment(input: {
     const parsedStart = raw.coverage_start ? new Date(string(raw.coverage_start)) : new Date();
     const start = Number.isFinite(parsedStart.getTime()) ? parsedStart : new Date();
     const parsedEnd = raw.coverage_end ? new Date(string(raw.coverage_end)) : null;
+    const fiveYearEnd = new Date(
+      Date.UTC(start.getUTCFullYear() + 5, start.getUTCMonth(), start.getUTCDate()),
+    );
     const end =
-      parsedEnd && Number.isFinite(parsedEnd.getTime())
+      parsedEnd && Number.isFinite(parsedEnd.getTime()) && parsedEnd.getTime() > fiveYearEnd.getTime()
         ? parsedEnd
-        : new Date(Date.UTC(start.getUTCFullYear() + 5, start.getUTCMonth(), start.getUTCDate()));
+        : fiveYearEnd;
     recurring = {
       accountNumber: `GETON-${input.teamId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 12).toUpperCase()}`,
       startDate: formatPesapalDate(start),
@@ -920,6 +923,151 @@ export async function handleProviderStatus(orderTrackingId: string): Promise<Row
   const admin = createAdminClient();
 
   if (transaction.status === "completed") {
+    let { data: matchedAttempt } = await admin
+      .from("payment_attempts")
+      .select("id, team_id, invoice_id, merchant_reference")
+      .eq("provider_reference", orderTrackingId)
+      .maybeSingle();
+
+    if (!matchedAttempt && transaction.merchantReference) {
+      const { data: byRef } = await admin
+        .from("payment_attempts")
+        .select("id, team_id, invoice_id, merchant_reference")
+        .eq("merchant_reference", transaction.merchantReference)
+        .maybeSingle();
+      matchedAttempt = byRef;
+    }
+
+    if (!matchedAttempt && transaction.amountCents > 0) {
+      const refPrefix = transaction.merchantReference
+        ? transaction.merchantReference.split("-")[0]?.replace(/[^A-Za-z0-9]/g, "")
+        : "";
+      let sourceAttempt: Row | null = null;
+      if (refPrefix && refPrefix.length >= 4) {
+        const { data: prefixMatches } = await admin
+          .from("payment_attempts")
+          .select("team_id, invoice_id, merchant_reference, created_at")
+          .like("merchant_reference", `${refPrefix}%`)
+          .eq("status", "confirmed")
+          .order("created_at", { ascending: false })
+          .limit(2);
+        if (prefixMatches && prefixMatches.length === 1) {
+          sourceAttempt = prefixMatches[0] as Row;
+        }
+      }
+      if (!sourceAttempt) {
+        const { data: recurringCandidates } = await admin
+          .from("payment_attempts")
+          .select("team_id, invoice_id, merchant_reference, created_at, metadata")
+          .eq("provider", provider.name())
+          .eq("currency", transaction.currency)
+          .eq("amount_cents", transaction.amountCents)
+          .eq("status", "confirmed")
+          .order("created_at", { ascending: false })
+          .limit(5);
+        const recurringMatches = (recurringCandidates ?? []).filter(
+          (row) => (row.metadata as Row | null)?.recurring === true,
+        );
+        const distinctTeams = new Set(recurringMatches.map((row) => String(row.team_id)));
+        if (recurringMatches.length > 0 && distinctTeams.size === 1) {
+          sourceAttempt = recurringMatches[0] as Row;
+        }
+      }
+
+      if (sourceAttempt?.team_id && sourceAttempt.invoice_id) {
+        const priorInvoice = await getInvoice(String(sourceAttempt.team_id), String(sourceAttempt.invoice_id));
+        const priorRaw = priorInvoice?.raw as Row | undefined;
+        const planId = asPlanId(priorRaw?.plan_id);
+        const months = number(priorRaw?.months) as TermMonths;
+        if (planId !== "free" && months > 0) {
+          const teamId = String(sourceAttempt.team_id);
+          const now = new Date();
+          const { data: termRows } = await admin
+            .from("subscription_terms")
+            .select("id, plan_id, starts_at, ends_at, status")
+            .eq("team_id", teamId);
+          const subscriptionTerms = (termRows ?? []).map((row) => ({
+            id: string(row.id),
+            teamId,
+            planId: asPlanId(row.plan_id),
+            startsAt: string(row.starts_at),
+            endsAt: string(row.ends_at),
+            status: string(row.status) as "upcoming" | "active" | "ended" | "cancelled",
+            invoiceId: null,
+          }));
+          const start = nextTermStart(subscriptionTerms, now);
+          const end = termEnd(start, months);
+          const renewalMerchantRef =
+            transaction.merchantReference || `REN-${orderTrackingId.replace(/[^A-Za-z0-9]/g, "").slice(0, 14).toUpperCase()}`;
+          const createdInv = await admin.rpc("billing_create_invoice", {
+            p_team: teamId,
+            p_kind: "renewal",
+            p_plan: planId,
+            p_months: months,
+            p_currency: transaction.currency || string(priorRaw?.currency) || "USD",
+            p_exchange_rate: number(priorRaw?.exchange_rate) || 1,
+            p_subtotal_cents: transaction.amountCents,
+            p_discount_cents: 0,
+            p_tax_cents: 0,
+            p_total_cents: transaction.amountCents,
+            p_coverage_start: start.toISOString(),
+            p_coverage_end: end.toISOString(),
+            p_due_at: now.toISOString(),
+            p_expires_at: new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+            p_coupon_code: null,
+            p_description: `${string((priorRaw?.metadata as Row | null)?.plan_name) || planId} plan automatic renewal`,
+            p_notes: "Automatic recurring payment",
+            p_created_by: null,
+            p_metadata: {
+              source: "recurring_ipn",
+              auto_renew: true,
+              parent_invoice_id: String(sourceAttempt.invoice_id),
+              plan_name: string((priorRaw?.metadata as Row | null)?.plan_name) || planId,
+            },
+          });
+          if (!createdInv.error && createdInv.data) {
+            const renewalInvoiceId = string((createdInv.data as Row)?.id);
+            await admin.from("payment_attempts").insert({
+              team_id: teamId,
+              invoice_id: renewalInvoiceId,
+              provider: provider.name(),
+              provider_reference: orderTrackingId,
+              merchant_reference: renewalMerchantRef,
+              amount_cents: transaction.amountCents,
+              currency: transaction.currency,
+              status: "redirected",
+              metadata: {
+                recurring: true,
+                source: "recurring_ipn",
+                parent_invoice_id: String(sourceAttempt.invoice_id),
+              },
+            });
+            return confirmProviderTransaction(
+              { ...transaction, merchantReference: renewalMerchantRef },
+              eventKey,
+            );
+          }
+        }
+      }
+
+      await admin.from("billing_review_items").insert({
+        team_id: null,
+        invoice_id: null,
+        kind: "unmatched_recurring_payment",
+        details: {
+          order_tracking_id: orderTrackingId,
+          merchant_reference: transaction.merchantReference,
+          amount_cents: transaction.amountCents,
+          currency: transaction.currency,
+        },
+      });
+      return {
+        status: "review",
+        order_tracking_id: orderTrackingId,
+        merchant_reference: transaction.merchantReference,
+      };
+    }
+
     return confirmProviderTransaction(transaction, eventKey);
   }
 

@@ -637,13 +637,13 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
       requestId = String(created.id);
 
       let moderationInputUsage: AiUsage | undefined;
-      if (steps === 1 && settings.moderationEnabled && guard?.modelId) {
+      if (steps === 1 && settings.moderationEnabled) {
         const textToModerate = (latestUserMessage || inputText).slice(0, 4000);
         let moderation: { safe: boolean; categories: string[]; usage?: AiUsage };
         try {
           moderation = await moderateText(
             provider,
-            guard.modelId,
+            guard?.modelId,
             textToModerate,
             Math.min(25000, Math.max(5000, deadline - Date.now())),
             metadata,
@@ -772,6 +772,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
 
       let output;
       let usedFallbackTextOnly = !useTools;
+      let activeModel = model;
       try {
         if (useTools) {
           try {
@@ -800,6 +801,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
                 (steps === 1 && mappedToolErr.code === "AI_TIMEOUT")) &&
               deadline - Date.now() >= 8000;
             if (canRetryWithFallbackModel && fallbackModel) {
+              activeModel = fallbackModel;
               try {
                 output = await provider.chatWithTools({
                   modelId: fallbackModel.modelId,
@@ -850,6 +852,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
                 (steps === 1 && mappedTextErr.code === "AI_TIMEOUT")) &&
               deadline - Date.now() >= 8000
             ) {
+              activeModel = fallbackModel;
               output = await runTextFallback(
                 Math.min(35000, Math.max(8000, deadline - Date.now())),
                 fallbackModel.modelId,
@@ -862,7 +865,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
       } catch (error) {
         const mapped = isAiError(error) ? error : new AiError("AI_PROVIDER_ERROR", { cause: error });
         const failedUsage = buildRequestUsage({
-          model,
+          model: activeModel,
           moderationInputUsage,
           guardModel: guard,
           creditNeurons: settings.creditNeurons,
@@ -874,6 +877,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
             status: mapped.code === "AI_REFUSED" ? "refused" : "failed",
             charged_credits: 0,
             error_code: mapped.code,
+            model_ids: activeModel.id !== model.id ? [activeModel.id] : [model.id],
             usage: failedUsage,
             latency_ms: Date.now() - stepStartedAt,
             finished_at: new Date().toISOString(),
@@ -890,6 +894,13 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
         };
       }
 
+      if (activeModel.id !== model.id) {
+        await admin
+          .from("ai_requests")
+          .update({ model_ids: [activeModel.id] })
+          .eq("id", requestId);
+      }
+
       const rawIn = output.usage?.inputTokens;
       const rawOut = output.usage?.outputTokens;
       const generationUsage: AiUsage = {
@@ -899,7 +910,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
         ...(rawIn === undefined || rawOut === undefined ? { tokensEstimated: true } : {}),
       };
       const stepUsage = buildRequestUsage({
-        model,
+        model: activeModel,
         generationUsage,
         moderationInputUsage,
         guardModel: guard,
@@ -912,7 +923,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
                 inputTokens: generationUsage.inputTokens,
                 outputTokens: generationUsage.outputTokens,
               },
-              model,
+              activeModel,
               true,
               {
                 creditNeurons: settings.creditNeurons,

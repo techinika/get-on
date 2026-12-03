@@ -116,7 +116,28 @@ async function serve(
     const host = parseHost(request.headers.get("host"), rootDomain);
     if (host.ok) {
       const pointer = await store.getPointer(host.hostname);
-      if (pointer?.state === "live") {
+      const isRedirectedToPrimary = Boolean(
+        pointer?.redirectToPrimary &&
+          pointer.primaryHost &&
+          pointer.primaryHost.toLowerCase() !== host.hostname.toLowerCase(),
+      );
+      const normalizedPath = requestPath === "/" ? "/" : requestPath.replace(/\/+$/, "") || "/";
+      const hasMatchingRedirect = Boolean(
+        pointer?.redirects?.some(
+          (rule) =>
+            rule.from === requestPath ||
+            rule.from === normalizedPath ||
+            rule.from === "*",
+        ),
+      );
+      if (
+        pointer?.state === "live" &&
+        !pointer.planLapsed &&
+        !pointer.supportPaused &&
+        !pointer.pause &&
+        !isRedirectedToPrimary &&
+        !hasMatchingRedirect
+      ) {
         key = cacheRequestFor(request, pointer.publishId);
       }
     }

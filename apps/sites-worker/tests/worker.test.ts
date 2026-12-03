@@ -560,5 +560,41 @@ describe("health, CSP, and interactive endpoints", () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  it("bypasses edge cache when a live site pointer is paused, lapsed, or matches a redirect", async () => {
+    const cache = new FakeCache();
+    const worker = createSiteWorker({ cache });
+    const pending = context();
+    const pausedEnv = buildEnv({
+      publishId: "pub-paused",
+      files: {
+        "sites/site-1/v/pub-paused/index.html": objectOf("<!doctype html><title>Live</title>"),
+      },
+    });
+    const kv = pausedEnv.SITES_KV as FakeKv;
+    const pointer = kv.values.get("host:rosebakery.get-on.tech") as Record<string, unknown>;
+    kv.values.set("host:rosebakery.get-on.tech", {
+      ...pointer,
+      planLapsed: true,
+    });
+
+    const lapsedRes = await worker.fetch(requestFor(), pausedEnv, pending.ctx);
+    await Promise.all(pending.pending);
+    expect(lapsedRes.status).toBe(503);
+    expect(cache.puts).toEqual([]);
+
+    kv.values.set("host:rosebakery.get-on.tech", {
+      ...pointer,
+      redirects: [{ from: "/old", to: "/new", code: 301 }],
+    });
+    const redirectRes = await worker.fetch(
+      requestFor("rosebakery.get-on.tech", "/old"),
+      pausedEnv,
+      pending.ctx,
+    );
+    await Promise.all(pending.pending);
+    expect(redirectRes.status).toBe(301);
+    expect(cache.puts).toEqual([]);
+  });
 });
 

@@ -266,7 +266,7 @@ const DEFAULT_AI_SETTINGS: AdminAiSettings = {
   freeGrantCredits: 25,
   maxPromptChars: 20000,
   moderationEnabled: true,
-  imagesEnabled: false,
+  imagesEnabled: true,
   payloadRetentionDays: 30,
   gatewayId: null,
   defaultLanguage: "en",
@@ -296,7 +296,7 @@ function aiSettings(value: Record<string, unknown> | null): AdminAiSettings {
       DEFAULT_AI_SETTINGS.maxPromptChars,
     ),
     moderationEnabled: value.moderation_enabled !== false,
-    imagesEnabled: value.images_enabled === true,
+    imagesEnabled: value.images_enabled !== false,
     payloadRetentionDays: numeric(
       value.payload_retention_days,
       DEFAULT_AI_SETTINGS.payloadRetentionDays,

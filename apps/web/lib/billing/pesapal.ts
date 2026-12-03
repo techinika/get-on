@@ -69,8 +69,8 @@ type IpnResponse = {
   status?: string;
 };
 
-let cachedToken: { value: string; expiresAt: number } | null = null;
-let tokenRequest: Promise<string> | null = null;
+let cachedToken: { key: string; value: string; expiresAt: number } | null = null;
+let tokenRequest: { key: string; promise: Promise<string> } | null = null;
 
 function readConfig(notificationId?: string | null): PesapalConfig {
   const env = (process.env.PESAPAL_ENV ?? "").toLowerCase();
@@ -146,8 +146,20 @@ async function requestJson<T>(
       body = null;
     }
     if (!response.ok) {
+      const errorObj =
+        body && typeof body === "object"
+          ? ((body as { error?: { message?: unknown }; message?: unknown }))
+          : null;
+      const detail =
+        typeof errorObj?.error?.message === "string"
+          ? errorObj.error.message
+          : typeof errorObj?.message === "string"
+            ? errorObj.message
+            : "";
       throw new PaymentProviderError(
-        `Pesapal returned HTTP ${response.status}.`,
+        detail
+          ? `Pesapal returned HTTP ${response.status}: ${detail.slice(0, 180)}`
+          : `Pesapal returned HTTP ${response.status}.`,
         errorCode,
         response.status,
       );
@@ -178,12 +190,17 @@ export class PesapalPaymentProvider implements PaymentProvider {
     return "pesapal";
   }
 
+  private tokenCacheKey(): string {
+    return `${this.config.baseUrl}:${this.config.consumerKey}`;
+  }
+
   private async token(force = false): Promise<string> {
-    if (!force && cachedToken && cachedToken.expiresAt > Date.now()) {
+    const key = this.tokenCacheKey();
+    if (!force && cachedToken && cachedToken.key === key && cachedToken.expiresAt > Date.now()) {
       return cachedToken.value;
     }
-    if (tokenRequest) return tokenRequest;
-    tokenRequest = (async () => {
+    if (tokenRequest && tokenRequest.key === key) return tokenRequest.promise;
+    const promise = (async () => {
       const body = await requestJson<TokenResponse>(
         `${this.config.baseUrl}/Auth/RequestToken`,
         {
@@ -208,13 +225,16 @@ export class PesapalPaymentProvider implements PaymentProvider {
         Number.isFinite(expiry) && expiry > now
           ? Math.max(now + 30_000, expiry - 30_000)
           : now + TOKEN_SAFETY_MS;
-      cachedToken = { value: body.token, expiresAt };
+      cachedToken = { key, value: body.token, expiresAt };
       return body.token;
     })();
+    tokenRequest = { key, promise };
     try {
-      return await tokenRequest;
+      return await promise;
     } finally {
-      tokenRequest = null;
+      if (tokenRequest?.key === key) {
+        tokenRequest = null;
+      }
     }
   }
 
@@ -240,7 +260,9 @@ export class PesapalPaymentProvider implements PaymentProvider {
       return await run(token);
     } catch (error) {
       if (error instanceof PaymentProviderError && error.status === 401) {
-        cachedToken = null;
+        if (cachedToken?.key === this.tokenCacheKey()) {
+          cachedToken = null;
+        }
         token = await this.token(true);
         return run(token);
       }

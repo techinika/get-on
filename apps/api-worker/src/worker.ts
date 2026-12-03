@@ -161,6 +161,26 @@ function cleanBase64Image(value: string): string {
     .replace(/\s+/g, "");
 }
 
+function detectImageMimeFromBase64(base64: string): string {
+  const sample = base64.slice(0, 32);
+  try {
+    const bin = atob(sample);
+    if (bin.length >= 4) {
+      const b0 = bin.charCodeAt(0);
+      const b1 = bin.charCodeAt(1);
+      const b2 = bin.charCodeAt(2);
+      const b3 = bin.charCodeAt(3);
+      if (b0 === 0x89 && b1 === 0x50 && b2 === 0x4e && b3 === 0x47) return "image/png";
+      if (b0 === 0xff && b1 === 0xd8 && b2 === 0xff) return "image/jpeg";
+      if (bin.startsWith("RIFF") && bin.slice(8, 12) === "WEBP") return "image/webp";
+      if (bin.startsWith("GIF8")) return "image/gif";
+    }
+  } catch {
+    // Fall back to jpeg when base64 prefix cannot be inspected
+  }
+  return "image/jpeg";
+}
+
 function binaryToBytes(value: unknown): Uint8Array | null {
   if (value instanceof Uint8Array) return value;
   if (value instanceof ArrayBuffer) return new Uint8Array(value);
@@ -525,7 +545,7 @@ async function handleAiImageGenerate(
       }
       return jsonResponse(200, {
         result: { image: cleaned },
-        mime: "image/jpeg",
+        mime: detectImageMimeFromBase64(cleaned),
         model,
       });
     }
@@ -543,7 +563,7 @@ async function handleAiImageGenerate(
     }
     return jsonResponse(200, {
       result: { image },
-      mime: "image/jpeg",
+      mime: detectImageMimeFromBase64(image),
       model,
       ...(normalized.usage && typeof normalized.usage === "object"
         ? { usage: normalized.usage }
@@ -682,7 +702,6 @@ async function handleAnalyticsSite(
   const apiToken = (
     env.CLOUDFLARE_ANALYTICS_API_TOKEN ||
     env.CLOUDFLARE_API_TOKEN ||
-    env.CF_API_TOKEN_DOMAINS ||
     ""
   ).trim();
   if (!apiToken) {
@@ -999,6 +1018,30 @@ async function handleStorageObject(
       return jsonResponse(400, { ok: false, error: "INVALID_KEY" });
     }
     await bucket.delete(keys.length === 1 ? keys[0]! : keys);
+    const edgeCache = (
+      globalThis as {
+        caches?: {
+          default?: {
+            delete(req: Request): Promise<boolean>;
+          };
+        };
+      }
+    ).caches?.default;
+    if (edgeCache && typeof edgeCache.delete === "function") {
+      const origins = new Set<string>([url.origin]);
+      if (env.API_ORIGIN?.trim()) {
+        origins.add(env.API_ORIGIN.trim().replace(/\/+$/, ""));
+      }
+      await Promise.all(
+        keys
+          .filter((k) => k.startsWith("media/"))
+          .flatMap((k) =>
+            [...origins].map((origin) =>
+              edgeCache.delete(new Request(`${origin}/${k}`, { method: "GET" })).catch(() => false),
+            ),
+          ),
+      );
+    }
     return jsonResponse(200, { ok: true, deleted: keys.length });
   }
 
@@ -1055,42 +1098,6 @@ async function handlePublicMedia(
         ctx?.waitUntil(globalCaches.put(cacheKey, res.clone()).catch(() => undefined));
       }
       return res;
-    }
-  }
-
-  // Transparently backfill legacy uploads stored before Cloudflare R2 migration
-  const appOrigin = appOriginOf(env);
-  if (appOrigin) {
-    try {
-      const upstream = await fetch(`${appOrigin}/api/media/${safeRel}?legacy=1`);
-      if (upstream.ok) {
-        const contentType = upstream.headers.get("content-type") || contentTypeFor(safeRel);
-        const bytes = await upstream.arrayBuffer();
-        if (bucket && bytes.byteLength > 0) {
-          const backfill = bucket
-            .put(r2Key, bytes.slice(0), {
-              httpMetadata: {
-                contentType,
-                cacheControl: "public, max-age=31536000, immutable",
-              },
-            })
-            .catch(() => undefined);
-          ctx?.waitUntil(backfill);
-        }
-        const headers: Record<string, string> = {
-          "Content-Type": contentType,
-          "Cache-Control": "public, max-age=31536000, immutable",
-          "Access-Control-Allow-Origin": "*",
-          "X-Content-Type-Options": "nosniff",
-        };
-        const res = new Response(request.method === "HEAD" ? null : bytes, { status: 200, headers });
-        if (globalCaches && request.method === "GET") {
-          ctx?.waitUntil(globalCaches.put(cacheKey, res.clone()).catch(() => undefined));
-        }
-        return res;
-      }
-    } catch {
-      // Fall through to 404
     }
   }
 
