@@ -24,7 +24,8 @@ import {
 } from "@get-on/blocks";
 import { ArrowDown, ArrowUp, Copy, CornerLeftUp, GripVertical, Plus, Trash2 } from "lucide-react";
 import { getTreeIndex, selectCompiledStyles, useEditorStore } from "@/lib/editor/v5-store";
-import { ELEMENTS, ELEMENT_GROUPS, SMART_SECTIONS } from "@/lib/editor/registry";
+import { ELEMENTS, ELEMENT_GROUPS, SMART_SECTIONS, isPluginRequirementMet } from "@/lib/editor/registry";
+import type { SubscribeSettings } from "@/lib/subscribe/types";
 
 export type CanvasBusiness = {
   name: string;
@@ -85,6 +86,8 @@ export const EditorCanvas = React.memo(function EditorCanvas({
   media,
   nav,
   protect,
+  activePlugins = [],
+  subscribeDefaults,
   reportHref,
   onSelectChrome,
 }: {
@@ -94,6 +97,8 @@ export const EditorCanvas = React.memo(function EditorCanvas({
   media: Array<[string, RenderImage]>;
   nav: { label: string; href: string; pageId: string }[];
   protect: boolean;
+  activePlugins?: string[];
+  subscribeDefaults?: SubscribeSettings;
   reportHref: string;
   onSelectChrome?: (area: "header" | "footer") => void;
 }) {
@@ -234,11 +239,26 @@ export const EditorCanvas = React.memo(function EditorCanvas({
   const insertAtPoint = React.useCallback(
     (kind: string) => {
       if (!insertionPoint) return;
-      const node = createNode("smart", defaultSmartProps(kind));
+      const base = defaultSmartProps(kind);
+      const props =
+        kind === "subscribe-form" && subscribeDefaults
+          ? {
+              ...base,
+              layout: subscribeDefaults.defaultLayout,
+              design: subscribeDefaults.defaultDesign,
+              showName: subscribeDefaults.showName,
+              showEmail: subscribeDefaults.showEmail,
+              showPhone: subscribeDefaults.showPhone,
+              submitLabel: subscribeDefaults.submitLabel,
+              successMessage: subscribeDefaults.successMessage,
+              kind: "subscribe-form",
+            }
+          : base;
+      const node = createNode("smart", props);
       insertNodeAt(node, insertionPoint.parentId, insertionPoint.index);
       setInserterOpen(false);
     },
-    [insertionPoint, insertNodeAt],
+    [insertionPoint, insertNodeAt, subscribeDefaults],
   );
 
   const insertElementAtPoint = React.useCallback(
@@ -701,7 +721,8 @@ export const EditorCanvas = React.memo(function EditorCanvas({
   const renderCtx = React.useMemo<RenderContext>(
     () => ({
       mode: "editor",
-      contactEnabled: false,
+      contactEnabled: activePlugins.includes("contact"),
+      subscribeEnabled: activePlugins.includes("subscribe"),
       theme,
       hours: business.hours,
       address: business.address,
@@ -721,7 +742,7 @@ export const EditorCanvas = React.memo(function EditorCanvas({
           "contact.hours": business.hours,
         })[key] ?? null,
     }),
-    [business, images, nav, theme],
+    [activePlugins, business, images, nav, theme],
   );
 
   return (
@@ -865,6 +886,7 @@ export const EditorCanvas = React.memo(function EditorCanvas({
       {inserterOpen && insertionPoint ? (
         <InserterPopover
           open={inserterOpen}
+          activePlugins={activePlugins}
           onClose={() => setInserterOpen(false)}
           onInsertElement={insertElementAtPoint}
           onInsertSection={insertAtPoint}
@@ -898,16 +920,21 @@ function ToolbarButton({
 
 function InserterPopover({
   open,
+  activePlugins,
   onClose,
   onInsertElement,
   onInsertSection,
 }: {
   open: boolean;
+  activePlugins: string[];
   onClose: () => void;
   onInsertElement: (type: NodeType, props?: Record<string, unknown>) => void;
   onInsertSection: (kind: string) => void;
 }) {
   if (!open) return null;
+  const availableSmartSections = SMART_SECTIONS.filter((item) =>
+    isPluginRequirementMet(item.requiresPlugin, activePlugins),
+  );
 
   return (
     <div
@@ -966,7 +993,7 @@ function InserterPopover({
                 Ready-made sections
               </h3>
               <div className="space-y-2">
-                {SMART_SECTIONS.map((item) => (
+                {availableSmartSections.map((item) => (
                   <button
                     key={item.kind}
                     type="button"

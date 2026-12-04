@@ -3,9 +3,14 @@ import {
   blocksFromDraft,
   pageDraftSchema,
   pageJsonSchema,
+  pageWithSubscribeDraftSchema,
+  pageWithSubscribeJsonSchema,
   sectionDraftSchema,
   sectionJsonSchema,
+  sectionWithSubscribeDraftSchema,
+  sectionWithSubscribeJsonSchema,
 } from "./section-schema";
+import type { SubscribeSettings } from "@/lib/subscribe/types";
 import {
   templateFillDraftSchema,
   templateFillJsonSchema,
@@ -439,4 +444,49 @@ export function visionTask(taskId: AiTaskId): VisionTaskConfig | null {
 
 export function taskConfig(taskId: AiTaskId): TaskConfig | null {
   return textTask(taskId) ?? structuredTask(taskId) ?? visionTask(taskId);
+}
+
+export function structuredTaskForContext(
+  task: TaskConfig | null,
+  ctx: { subscribeEnabled: boolean; subscribeDefaults?: SubscribeSettings },
+): TaskConfig | null {
+  if (!task || task.kind !== "structured" || !ctx.subscribeEnabled) {
+    return task;
+  }
+  if (task.taskId !== "page.generate" && task.taskId !== "section.generate") {
+    return task;
+  }
+
+  const defaults = ctx.subscribeDefaults;
+  const subscribeGuidance = [
+    `The Subscriptions plugin IS enabled on this website, so "subscribe-form" is ALSO an allowed section type.`,
+    `Always include subscribeLayout ("inline-bar", "stacked", "split-card", "centered-banner", or "minimal-strip"), subscribeDesign ("surface", "soft", "accent", "outline", or "dark"), showName (boolean), showEmail (boolean), and showPhone (boolean) on every section object (for non-subscribe sections, use defaults "${defaults?.defaultLayout ?? "inline-bar"}", "${defaults?.defaultDesign ?? "soft"}", ${Boolean(defaults?.showName)}, ${defaults?.showEmail !== false}, ${Boolean(defaults?.showPhone)}).`,
+    `When adding a "subscribe-form" section, at least one of showName, showEmail, or showPhone must be true (match the user's request if they ask for specific fields like email only, phone/SMS, or name + email; otherwise default to showName=${Boolean(defaults?.showName)}, showEmail=${defaults?.showEmail !== false}, showPhone=${Boolean(defaults?.showPhone)}).`,
+  ].join("\n");
+
+  const isPage = task.taskId === "page.generate";
+  const schema = isPage ? pageWithSubscribeDraftSchema : sectionWithSubscribeDraftSchema;
+
+  return {
+    ...task,
+    rules: `${task.rules.replace("Allowed types: hero, heading, text, features, faq, cta.", "Allowed types: hero, heading, text, features, faq, cta, subscribe-form.")}\n${subscribeGuidance}`,
+    version: `${task.version}+sub`,
+    jsonSchema: isPage ? pageWithSubscribeJsonSchema : sectionWithSubscribeJsonSchema,
+    validate(value) {
+      const parsed = schema.safeParse(value);
+      if (!parsed.success) {
+        return {
+          ok: false,
+          issues: parsed.error.issues
+            .slice(0, 8)
+            .map((item) => `${item.path.join(".")}: ${item.message}`),
+        };
+      }
+      const built = blocksFromDraft(parsed.data, {
+        subscribeEnabled: true,
+        subscribeDefaults: defaults,
+      });
+      return built.ok ? { ok: true, data: built.data } : built;
+    },
+  };
 }

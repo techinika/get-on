@@ -82,6 +82,23 @@ export function defaultSmartProps(kind: string): Record<string, unknown> {
         showPhone: false,
         phoneRequired: false,
       };
+    case "subscribe-form":
+      return {
+        kind: "subscribe-form",
+        eyebrow: "Stay updated",
+        heading: "Join our subscriber list",
+        subheading: "Get helpful updates, releases, and announcements straight from our team.",
+        layout: "inline-bar",
+        design: "soft",
+        showName: false,
+        showEmail: true,
+        showPhone: false,
+        submitLabel: "Subscribe",
+        successMessage: "You're subscribed! Thanks for joining.",
+        namePlaceholder: "Your name",
+        emailPlaceholder: "you@example.com",
+        phonePlaceholder: "+1 555 000 0000",
+      };
     case "image-text":
       return {
         kind: "image-text",
@@ -171,6 +188,9 @@ export function createNode(
   }
   if (type === "smart" && merged.kind === "contact-form") {
     node.requiresPlugin = "contact";
+  }
+  if (type === "smart" && merged.kind === "subscribe-form") {
+    node.requiresPlugin = "subscribe";
   }
   return node;
 }
@@ -288,6 +308,7 @@ export function blockToV5Node(
     type: "smart",
     props: { ...props, kind: type },
     ...(type === "contact-form" ? { requiresPlugin: "contact" } : {}),
+    ...(type === "subscribe-form" ? { requiresPlugin: "subscribe" } : {}),
     ...(attrs ? { attrs } : {}),
   };
 }
@@ -452,6 +473,8 @@ export function generateStarterContent(input: {
   email?: string;
   address?: string;
   includeContactForm?: boolean;
+  includeSubscribeForm?: boolean;
+  subscribeFields?: { showName?: boolean; showEmail?: boolean; showPhone?: boolean };
 }): { schemaVersion: 3; blocks: Block[] } {
   const kind = (input.businessType ?? "").toLowerCase();
   const kindLabel = input.businessType ? ` ${input.businessType}` : "";
@@ -608,6 +631,28 @@ export function generateStarterContent(input: {
       }),
     );
   }
+  if (input.includeSubscribeForm) {
+    const showName = Boolean(input.subscribeFields?.showName);
+    const showPhone = Boolean(input.subscribeFields?.showPhone);
+    const showEmail =
+      typeof input.subscribeFields?.showEmail === "boolean"
+        ? input.subscribeFields.showEmail || (!showName && !showPhone)
+        : true;
+    blocks.push(
+      createBlock("subscribe-form", {
+        eyebrow: "Updates",
+        heading: `Stay in touch with ${input.businessName}`,
+        subheading: "Sign up for news, seasonal highlights, and early invites.",
+        layout: "inline-bar",
+        design: "soft",
+        showName,
+        showEmail,
+        showPhone,
+        submitLabel: "Subscribe",
+        successMessage: "You're subscribed! Thanks for joining.",
+      }),
+    );
+  }
   return {
     schemaVersion: 3,
     blocks,
@@ -699,6 +744,7 @@ const BLOCK_LABELS: Record<string, string> = {
   cta: "Call to action",
   team: "Team",
   "contact-form": "Contact form",
+  "subscribe-form": "Subscribe form",
   "before-after": "Before & after",
   stats: "Stats",
   menu: "Menu",

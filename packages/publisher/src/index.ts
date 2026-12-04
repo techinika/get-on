@@ -39,10 +39,13 @@ export type SocialLink = {
 
 export type ContactFormConfig = {
   id: string;
+  kind?: "contact" | "subscribe";
   pagePath: string;
   showName: boolean;
+  showEmail?: boolean;
   showPhone: boolean;
   phoneRequired: boolean;
+  successMessage?: string;
 };
 
 export type SiteSettings = {
@@ -519,6 +522,7 @@ type RenderHtmlContext = {
   images: Map<string, { src: string; alt?: string }>;
   pageHrefById: Map<string, string>;
   contactEnabled: boolean;
+  subscribeEnabled: boolean;
   pagePath: string;
   collectedForms: ContactFormConfig[];
   thirdPartyPluginById: Map<string, NormalizedSandboxPlugin>;
@@ -697,6 +701,104 @@ function renderContactFormHtml(
   return parts.join("");
 }
 
+function renderSubscribeFormHtml(
+  rawId: string,
+  props: Record<string, unknown>,
+  ctx: RenderHtmlContext,
+  nodeAttrs: string,
+): string {
+  if (!ctx.subscribeEnabled) {
+    return "";
+  }
+  const formId = normalizeFormId(rawId, `subscribe_${ctx.pagePath}`);
+  const eyebrow = typeof props.eyebrow === "string" ? props.eyebrow : "";
+  const heading = typeof props.heading === "string" ? props.heading : "Join our subscriber list";
+  const subheading = typeof props.subheading === "string" ? props.subheading : "";
+  const text = typeof props.text === "string" ? props.text : "";
+  const showName = Boolean(props.showName);
+  const showPhone = Boolean(props.showPhone);
+  const showEmail =
+    typeof props.showEmail === "boolean" ? props.showEmail || (!showName && !showPhone) : true;
+  const subLayout = typeof props.layout === "string" && props.layout ? props.layout : "inline-bar";
+  const subDesign = typeof props.design === "string" && props.design ? props.design : "soft";
+  const submitLabel =
+    typeof props.submitLabel === "string" && props.submitLabel.trim()
+      ? props.submitLabel.trim()
+      : typeof props.buttonLabel === "string" && props.buttonLabel.trim()
+        ? props.buttonLabel.trim()
+        : "Subscribe";
+  const successMessage =
+    typeof props.successMessage === "string" && props.successMessage.trim()
+      ? props.successMessage.trim()
+      : "You're subscribed! Thanks for joining.";
+  const namePlaceholder =
+    typeof props.namePlaceholder === "string" && props.namePlaceholder.trim()
+      ? props.namePlaceholder.trim()
+      : "Your name";
+  const emailPlaceholder =
+    typeof props.emailPlaceholder === "string" && props.emailPlaceholder.trim()
+      ? props.emailPlaceholder.trim()
+      : "you@example.com";
+  const phonePlaceholder =
+    typeof props.phonePlaceholder === "string" && props.phonePlaceholder.trim()
+      ? props.phonePlaceholder.trim()
+      : "+1 555 000 0000";
+
+  if (!ctx.collectedForms.some((item) => item.id === formId)) {
+    ctx.collectedForms.push({
+      id: formId,
+      kind: "subscribe",
+      pagePath: ctx.pagePath,
+      showName,
+      showEmail,
+      showPhone,
+      phoneRequired: showPhone,
+      successMessage,
+    });
+  }
+
+  const parts: string[] = [];
+  parts.push(
+    `<section class="gs-section gs-subscribe-section" data-gs-layout="${escapeHtml(subLayout)}" data-gs-design="${escapeHtml(subDesign)}" ${nodeAttrs}><div class="gs-container"><div class="gs-subscribe-shell" data-gs-layout="${escapeHtml(subLayout)}" data-gs-design="${escapeHtml(subDesign)}">`,
+  );
+  parts.push(`<div class="gs-subscribe-copy">`);
+  if (eyebrow) parts.push(`<p class="gs-badge">${escapeHtml(eyebrow)}</p>`);
+  if (heading) parts.push(`<h2 style="font-size:clamp(1.4rem,2.4vw,2.1rem)">${escapeHtml(heading)}</h2>`);
+  if (subheading) parts.push(`<p style="font-size:1.05rem;opacity:.88;max-width:56ch">${escapeHtml(subheading)}</p>`);
+  if (text) parts.push(`<p style="margin-top:8px;max-width:60ch;opacity:.85">${escapeHtml(text)}</p>`);
+  parts.push(`</div>`);
+
+  parts.push(
+    `<form class="gs-subscribe-form" data-gs-form="${escapeHtml(formId)}" data-gs-kind="subscribe" data-gs-success="${escapeHtml(successMessage)}" data-gs-layout="${escapeHtml(subLayout)}" data-gs-design="${escapeHtml(subDesign)}" action="/_forms/${escapeHtml(formId)}" method="post">`,
+  );
+  parts.push(`<input type="hidden" name="_b" value="${escapeHtml(ctx.pagePath)}">`);
+  parts.push(`<input type="hidden" name="_t" value="">`);
+  parts.push(
+    `<div class="gs-hp" aria-hidden="true"><label>Company website <input type="text" name="company_website" tabindex="-1" autocomplete="off"></label></div>`,
+  );
+  parts.push(`<div class="gs-subscribe-fields">`);
+  if (showName) {
+    parts.push(
+      `<div class="gs-field"><label for="gs-sub-name-${escapeHtml(formId)}">Name</label><input id="gs-sub-name-${escapeHtml(formId)}" class="gs-input" type="text" name="name" placeholder="${escapeHtml(namePlaceholder)}" maxlength="80" autocomplete="name" required></div>`,
+    );
+  }
+  if (showEmail) {
+    parts.push(
+      `<div class="gs-field"><label for="gs-sub-email-${escapeHtml(formId)}">Email</label><input id="gs-sub-email-${escapeHtml(formId)}" class="gs-input" type="email" name="email" placeholder="${escapeHtml(emailPlaceholder)}" maxlength="254" autocomplete="email" required></div>`,
+    );
+  }
+  if (showPhone) {
+    parts.push(
+      `<div class="gs-field"><label for="gs-sub-phone-${escapeHtml(formId)}">Phone</label><input id="gs-sub-phone-${escapeHtml(formId)}" class="gs-input" type="tel" name="phone" placeholder="${escapeHtml(phonePlaceholder)}" maxlength="32" autocomplete="tel" required></div>`,
+    );
+  }
+  parts.push(`<div class="gs-subscribe-submit"><button type="submit" class="gs-btn">${escapeHtml(submitLabel)}</button></div>`);
+  parts.push(`</div>`);
+  parts.push(`<p class="gs-form-status" role="status" aria-live="polite"></p>`);
+  parts.push(`</form></div></div></section>`);
+  return parts.join("");
+}
+
 function renderCardItemHtml(
   item: Record<string, unknown>,
   idx: number,
@@ -802,6 +904,9 @@ function renderSmartBlockHtml(
 
   if (type === "contact-form") {
     return renderContactFormHtml(rawId, props, ctx, attrs);
+  }
+  if (type === "subscribe-form") {
+    return renderSubscribeFormHtml(rawId, props, ctx, attrs);
   }
   if (type === "plugin" || (type === "custom-code" && typeof props.pluginId === "string")) {
     return renderPluginBlockHtml(rawId, props, ctx, extraClasses, anchorId);
@@ -1180,15 +1285,17 @@ if(document.readyState!=="loading"){initPlugin(id,handler);}
 window.GetOnPlugins=api;
 api.register("contact",{
 init:function(ctx){
-if(!ctx.has("contact"))return;
 var forms=document.querySelectorAll("form[data-gs-form]");
 for(var i=0;i<forms.length;i+=1){
 (function(form){
+var kind=form.getAttribute("data-gs-kind")||"contact";
+if(kind==="subscribe"){if(!ctx.has("subscribe"))return;}else{if(!ctx.has("contact"))return;}
 var formId=form.getAttribute("data-gs-form")||"";
 if(!formId)return;
 var tokenInput=form.querySelector('input[name="_t"]');
 var statusEl=form.querySelector(".gs-form-status");
 var btn=form.querySelector('button[type="submit"]');
+var okMsg=form.getAttribute("data-gs-success")||(kind==="subscribe"?"You're subscribed! Thanks for joining.":"Thank you! Your message has been sent.");
 function setStatus(msg,isErr){
 if(!statusEl)return;
 statusEl.textContent=msg||"";
@@ -1222,11 +1329,11 @@ body:body.toString()
 if(res.ok){
 form.reset();
 fetchToken();
-setStatus("Thank you! Your message has been sent.",false);
+setStatus(okMsg,false);
 return;
 }
 if(res.status===429){
-setStatus("Too many messages right now. Please try again in a few minutes.",true);
+setStatus("Too many submissions right now. Please try again in a few minutes.",true);
 return;
 }
 if(res.status===400){
@@ -1234,12 +1341,12 @@ setStatus("Please check all required fields and try again.",true);
 return;
 }
 if(res.status===503||res.status===404){
-setStatus("Contact form is temporarily unavailable. Please try again soon.",true);
+setStatus("Form is temporarily unavailable. Please try again soon.",true);
 return;
 }
-setStatus("Could not send your message. Please try again shortly.",true);
+setStatus("Could not submit right now. Please try again shortly.",true);
 }).catch(function(){
-setStatus("Network error while sending your message. Please try again.",true);
+setStatus("Network error while submitting. Please try again.",true);
 }).finally(function(){
 if(btn){btn.disabled=false;btn.removeAttribute("aria-busy");}
 });
@@ -1647,6 +1754,7 @@ export function renderHtml(input: {
     images: input.images,
     pageHrefById,
     contactEnabled: Boolean(input.contactEnabled || activePlugins.includes("contact")),
+    subscribeEnabled: activePlugins.includes("subscribe"),
     pagePath: input.pagePath,
     collectedForms: input.collectedForms ?? [],
     thirdPartyPluginById,

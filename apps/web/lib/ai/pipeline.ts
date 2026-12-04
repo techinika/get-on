@@ -37,10 +37,15 @@ import {
 } from "./settings";
 import {
   structuredTask,
+  structuredTaskForContext,
   textTask,
   visionTask,
   type TaskConfig,
 } from "./tasks";
+import {
+  extractSubscribeData,
+  isSubscribePluginEnabled,
+} from "@/lib/subscribe/store";
 
 export type Admin = ReturnType<typeof createAdminClient>;
 
@@ -364,12 +369,13 @@ export async function runTextTask(
 }
 
 async function runTextTaskWithConfig(
-  task: TaskConfig | null,
+  rawTask: TaskConfig | null,
   input: RunTextTaskInput,
 ): Promise<RunTextTaskResult> {
   const config = aiConfig();
   const admin = createAdminClient();
   let requestId: string | undefined;
+  let task: TaskConfig | null = rawTask;
 
   try {
     if (!task) {
@@ -387,6 +393,31 @@ async function runTextTaskWithConfig(
       throw new AiError("AI_PLAN_INACTIVE");
     }
     await verifyProject(admin, input.teamId, input.projectId);
+    if (
+      input.projectId &&
+      task.kind === "structured" &&
+      (task.taskId === "page.generate" || task.taskId === "section.generate")
+    ) {
+      const { data: proj } = await admin
+        .from("projects")
+        .select("settings")
+        .eq("id", input.projectId)
+        .maybeSingle();
+      const subscribeEnabled = await isSubscribePluginEnabled(
+        admin,
+        input.projectId,
+        proj?.settings,
+      );
+      if (subscribeEnabled) {
+        const subscribeDefaults = extractSubscribeData(proj?.settings).settings;
+        task = structuredTaskForContext(task, { subscribeEnabled, subscribeDefaults });
+        if (!task) {
+          throw new AiError("AI_PROVIDER_ERROR", {
+            details: { reason: "unsupported_task" },
+          });
+        }
+      }
+    }
     await checkRateLimits(admin, input.teamId, input.userId);
 
     const [daily, platform] = await Promise.all([
@@ -601,30 +632,36 @@ async function runTextTaskWithConfig(
       targetModel: AiModel,
       callTimeoutMs: number,
     ): Promise<{ text: string; data: unknown; usage: AiUsage }> => {
+      const activeTask = task;
+      if (!activeTask) {
+        throw new AiError("AI_PROVIDER_ERROR", {
+          details: { reason: "unsupported_task" },
+        });
+      }
       const targetMaxOut = Math.min(
-        task.maxOutputTokens,
+        activeTask.maxOutputTokens,
         targetModel.maxOutputTokens > 0
           ? targetModel.maxOutputTokens
-          : task.maxOutputTokens,
+          : activeTask.maxOutputTokens,
       );
 
-      if (task.kind === "text") {
+      if (activeTask.kind === "text") {
         const providerResult = await provider.generateText({
           modelId: targetModel.modelId,
           messages: composed.messages,
           maxTokens: targetMaxOut,
-          temperature: task.temperature,
+          temperature: activeTask.temperature,
           timeoutMs: callTimeoutMs,
           metadata,
         });
         return {
-          text: sanitiseText(providerResult.value, task.maxChars),
+          text: sanitiseText(providerResult.value, activeTask.maxChars),
           data: undefined,
           usage: providerResult.usage,
         };
       }
 
-      if (task.kind === "vision") {
+      if (activeTask.kind === "vision") {
         if (!input.image) {
           throw new AiError("AI_PROVIDER_ERROR", {
             details: { reason: "image_required" },
@@ -642,7 +679,7 @@ async function runTextTaskWithConfig(
           metadata,
         });
         return {
-          text: sanitiseText(providerResult.value, task.maxChars),
+          text: sanitiseText(providerResult.value, activeTask.maxChars),
           data: undefined,
           usage: providerResult.usage,
         };
@@ -655,11 +692,11 @@ async function runTextTaskWithConfig(
               modelId: targetModel.modelId,
               messages,
               maxTokens: targetMaxOut,
-              temperature: task.temperature,
+              temperature: activeTask.temperature,
               timeoutMs: callTimeoutMs,
               metadata,
-              jsonSchema: task.jsonSchema,
-              schemaName: task.schemaName,
+              jsonSchema: activeTask.jsonSchema,
+              schemaName: activeTask.schemaName,
             });
             return { value: result.value, usage: result.usage };
           } catch (structuredError) {
@@ -679,7 +716,7 @@ async function runTextTaskWithConfig(
           modelId: targetModel.modelId,
           messages,
           maxTokens: targetMaxOut,
-          temperature: task.temperature,
+          temperature: activeTask.temperature,
           timeoutMs: callTimeoutMs,
           metadata,
         });
@@ -697,7 +734,7 @@ async function runTextTaskWithConfig(
       }
 
       let combinedUsage = first.usage;
-      let validation = task.validate(sanitiseDeep(first.value));
+      let validation = activeTask.validate(sanitiseDeep(first.value));
       if (!validation.ok) {
         const repair = await callStructured([
           ...composed.messages,
@@ -707,7 +744,7 @@ async function runTextTaskWithConfig(
           },
         ]);
         combinedUsage = addUsage(combinedUsage, repair.usage);
-        validation = task.validate(sanitiseDeep(repair.value));
+        validation = activeTask.validate(sanitiseDeep(repair.value));
         if (!validation.ok) {
           throw new AiError("AI_BAD_RESULT", {
             details: { reason: "repair_failed" },

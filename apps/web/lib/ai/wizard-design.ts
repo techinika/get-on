@@ -77,6 +77,10 @@ function isContactForm(block: Block): boolean {
   return block.type === "contact-form";
 }
 
+function isSubscribeForm(block: Block): boolean {
+  return block.type === "subscribe-form";
+}
+
 function cloneBlock(block: Block): Block {
   const copy = JSON.parse(JSON.stringify(block)) as Block;
   copy.id = globalThis.crypto?.randomUUID?.().replaceAll("-", "").slice(0, 20) ??
@@ -87,7 +91,12 @@ function cloneBlock(block: Block): Block {
 export function applyWizardDesignToPages(
   pages: MaterializedPage[],
   decision: DesignDecision,
-  options: { includeContactForm: boolean; contactBlock?: Block | null },
+  options: {
+    includeContactForm: boolean;
+    contactBlock?: Block | null;
+    includeSubscribeForm?: boolean;
+    subscribeBlock?: Block | null;
+  },
 ): MaterializedPage[] {
   const wanted = new Set(decision.pages);
   const includedTypes = new Set(decision.sectionPlan.map((item) => item.type));
@@ -101,7 +110,11 @@ export function applyWizardDesignToPages(
     .filter((page) => page.isHome || wanted.has(page.key))
     .map((page) => {
       let blocks = page.blocks
-        .filter((block) => options.includeContactForm || !isContactForm(block))
+        .filter(
+          (block) =>
+            (options.includeContactForm || !isContactForm(block)) &&
+            (options.includeSubscribeForm || !isSubscribeForm(block)),
+        )
         .map((block) => {
           if (block.type !== "hero") return block;
           return {
@@ -117,7 +130,11 @@ export function applyWizardDesignToPages(
       if (page.isHome) {
         blocks = blocks.filter((block) => includedTypes.has(block.type));
         for (const item of decision.sectionPlan) {
-          if (item.type === "contact-form" || blocks.some((block) => block.type === item.type)) {
+          if (
+            item.type === "contact-form" ||
+            item.type === "subscribe-form" ||
+            blocks.some((block) => block.type === item.type)
+          ) {
             continue;
           }
           const source = pool.get(item.type);
@@ -130,6 +147,13 @@ export function applyWizardDesignToPages(
         ) {
           blocks = [...blocks, options.contactBlock];
         }
+        if (
+          options.includeSubscribeForm &&
+          options.subscribeBlock &&
+          !blocks.some(isSubscribeForm)
+        ) {
+          blocks = [...blocks, options.subscribeBlock];
+        }
       }
 
       return { ...page, blocks };
@@ -137,7 +161,18 @@ export function applyWizardDesignToPages(
 
   if (withDesign.length === 0) {
     const home = pages.find((page) => page.isHome) ?? pages[0];
-    if (home) return [{ ...home, blocks: home.blocks }];
+    if (home) {
+      return [
+        {
+          ...home,
+          blocks: home.blocks.filter(
+            (block) =>
+              (options.includeContactForm || !isContactForm(block)) &&
+              (options.includeSubscribeForm || !isSubscribeForm(block)),
+          ),
+        },
+      ];
+    }
   }
   return withDesign;
 }

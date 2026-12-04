@@ -67,6 +67,7 @@ import {
   type EditorMediaItem,
 } from "./actions";
 import type { CanvasBusiness } from "./canvas";
+import { SUBSCRIBE_DESIGN_OPTIONS } from "@/lib/subscribe/types";
 
 type Tab = "settings" | "style" | "advanced";
 export type NavPageOption = { label: string; href: string; pageId: string };
@@ -1782,11 +1783,12 @@ function SmartFields({
   const unpackSmartSection = useEditorStore((state) => state.unpackSmartSection);
   const containerRef = React.useRef<HTMLDivElement>(null);
   const [openItemIdx, setOpenItemIdx] = React.useState<number | null>(0);
+  const [subFieldError, setSubFieldError] = React.useState<string | null>(null);
 
   const props = node.props ?? {};
   const kind = String(props.kind ?? "");
   const layoutOptions = SMART_LAYOUT_OPTIONS[kind];
-  const canUnpack = kind !== "contact-form" && kind !== "newsletter" && !node.locked;
+  const canUnpack = kind !== "contact-form" && kind !== "subscribe-form" && kind !== "newsletter" && !node.locked;
 
   // Scroll smoothly to focused sub-layer input when clicked in Canvas or Layers tree
   React.useEffect(() => {
@@ -1890,7 +1892,9 @@ function SmartFields({
       {textKeys.map((key) => {
         const val = props[key];
         const showAlways =
-          key === "heading" || (key === "subheading" && (kind === "hero" || kind === "cta"));
+          key === "heading" ||
+          (key === "subheading" && (kind === "hero" || kind === "cta" || kind === "subscribe-form")) ||
+          (key === "eyebrow" && kind === "subscribe-form");
         if (!showAlways && (val === undefined || val === null || val === "")) return null;
         const meta = SMART_PROP_LABELS[key] ?? { label: key };
         const strVal = typeof val === "string" ? val : "";
@@ -2028,6 +2032,146 @@ function SmartFields({
           ) : null}
         </div>
       ) : null}
+
+      {kind === "subscribe-form" ? (() => {
+        const showName = Boolean(props.showName);
+        const showPhone = Boolean(props.showPhone);
+        const showEmail =
+          typeof props.showEmail === "boolean" ? props.showEmail || (!showName && !showPhone) : true;
+        const activeCount = Number(showName) + Number(showEmail) + Number(showPhone);
+        const currentDesign = typeof props.design === "string" && props.design ? props.design : "soft";
+
+        const toggleField = (field: "showName" | "showEmail" | "showPhone", nextValue: boolean) => {
+          const nextState = {
+            showName: field === "showName" ? nextValue : showName,
+            showEmail: field === "showEmail" ? nextValue : showEmail,
+            showPhone: field === "showPhone" ? nextValue : showPhone,
+          };
+          if (!nextState.showName && !nextState.showEmail && !nextState.showPhone) {
+            setSubFieldError("Keep at least one field enabled (Name, Email, or Phone).");
+            return;
+          }
+          setSubFieldError(null);
+          updateProps(node.id, nextState);
+        };
+
+        return (
+          <div className="space-y-3 rounded-input border border-border p-2.5">
+            <Field label="Visual design">
+              <select
+                value={currentDesign}
+                onChange={(event) => updateProps(node.id, { design: event.target.value })}
+                className="h-9 w-full rounded-input border border-border bg-surface px-2 text-sm"
+              >
+                {SUBSCRIBE_DESIGN_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+
+            <div className="space-y-2 border-t border-border pt-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-text">Fields to collect</p>
+                <span className="text-[11px] text-text-muted">{activeCount} selected</span>
+              </div>
+              <Switch
+                label="Ask for name"
+                checked={showName}
+                onChange={(checked) => toggleField("showName", checked)}
+              />
+              <Switch
+                label="Ask for email"
+                checked={showEmail}
+                onChange={(checked) => toggleField("showEmail", checked)}
+              />
+              <Switch
+                label="Ask for phone"
+                checked={showPhone}
+                onChange={(checked) => toggleField("showPhone", checked)}
+              />
+              {subFieldError ? (
+                <p className="text-[11px] font-medium text-danger-text">{subFieldError}</p>
+              ) : null}
+            </div>
+
+            <div className="space-y-2 border-t border-border pt-2.5">
+              {showName ? (
+                <Field label="Name placeholder">
+                  <input
+                    value={String(props.namePlaceholder ?? "Your name")}
+                    onChange={(event) =>
+                      updateProps(
+                        node.id,
+                        { namePlaceholder: event.target.value },
+                        { group: `smart:${node.id}:namePlaceholder` },
+                      )
+                    }
+                    className="h-9 w-full rounded-input border border-border bg-surface px-2 text-sm"
+                  />
+                </Field>
+              ) : null}
+              {showEmail ? (
+                <Field label="Email placeholder">
+                  <input
+                    value={String(props.emailPlaceholder ?? "you@example.com")}
+                    onChange={(event) =>
+                      updateProps(
+                        node.id,
+                        { emailPlaceholder: event.target.value },
+                        { group: `smart:${node.id}:emailPlaceholder` },
+                      )
+                    }
+                    className="h-9 w-full rounded-input border border-border bg-surface px-2 text-sm"
+                  />
+                </Field>
+              ) : null}
+              {showPhone ? (
+                <Field label="Phone placeholder">
+                  <input
+                    value={String(props.phonePlaceholder ?? "+1 555 000 0000")}
+                    onChange={(event) =>
+                      updateProps(
+                        node.id,
+                        { phonePlaceholder: event.target.value },
+                        { group: `smart:${node.id}:phonePlaceholder` },
+                      )
+                    }
+                    className="h-9 w-full rounded-input border border-border bg-surface px-2 text-sm"
+                  />
+                </Field>
+              ) : null}
+              <Field label="Button label">
+                <input
+                  value={String(props.submitLabel ?? props.buttonLabel ?? "Subscribe")}
+                  onChange={(event) =>
+                    updateProps(
+                      node.id,
+                      { submitLabel: event.target.value },
+                      { group: `smart:${node.id}:submitLabel` },
+                    )
+                  }
+                  className="h-9 w-full rounded-input border border-border bg-surface px-2 text-sm"
+                />
+              </Field>
+              <Field label="Confirmation message">
+                <input
+                  value={String(props.successMessage ?? "You're subscribed! Thanks for joining.")}
+                  onChange={(event) =>
+                    updateProps(
+                      node.id,
+                      { successMessage: event.target.value },
+                      { group: `smart:${node.id}:successMessage` },
+                    )
+                  }
+                  className="h-9 w-full rounded-input border border-border bg-surface px-2 text-sm"
+                />
+              </Field>
+            </div>
+          </div>
+        );
+      })() : null}
 
       {(kind === "services" || kind === "features") ? (
         <Switch

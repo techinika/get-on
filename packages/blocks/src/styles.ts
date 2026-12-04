@@ -561,6 +561,7 @@ export const KNOWN_SMART_KINDS = new Set([
   "cta",
   "team",
   "contact-form",
+  "subscribe-form",
   "before-after",
   "stats",
   "menu",
@@ -878,6 +879,18 @@ function refineBlock(
         code: z.ZodIssueCode.custom,
         path: ["props", "items"],
         message: "FAQ sections must have at least one item.",
+      });
+    }
+  }
+  if (val.type === "subscribe-form") {
+    const showName = val.props?.showName === true;
+    const showEmail = val.props?.showEmail !== false;
+    const showPhone = val.props?.showPhone === true;
+    if (!showName && !showEmail && !showPhone) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["props", "showEmail"],
+        message: "Subscribe forms must collect at least one field (name, email, or phone).",
       });
     }
   }

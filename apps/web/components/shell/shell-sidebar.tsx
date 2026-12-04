@@ -20,6 +20,7 @@ import {
   LayoutGrid,
   LayoutTemplate,
   Mail,
+  MailPlus,
   PanelLeftClose,
   PanelLeftOpen,
   Puzzle,
@@ -196,17 +197,29 @@ export function ShellSidebar({
     { key: "templates", label: "Templates", icon: LayoutTemplate, href: `${base}/templates` },
     { key: "plugins", label: "Plugins", icon: Puzzle, href: `${base}/plugins` },
   ];
-  const pluginEntries: NavEntry[] = project?.contactEnabled
-    ? [
-        {
-          key: "messages",
-          label: "Messages",
-          icon: Mail,
-          href: `${base}/messages`,
-          badge: project.unreadMessages ?? 0,
-        },
-      ]
-    : [];
+  const pluginEntries: NavEntry[] = [
+    ...(project?.contactEnabled
+      ? [
+          {
+            key: "messages",
+            label: "Messages",
+            icon: Mail,
+            href: `${base}/messages`,
+            badge: project.unreadMessages ?? 0,
+          },
+        ]
+      : []),
+    ...(project?.subscribeEnabled
+      ? [
+          {
+            key: "subscribers",
+            label: "Subscribers",
+            icon: MailPlus,
+            href: `${base}/subscribers`,
+          },
+        ]
+      : []),
+  ];
   const projectTailEntries: NavEntry[] = [
     { key: "settings", label: "Settings", icon: Settings, href: `${base}/settings` },
   ];
@@ -223,7 +236,8 @@ export function ShellSidebar({
     router.prefetch(`${projectBase}/assets`);
     router.prefetch(`${projectBase}/plugins`);
     if (project?.contactEnabled) router.prefetch(`${projectBase}/messages`);
-  }, [projectId, project?.contactEnabled, router]);
+    if (project?.subscribeEnabled) router.prefetch(`${projectBase}/subscribers`);
+  }, [projectId, project?.contactEnabled, project?.subscribeEnabled, router]);
 
   const projectRoot = project ? `/dashboard/projects/${project.id}` : null;
 

@@ -13,6 +13,7 @@ export type EmailKind =
   | "contact_digest"
   | "recipient_verification"
   | "contact_autoreply"
+  | "subscriber_campaign"
   | "demo_request_alert"
   | "demo_request_ack"
   | "abuse_report_alert"

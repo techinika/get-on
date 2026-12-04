@@ -26,6 +26,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { getR2Object, hasWorkerCredentials } from "@/lib/cloudflare/storage";
 import { markReferralPublished } from "@/lib/referral-rewards";
 import { logTeamActivity } from "@/lib/activity/log";
+import { isSubscribePluginEnabled } from "@/lib/subscribe/store";
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
 
@@ -185,6 +186,10 @@ async function loadSite(
   const activePlugins = (installs ?? []).map((row) =>
     String((row as { plugin_id: unknown }).plugin_id),
   );
+  if (!activePlugins.includes("subscribe")) {
+    const subEnabled = await isSubscribePluginEnabled(supabase, projectId, project.settings);
+    if (subEnabled) activePlugins.push("subscribe");
+  }
   const statsEnabled =
     (settings as { stats_enabled?: boolean | null } | null)?.stats_enabled !== false;
   if (statsEnabled && !activePlugins.includes("analytics")) {

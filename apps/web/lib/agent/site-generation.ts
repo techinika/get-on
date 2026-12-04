@@ -31,6 +31,9 @@ import { logTeamActivity } from "@/lib/activity/log";
 import { invalidateQuickFind } from "@/lib/project-activity";
 import type { AgentActor } from "@/lib/agent/auth";
 import type { DesignPrefs } from "@/lib/ai/design-prefs";
+import { activateSubscribePlugin } from "@/lib/subscribe/store";
+import type { SubscribeFieldConfig } from "@/lib/subscribe/types";
+import { normalizeSubscribeFieldConfig } from "@/lib/subscribe/validation";
 
 export type SiteBrief = {
   name: string;
@@ -41,6 +44,8 @@ export type SiteBrief = {
   designPrefs: DesignPrefs;
   contact: { phone: string; email: string; address: string };
   includeContactForm: boolean;
+  includeSubscribeForm?: boolean;
+  subscribeFields?: SubscribeFieldConfig;
 };
 
 export type CreateSiteResult = {
@@ -119,6 +124,10 @@ export async function validateSiteBrief(
       designPrefs: brief.designPrefs ?? parseDesignPrefs({ styles: [brief.style ?? "Modern"] }),
       contact: brief.contact ?? { phone: "", email: "", address: "" },
       includeContactForm: brief.includeContactForm ?? false,
+      includeSubscribeForm: brief.includeSubscribeForm ?? false,
+      subscribeFields: brief.subscribeFields
+        ? normalizeSubscribeFieldConfig(brief.subscribeFields)
+        : undefined,
     },
   };
 }
@@ -214,6 +223,24 @@ export async function createSiteFromBrief(
     }
   }
 
+  if (brief.includeSubscribeForm) {
+    const subRes = await activateSubscribePlugin(
+      supabase,
+      admin,
+      project.id,
+      actor.planId,
+      brief.subscribeFields,
+    );
+    if (!subRes.ok) {
+      await supabase.from("projects").delete().eq("id", project.id);
+      return {
+        ok: false,
+        code: subRes.code,
+        message: siteGenerationMessage(subRes.code),
+      };
+    }
+  }
+
   const pkg = requireSystemTemplate(chosen.decision.archetype);
   const profile = {
     businessName: brief.name,
@@ -246,6 +273,8 @@ export async function createSiteFromBrief(
       email: brief.contact.email,
       address: brief.contact.address,
       includeContactForm: brief.includeContactForm,
+      includeSubscribeForm: brief.includeSubscribeForm,
+      subscribeFields: brief.subscribeFields,
     });
     const contactBlock =
       starter.blocks.find(
@@ -254,9 +283,18 @@ export async function createSiteFromBrief(
           typeof block === "object" &&
           (block as { type?: string }).type === "contact-form",
       ) ?? null;
+    const subscribeBlock =
+      starter.blocks.find(
+        (block) =>
+          block &&
+          typeof block === "object" &&
+          (block as { type?: string }).type === "subscribe-form",
+      ) ?? null;
     pages = applyWizardDesignToPages(materialized.pages, chosen.decision, {
       includeContactForm: brief.includeContactForm,
       contactBlock: contactBlock as Block | null,
+      includeSubscribeForm: Boolean(brief.includeSubscribeForm),
+      subscribeBlock: subscribeBlock as Block | null,
     });
   } catch {
     await supabase.from("projects").delete().eq("id", project.id);
@@ -322,6 +360,8 @@ export async function createSiteFromBrief(
       email: brief.contact.email,
       address: brief.contact.address,
       includeContactForm: brief.includeContactForm,
+      includeSubscribeForm: brief.includeSubscribeForm,
+      subscribeFields: brief.subscribeFields,
     });
     await supabase.from("pages").delete().eq("project_id", project.id);
     await supabase.from("pages").insert({

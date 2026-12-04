@@ -59,6 +59,8 @@ export function StepReview({
   businessType,
   startChoice,
   includeContactForm,
+  includeSubscribeForm,
+  subscribeFields,
   designLookName,
   designBrief,
   submitError,
@@ -72,6 +74,8 @@ export function StepReview({
   businessType: string;
   startChoice: StartChoice;
   includeContactForm: boolean;
+  includeSubscribeForm: boolean;
+  subscribeFields: { showName: boolean; showEmail: boolean; showPhone: boolean };
   designLookName: string | null;
   designBrief: string;
   submitError: string | null;
@@ -177,6 +181,21 @@ export function StepReview({
             editLabel="contact form"
           >
             {includeContactForm ? "On" : "Off"}
+          </SummaryRow>
+          <SummaryRow
+            label="Subscription form"
+            onEdit={() => onEditStep(6)}
+            editLabel="subscription form"
+          >
+            {includeSubscribeForm
+              ? [
+                  subscribeFields.showName ? "Name" : null,
+                  subscribeFields.showEmail ? "Email" : null,
+                  subscribeFields.showPhone ? "Phone" : null,
+                ]
+                  .filter(Boolean)
+                  .join(", ") || "Email"
+              : "Off"}
           </SummaryRow>
         </div>
       </Card>

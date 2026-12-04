@@ -4,6 +4,8 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { readPublishConfig } from "@/lib/publishing/config";
 import { hashIp } from "@/lib/spam";
 import { normalizeSubmissionFields, type ContactFormConfig } from "@/lib/contact/validation";
+import { normalizeSubscribeFieldConfig, normalizeSubscribeSubmission } from "@/lib/subscribe/validation";
+import { isSubscribePluginEnabled, upsertSubscriber } from "@/lib/subscribe/store";
 import { isDuplicate, checkSubmissionRate } from "@/lib/contact/rate-limit";
 import { scoreSubmission, SPAM_THRESHOLD } from "@/lib/contact/spam";
 import { notifyNewMessage } from "@/lib/contact/notify";
@@ -141,7 +143,7 @@ export async function POST(
 
   let projectQuery = admin
     .from("projects")
-    .select("id, name, subdomain, primary_host, status, suspended_at, review_state, team_id");
+    .select("id, name, subdomain, primary_host, status, suspended_at, review_state, team_id, settings");
 
   if (parsedHost.custom) {
     const { data: address } = await admin
@@ -183,13 +185,12 @@ export async function POST(
     return json(404);
   }
 
-  const [{ data: install }, { data: access }, { data: live }] = await Promise.all([
+  const [{ data: installs }, { data: access }, { data: live }] = await Promise.all([
     admin
       .from("plugin_installs")
-      .select("state")
+      .select("plugin_id, state")
       .eq("project_id", project.id)
-      .eq("plugin_id", "contact")
-      .maybeSingle(),
+      .in("plugin_id", ["contact", "subscribe"]),
     admin.rpc("billing_resolve_team", { p_team: project.team_id }),
     admin
       .from("publishes")
@@ -199,28 +200,42 @@ export async function POST(
       .maybeSingle(),
   ]);
 
-  if (install?.state !== "active") {
-    await logSubmission(createAdminClient(), {
-      projectId: project.id,
-      formId,
-      result: "closed",
-      reason: "contact_plugin_inactive",
-      durationMs: Date.now() - startedAt,
-      hostKind: parsedHost.custom ? "custom" : "free",
-    });
-    return json(404);
-  }
-
   const forms = Array.isArray(live?.forms) ? live.forms : [];
   const formConfig = forms.find(
     (entry: { id?: string }) => entry && String(entry.id) === formId,
-  ) as ContactFormConfig | undefined;
+  ) as (ContactFormConfig & { kind?: string; showEmail?: boolean }) | undefined;
   if (!formConfig) {
     await logSubmission(createAdminClient(), {
       projectId: project.id,
       formId,
       result: "closed",
       reason: "form_not_in_live_publish",
+      durationMs: Date.now() - startedAt,
+      hostKind: parsedHost.custom ? "custom" : "free",
+    });
+    return json(404);
+  }
+
+  const formKind = formConfig.kind === "subscribe" ? "subscribe" : "contact";
+  const installMap = new Map<string, string>(
+    (installs ?? []).map((row) => [
+      String((row as { plugin_id: unknown }).plugin_id),
+      String((row as { state?: unknown }).state ?? ""),
+    ]),
+  );
+  const pluginActive =
+    formKind === "subscribe"
+      ? installMap.has("subscribe")
+        ? installMap.get("subscribe") === "active"
+        : await isSubscribePluginEnabled(admin, project.id, (project as { settings?: unknown }).settings)
+      : installMap.get("contact") === "active";
+
+  if (!pluginActive) {
+    await logSubmission(createAdminClient(), {
+      projectId: project.id,
+      formId,
+      result: "closed",
+      reason: formKind === "subscribe" ? "subscribe_plugin_inactive" : "contact_plugin_inactive",
       durationMs: Date.now() - startedAt,
       hostKind: parsedHost.custom ? "custom" : "free",
     });
@@ -275,6 +290,17 @@ export async function POST(
     tokenResult.payload.s !== project.id ||
     tokenResult.payload.f !== formId
   ) {
+    if (formKind === "subscribe") {
+      await logSubmission(createAdminClient(), {
+        projectId: project.id,
+        formId,
+        result: "unauthorised",
+        reason: "subscribe_token_invalid",
+        durationMs: Date.now() - startedAt,
+        hostKind: parsedHost.custom ? "custom" : "free",
+      });
+      return json(403, { ok: false });
+    }
     // A tampered or missing token is stored as spam so nothing is silently
     // dropped, but no notification is sent.
     await logSubmission(createAdminClient(), {
@@ -310,6 +336,75 @@ export async function POST(
   } else if (tokenAge > 24 * 60 * 60 * 1000) {
     spamScore += 30;
     spamReasons.push("old_token");
+  }
+
+  if (formKind === "subscribe") {
+    const rate = await checkSubmissionRate(admin, {
+      projectId: project.id,
+      ipHash,
+      planId,
+    });
+    if (!rate.ok) {
+      await logSubmission(createAdminClient(), {
+        projectId: project.id,
+        formId,
+        result: "rate_limited",
+        reason: rate.code,
+        durationMs: Date.now() - startedAt,
+        hostKind: parsedHost.custom ? "custom" : "free",
+      });
+      return json(rate.code === "rate" ? 429 : 403);
+    }
+
+    const fieldCfg = normalizeSubscribeFieldConfig({
+      showName: Boolean(formConfig.showName),
+      showEmail:
+        typeof formConfig.showEmail === "boolean"
+          ? formConfig.showEmail
+          : true,
+      showPhone: Boolean(formConfig.showPhone),
+    });
+    const subNormalized = normalizeSubscribeSubmission(values, fieldCfg);
+    if (!subNormalized.ok) {
+      await logSubmission(createAdminClient(), {
+        projectId: project.id,
+        formId,
+        result: "invalid",
+        reason: subNormalized.reason,
+        durationMs: Date.now() - startedAt,
+        hostKind: parsedHost.custom ? "custom" : "free",
+      });
+      return json(400);
+    }
+
+    try {
+      await upsertSubscriber(admin, project.id, {
+        name: subNormalized.value.name,
+        email: subNormalized.value.email,
+        phone: subNormalized.value.phone,
+        sourcePage: subNormalized.value.pagePath || configForForm.pagePath || "/",
+        formId,
+      });
+      await logSubmission(createAdminClient(), {
+        projectId: project.id,
+        formId,
+        result: "stored",
+        durationMs: Date.now() - startedAt,
+        hostKind: parsedHost.custom ? "custom" : "free",
+      });
+      return json(200, { ok: true });
+    } catch (err) {
+      console.error("[subscribe] could not store subscriber", err);
+      await logSubmission(createAdminClient(), {
+        projectId: project.id,
+        formId,
+        result: "error",
+        reason: "subscriber_store_failed",
+        durationMs: Date.now() - startedAt,
+        hostKind: parsedHost.custom ? "custom" : "free",
+      });
+      return json(500);
+    }
   }
 
   const normalized = normalizeSubmissionFields(values, configForForm);

@@ -7,6 +7,7 @@ import {
   setCachedQuickFind,
   quickFindKey,
 } from "@/lib/quick-find-cache";
+import { isSubscribePluginEnabled } from "@/lib/subscribe/store";
 
 export const dynamic = "force-dynamic";
 
@@ -58,13 +59,14 @@ export async function GET(request: Request) {
     let pages: QuickFindItem[] = [];
     let projectItems: QuickFindItem[] = [];
     if (projectId) {
-      const [{ data: install }] = await Promise.all([
+      const [{ data: install }, subscribeEnabled] = await Promise.all([
         supabase
           .from("plugin_installs")
           .select("state")
           .eq("project_id", projectId)
           .eq("plugin_id", "contact")
           .maybeSingle(),
+        isSubscribePluginEnabled(supabase, projectId),
       ]);
 
       projectItems = [
@@ -110,6 +112,15 @@ export async function GET(request: Request) {
           title: "Messages",
           detail: "Read what visitors sent",
           href: `/dashboard/projects/${projectId}/messages`,
+          icon: "link",
+        });
+      }
+      if (subscribeEnabled) {
+        projectItems.push({
+          id: "project-subscribers",
+          title: "Subscribers",
+          detail: "Manage subscribers & email campaigns",
+          href: `/dashboard/projects/${projectId}/subscribers`,
           icon: "link",
         });
       }

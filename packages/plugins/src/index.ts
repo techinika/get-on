@@ -20,6 +20,16 @@ export const PLUGIN_MANIFESTS: PluginManifest[] = [
     nav: [{ label: "Messages", route: "/messages" }],
     settingsRoute: "/plugins/contact",
   },
+  {
+    id: "subscribe",
+    name: "Subscriptions",
+    description: "Collect website subscribers with flexible signup forms, CSV import/export, and rich email campaigns.",
+    icon: "mail-plus",
+    status: "available",
+    freeOk: true,
+    nav: [{ label: "Subscribers", route: "/subscribers" }],
+    settingsRoute: "/plugins/subscribe",
+  },
 ];
 
 export type PluginSandboxPermissions = {

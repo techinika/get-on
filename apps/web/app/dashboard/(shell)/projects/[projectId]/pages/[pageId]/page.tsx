@@ -15,6 +15,7 @@ import { EditorShell } from "./editor/editor-shell";
 import { AiSectionComposer } from "./ai-section-composer";
 import { PageTextEditor, type PageTextField } from "./page-text-editor";
 import { collectTemplateSlots, type PageRow } from "@/lib/ai/template-slots";
+import { extractSubscribeData, loadProjectActivePluginIds } from "@/lib/subscribe/store";
 
 type Params = { params: Promise<{ projectId: string; pageId: string }> };
 
@@ -100,6 +101,8 @@ export default async function PageEditorPage({ params }: Params) {
         : undefined;
 
   const canEdit = Boolean(current && ["owner", "admin", "editor"].includes(current.team.role));
+  const activePlugins = await loadProjectActivePluginIds(supabase, projectId, projectSettings);
+  const subscribeDefaults = extractSubscribeData(projectSettings).settings;
   if (editorV3Enabled() && canEdit) {
     const [{ data: pagesData }, { data: mediaData }] = await Promise.all([
       supabase
@@ -157,6 +160,8 @@ export default async function PageEditorPage({ params }: Params) {
         nav={nav}
         protect={current?.team.planId === "free"}
         path={String(page.path ?? "")}
+        activePlugins={activePlugins}
+        subscribeDefaults={subscribeDefaults}
       />
     );
   }
@@ -227,7 +232,8 @@ export default async function PageEditorPage({ params }: Params) {
                   footer={footer}
                   ctx={{
                     mode: "editor",
-                    contactEnabled: false,
+                    contactEnabled: activePlugins.includes("contact"),
+                    subscribeEnabled: activePlugins.includes("subscribe"),
                     theme,
                     hours,
                     address: typeof contact?.address === "string" ? contact.address : undefined,

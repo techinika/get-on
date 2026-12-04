@@ -5,12 +5,18 @@ import { revalidatePath } from "next/cache";
 import { recipientVerificationEmail } from "@get-on/email";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getCurrentTeam } from "@/lib/team";
+import { getCurrentTeam, planLimits } from "@/lib/team";
 import { can } from "@/lib/permissions";
 import { isSuppressed } from "@/lib/email/send";
 import { enqueueEmail } from "@/lib/email/enqueue";
 import { parseContactSettings, type ContactSettings } from "@/lib/contact/settings";
 import { invalidateQuickFind } from "@/lib/project-activity";
+import type { PlanId } from "@/lib/plans";
+import {
+  isSubscribePluginEnabled,
+  loadProjectActivePluginIds,
+  syncSubscribeEnabledFlag,
+} from "@/lib/subscribe/store";
 
 export type PluginResult = { ok: true; token?: string } | { ok: false; error: string };
 
@@ -38,7 +44,7 @@ function codeOf(error: { message?: string } | null): string {
 }
 
 async function guard(projectId: string): Promise<
-  | { ok: true; supabase: Awaited<ReturnType<typeof createClient>>; teamId: string }
+  | { ok: true; supabase: Awaited<ReturnType<typeof createClient>>; teamId: string; planId: PlanId }
   | { ok: false; error: string }
 > {
   const current = await getCurrentTeam();
@@ -54,19 +60,60 @@ async function guard(projectId: string): Promise<
     .eq("team_id", current.team.teamId)
     .maybeSingle();
   if (!project) return { ok: false, error: "PROJECT_NOT_FOUND" };
-  return { ok: true, supabase, teamId: String(project.team_id) };
+  return { ok: true, supabase, teamId: String(project.team_id), planId: current.team.planId };
 }
 
 export async function enablePlugin(projectId: string, pluginId: string): Promise<PluginResult> {
   const allowed = await guard(projectId);
   if (!allowed.ok) return allowed;
-  const { error } = await allowed.supabase.rpc("enable_plugin", {
-    p_project_id: projectId,
-    p_plugin_id: pluginId,
-  });
-  if (error) return { ok: false, error: codeOf(error) };
+
+  const admin = createAdminClient();
+
+  if (pluginId === "subscribe") {
+    const already = await isSubscribePluginEnabled(admin, projectId);
+    if (already) return { ok: false, error: "PLUGIN_ALREADY_ENABLED" };
+
+    const limit = planLimits(allowed.planId).maxPlugins;
+    if (limit !== null) {
+      const activeIds = await loadProjectActivePluginIds(admin, projectId);
+      if (activeIds.filter((id) => id !== "subscribe").length >= limit) {
+        return { ok: false, error: "PLUGIN_LIMIT_REACHED" };
+      }
+    }
+
+    const { error: rpcError } = await allowed.supabase.rpc("enable_plugin", {
+      p_project_id: projectId,
+      p_plugin_id: pluginId,
+    });
+    if (rpcError) {
+      const mapped = codeOf(rpcError);
+      if (mapped !== "PLUGIN_NOT_AVAILABLE" && mapped !== "UNKNOWN") {
+        return { ok: false, error: mapped };
+      }
+      await admin
+        .from("plugin_installs")
+        .upsert(
+          { project_id: projectId, plugin_id: "subscribe", state: "active" },
+          { onConflict: "project_id,plugin_id" },
+        )
+        .then(
+          () => undefined,
+          () => undefined,
+        );
+    }
+    await syncSubscribeEnabledFlag(admin, projectId, true);
+  } else {
+    const { error } = await allowed.supabase.rpc("enable_plugin", {
+      p_project_id: projectId,
+      p_plugin_id: pluginId,
+    });
+    if (error) return { ok: false, error: codeOf(error) };
+  }
+
   invalidateQuickFind(allowed.teamId);
   revalidatePath(pluginPath(projectId));
+  revalidatePath(pluginPath(projectId, "/subscribe"));
+  revalidatePath(`/dashboard/projects/${projectId}/subscribers`);
   revalidatePath(`/dashboard/projects/${projectId}`);
   revalidatePath("/dashboard");
   return { ok: true };
@@ -75,14 +122,43 @@ export async function enablePlugin(projectId: string, pluginId: string): Promise
 export async function disablePlugin(projectId: string, pluginId: string): Promise<PluginResult> {
   const allowed = await guard(projectId);
   if (!allowed.ok) return allowed;
-  const { error } = await allowed.supabase.rpc("disable_plugin", {
-    p_project_id: projectId,
-    p_plugin_id: pluginId,
-  });
-  if (error) return { ok: false, error: codeOf(error) };
+
+  const admin = createAdminClient();
+
+  if (pluginId === "subscribe") {
+    const { error: rpcError } = await allowed.supabase.rpc("disable_plugin", {
+      p_project_id: projectId,
+      p_plugin_id: pluginId,
+    });
+    if (rpcError) {
+      const mapped = codeOf(rpcError);
+      if (mapped !== "PLUGIN_NOT_AVAILABLE" && mapped !== "UNKNOWN") {
+        return { ok: false, error: mapped };
+      }
+      await admin
+        .from("plugin_installs")
+        .update({ state: "disabled" })
+        .eq("project_id", projectId)
+        .eq("plugin_id", "subscribe")
+        .then(
+          () => undefined,
+          () => undefined,
+        );
+    }
+    await syncSubscribeEnabledFlag(admin, projectId, false);
+  } else {
+    const { error } = await allowed.supabase.rpc("disable_plugin", {
+      p_project_id: projectId,
+      p_plugin_id: pluginId,
+    });
+    if (error) return { ok: false, error: codeOf(error) };
+  }
+
   invalidateQuickFind(allowed.teamId);
   revalidatePath(pluginPath(projectId));
   revalidatePath(pluginPath(projectId, "/contact"));
+  revalidatePath(pluginPath(projectId, "/subscribe"));
+  revalidatePath(`/dashboard/projects/${projectId}/subscribers`);
   revalidatePath(`/dashboard/projects/${projectId}`);
   revalidatePath("/dashboard");
   return { ok: true };

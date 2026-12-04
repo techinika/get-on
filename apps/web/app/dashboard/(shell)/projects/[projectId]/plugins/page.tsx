@@ -4,6 +4,7 @@ import { getShellData } from "@/lib/dashboard";
 import { planLimits } from "@/lib/team";
 import { PLUGIN_MANIFESTS } from "@get-on/plugins";
 import { PluginsContent, type PluginCardData } from "@/components/project/plugins-content";
+import { isSubscribePluginEnabled } from "@/lib/subscribe/store";
 
 type Props = {
   params: Promise<{ projectId: string }>;
@@ -19,20 +20,26 @@ export default async function PluginsPage({ params, searchParams }: Props) {
   const supabase = await createClient();
   const { data: project } = await supabase
     .from("projects")
-    .select("id, name")
+    .select("id, name, settings")
     .eq("id", projectId)
     .eq("team_id", data.currentTeam.id)
     .maybeSingle();
   if (!project) notFound();
 
-  const { data: installs } = await supabase
-    .from("plugin_installs")
-    .select("plugin_id, state")
-    .eq("project_id", projectId);
+  const [{ data: installs }, subscribeEnabled] = await Promise.all([
+    supabase
+      .from("plugin_installs")
+      .select("plugin_id, state")
+      .eq("project_id", projectId),
+    isSubscribePluginEnabled(supabase, projectId, project.settings),
+  ]);
 
   const installStates = new Map(
     (installs ?? []).map((row) => [String(row.plugin_id), String(row.state)]),
   );
+  if (subscribeEnabled) {
+    installStates.set("subscribe", "active");
+  }
   const plan = planLimits(data.currentTeam.planId);
   const used = [...installStates.values()].filter((state) => state === "active").length;
 

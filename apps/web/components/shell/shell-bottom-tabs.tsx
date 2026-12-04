@@ -15,6 +15,7 @@ import {
   LayoutGrid,
   LayoutTemplate,
   Mail,
+  MailPlus,
   Settings,
   Users,
   X,
@@ -214,6 +215,18 @@ export function ShellBottomTabs({
                         {unread > 99 ? "99+" : unread}
                       </span>
                     ) : null}
+                  </Link>
+                </li>
+              ) : null}
+              {project.subscribeEnabled ? (
+                <li>
+                  <Link
+                    href={`${base}/subscribers`}
+                    onClick={() => setMoreOpen(false)}
+                    className="flex min-h-14 items-center gap-3 border-b border-border px-5 text-base font-semibold text-text"
+                  >
+                    <MailPlus size={22} strokeWidth={1.75} aria-hidden className="text-text-muted" />
+                    <span className="flex-1">Subscribers</span>
                   </Link>
                 </li>
               ) : null}

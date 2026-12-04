@@ -24,6 +24,7 @@ import {
   assistantOpenFromCookie,
   assistantWidthFromCookie,
 } from "@/lib/agent/constants";
+import { loadSubscribePluginActiveSet } from "@/lib/subscribe/store";
 
 export const TEAM_COOKIE = "gs_team";
 export const SIDEBAR_COOKIE = "gs_sidebar";
@@ -193,13 +194,14 @@ export const getShellData = cache(async (): Promise<ShellData | null> => {
 
   const projectIds = visibleProjects.map((project) => project.id);
   let contactProjects = new Set<string>();
+  let subscribeProjects = new Set<string>();
   let unreadByProject = new Map<string, number>();
   let storageBytes = 0;
   let liveRevisions = new Map<string, number>();
   const homepageByProject = new Map<string, string>();
 
   if (projectIds.length > 0) {
-    const [{ data: installs }, { data: unread }, { data: mediaRows }, { data: liveRows }, { data: pageRows }] =
+    const [{ data: installs }, { data: unread }, { data: mediaRows }, { data: liveRows }, { data: pageRows }, subscribeActive] =
       await Promise.all([
         supabase
           .from("plugin_installs")
@@ -227,8 +229,10 @@ export const getShellData = cache(async (): Promise<ShellData | null> => {
           .select("id, project_id, is_homepage, position")
           .in("project_id", projectIds)
           .order("position", { ascending: true }),
+        loadSubscribePluginActiveSet(supabase, projectIds),
       ]);
     contactProjects = new Set((installs ?? []).map((row) => String(row.project_id)));
+    subscribeProjects = subscribeActive;
     unreadByProject = new Map();
     for (const row of unread ?? []) {
       const key = String(row.project_id);
@@ -267,6 +271,7 @@ export const getShellData = cache(async (): Promise<ShellData | null> => {
       status,
       updatedAt: project.updated_at ?? project.created_at ?? null,
       contactEnabled: contactProjects.has(project.id),
+      subscribeEnabled: subscribeProjects.has(project.id),
       unreadMessages: unreadByProject.get(project.id) ?? 0,
       homepageId: homepageByProject.get(project.id) ?? null,
       hasUnpublishedChanges,

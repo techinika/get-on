@@ -233,7 +233,7 @@ export function smartNodeToContainerTree(node: ContentNode): ContentNode | null 
   if (node.type !== "smart") return null;
   const props = node.props ?? {};
   const kind = String(props.kind ?? "");
-  if (kind === "contact-form" || kind === "newsletter") {
+  if (kind === "contact-form" || kind === "subscribe-form" || kind === "newsletter") {
     return null;
   }
 

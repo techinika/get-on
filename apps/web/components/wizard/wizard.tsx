@@ -80,6 +80,17 @@ function restoredState(): WizardState | null {
         typeof parsed.includeContactForm === "boolean"
           ? parsed.includeContactForm
           : DEFAULT_STATE.includeContactForm,
+      includeSubscribeForm:
+        typeof parsed.includeSubscribeForm === "boolean"
+          ? parsed.includeSubscribeForm
+          : DEFAULT_STATE.includeSubscribeForm,
+      subscribeFields: isRecord(parsed.subscribeFields)
+        ? {
+            showName: Boolean(parsed.subscribeFields.showName),
+            showEmail: parsed.subscribeFields.showEmail !== false,
+            showPhone: Boolean(parsed.subscribeFields.showPhone),
+          }
+        : DEFAULT_STATE.subscribeFields,
       templateSlug:
         typeof parsed.templateSlug === "string" ? parsed.templateSlug : null,
       designPrefs: parseDesignPrefs(parsed.designPrefs),
@@ -296,6 +307,8 @@ export function Wizard({
             address: state.contact.address.trim(),
           },
           includeContactForm: state.includeContactForm,
+          includeSubscribeForm: state.includeSubscribeForm,
+          ...(state.includeSubscribeForm ? { subscribeFields: state.subscribeFields } : {}),
           ...(state.startChoice === "ai"
             ? {
                 designPrefs: state.designPrefs,
@@ -469,6 +482,14 @@ export function Wizard({
                 onIncludeContactFormChange={(includeContactForm) =>
                   setState((prev) => ({ ...prev, includeContactForm }))
                 }
+                includeSubscribeForm={state.includeSubscribeForm}
+                onIncludeSubscribeFormChange={(includeSubscribeForm) =>
+                  setState((prev) => ({ ...prev, includeSubscribeForm }))
+                }
+                subscribeFields={state.subscribeFields}
+                onSubscribeFieldsChange={(subscribeFields) =>
+                  setState((prev) => ({ ...prev, subscribeFields }))
+                }
               />
             ) : null}
 
@@ -479,6 +500,8 @@ export function Wizard({
                 businessType={state.businessType}
                 startChoice={state.startChoice}
                 includeContactForm={state.includeContactForm}
+                includeSubscribeForm={state.includeSubscribeForm}
+                subscribeFields={state.subscribeFields}
                 designLookName={state.designLookName}
                 designBrief={state.designBrief}
                 submitError={submitError}

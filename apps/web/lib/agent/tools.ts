@@ -30,6 +30,9 @@ import {
 } from "@get-on/blocks";
 import { PLUGIN_MANIFESTS } from "@get-on/plugins";
 import { TEMPLATE_CATALOG } from "@get-on/templates/catalog";
+import { activateSubscribePlugin } from "@/lib/subscribe/store";
+import type { SubscribeFieldConfig } from "@/lib/subscribe/types";
+import { normalizeSubscribeFieldConfig } from "@/lib/subscribe/validation";
 
 const EXPIRY_MS = 60 * 60 * 1000;
 
@@ -77,6 +80,14 @@ function toSiteBrief(brief: Record<string, unknown>): SiteBrief {
         }
       : { phone: "", email: "", address: "" },
     includeContactForm: Boolean(brief.includeContactForm),
+    includeSubscribeForm: Boolean(brief.includeSubscribeForm),
+    ...(brief.subscribeFields && typeof brief.subscribeFields === "object"
+      ? {
+          subscribeFields: normalizeSubscribeFieldConfig(
+            brief.subscribeFields as Partial<SubscribeFieldConfig>,
+          ),
+        }
+      : {}),
   };
 }
 
@@ -89,6 +100,8 @@ type SiteBrief = {
   designPrefs: Record<string, unknown>;
   contact: { phone: string; email: string; address: string };
   includeContactForm: boolean;
+  includeSubscribeForm?: boolean;
+  subscribeFields?: SubscribeFieldConfig;
 };
 
 const JSON_SCHEMA_OBJECT = { type: "object", properties: {}, additionalProperties: false };
@@ -148,6 +161,14 @@ export const updateCreateSiteBriefSchema = z.object({
     .object({ phone: z.string().optional(), email: z.string().optional(), address: z.string().optional() })
     .optional(),
   includeContactForm: z.boolean().optional(),
+  includeSubscribeForm: z.boolean().optional(),
+  subscribeFields: z
+    .object({
+      showName: z.boolean().optional(),
+      showEmail: z.boolean().optional(),
+      showPhone: z.boolean().optional(),
+    })
+    .optional(),
 });
 
 export type UpdateCreateSiteBriefInput = z.infer<typeof updateCreateSiteBriefSchema>;
@@ -168,6 +189,7 @@ export const updateCreateSiteBrief: ToolExecutor<
       about: JSON_SCHEMA_STRING,
       style: JSON_SCHEMA_STRING,
       includeContactForm: { type: "boolean" },
+      includeSubscribeForm: { type: "boolean" },
     },
   },
   execute: async (input, ctx) => {
@@ -209,6 +231,8 @@ export const updateCreateSiteBrief: ToolExecutor<
     if (merged.designPrefs !== undefined) cleaned.designPrefs = merged.designPrefs;
     if (merged.contact !== undefined) cleaned.contact = merged.contact;
     if (merged.includeContactForm !== undefined) cleaned.includeContactForm = merged.includeContactForm;
+    if (merged.includeSubscribeForm !== undefined) cleaned.includeSubscribeForm = merged.includeSubscribeForm;
+    if (merged.subscribeFields !== undefined) cleaned.subscribeFields = merged.subscribeFields;
 
     const missing = flowMissing(cleaned);
     const complete = missing.length === 0;
@@ -1498,10 +1522,23 @@ export const enablePlugin: ToolExecutor<EnablePluginInput, { projectId: string; 
     }
 
     const supabase = await createClient();
-    const { error } = await supabase.rpc("enable_plugin", { p_project_id: fields.projectId, p_plugin_id: fields.pluginId });
-    if (error) {
-      const dbCode = extractQuotaErrorCode(error) ?? "PLUGIN_FAILED";
-      return { ok: false, code: dbCode, message: friendlyError(dbCode) };
+    if (fields.pluginId === "subscribe") {
+      const admin = createAdminClient();
+      const subRes = await activateSubscribePlugin(
+        supabase,
+        admin,
+        fields.projectId,
+        actor.planId,
+      );
+      if (!subRes.ok) {
+        return { ok: false, code: subRes.code, message: friendlyError(subRes.code) };
+      }
+    } else {
+      const { error } = await supabase.rpc("enable_plugin", { p_project_id: fields.projectId, p_plugin_id: fields.pluginId });
+      if (error) {
+        const dbCode = extractQuotaErrorCode(error) ?? "PLUGIN_FAILED";
+        return { ok: false, code: dbCode, message: friendlyError(dbCode) };
+      }
     }
 
     await logActivity({

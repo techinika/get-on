@@ -30,6 +30,8 @@ import {
   syncTeamPlanCache,
 } from "@/lib/quotas";
 import { logTeamActivity } from "@/lib/activity/log";
+import { activateSubscribePlugin } from "@/lib/subscribe/store";
+import { normalizeSubscribeFieldConfig } from "@/lib/subscribe/validation";
 
 export const maxDuration = 120;
 
@@ -52,6 +54,12 @@ export async function POST(request: Request) {
   const templateSlug = String((body as Record<string, unknown>).templateSlug ?? "").trim();
   const contact = ((body as Record<string, unknown>).contact ?? {}) as Record<string, string>;
   const includeContactForm = (body as Record<string, unknown>).includeContactForm === true;
+  const includeSubscribeForm = (body as Record<string, unknown>).includeSubscribeForm === true;
+  const rawSubFields = (body as Record<string, unknown>).subscribeFields;
+  const subscribeFields =
+    rawSubFields && typeof rawSubFields === "object"
+      ? normalizeSubscribeFieldConfig(rawSubFields as { showName?: boolean; showEmail?: boolean; showPhone?: boolean })
+      : undefined;
   const designPrefs = parseDesignPrefs((body as Record<string, unknown>).designPrefs);
   const designBrief = String((body as Record<string, unknown>).designBrief ?? "")
     .trim()
@@ -200,6 +208,24 @@ export async function POST(request: Request) {
     }
   }
 
+  if (includeSubscribeForm && isAdminSupabaseConfigured()) {
+    const subRes = await activateSubscribePlugin(
+      supabase,
+      createAdminClient(),
+      project.id,
+      current.team.planId,
+      subscribeFields,
+    );
+    if (!subRes.ok) {
+      try {
+        await supabase.from("projects").delete().eq("id", project.id);
+      } catch {
+        console.error("[projects] could not roll back a failed website");
+      }
+      return NextResponse.json({ error: subRes.code }, { status: quotaErrorStatus(subRes.code) });
+    }
+  }
+
   if (templateSlug) {
     const pkg = requireSystemTemplate(templateSlug);
     const materialized = materializeTemplate(pkg, {
@@ -242,6 +268,18 @@ export async function POST(request: Request) {
     );
     if (hasContactForm && !includeContactForm) {
       await supabase.rpc("enable_plugin", { p_project_id: project.id, p_plugin_id: "contact" });
+    }
+    const hasSubscribeForm = blocks.some(
+      (block) => block && typeof block === "object" && (block as { type?: string }).type === "subscribe-form",
+    );
+    if (hasSubscribeForm && !includeSubscribeForm && isAdminSupabaseConfigured()) {
+      await activateSubscribePlugin(
+        supabase,
+        createAdminClient(),
+        project.id,
+        current.team.planId,
+        subscribeFields,
+      ).catch(() => undefined);
     }
 
     const { error: pageError } = await supabase.from("pages").insert(
@@ -315,6 +353,8 @@ export async function POST(request: Request) {
         email: contact.email ?? "",
         address: contact.address ?? "",
         includeContactForm,
+        includeSubscribeForm,
+        subscribeFields,
       });
       const contactBlock =
         starter.blocks.find(
@@ -323,9 +363,18 @@ export async function POST(request: Request) {
             typeof block === "object" &&
             (block as { type?: string }).type === "contact-form",
         ) ?? null;
+      const subscribeBlock =
+        starter.blocks.find(
+          (block) =>
+            block &&
+            typeof block === "object" &&
+            (block as { type?: string }).type === "subscribe-form",
+        ) ?? null;
       pages = applyWizardDesignToPages(materialized.pages, decision, {
         includeContactForm,
         contactBlock: contactBlock as Block | null,
+        includeSubscribeForm,
+        subscribeBlock: subscribeBlock as Block | null,
       });
     } catch (error) {
       console.error("[projects] could not build the AI website", error);
@@ -462,6 +511,8 @@ export async function POST(request: Request) {
         email: contact.email ?? "",
         address: contact.address ?? "",
         includeContactForm,
+        includeSubscribeForm,
+        subscribeFields,
       });
       const { error: fallbackError } = await supabase.from("pages").insert({
         project_id: project.id,
@@ -538,6 +589,8 @@ export async function POST(request: Request) {
     email: contact.email ?? "",
     address: contact.address ?? "",
     includeContactForm,
+    includeSubscribeForm,
+    subscribeFields,
   });
 
   const { data: insertedPage, error: pageError } = await supabase

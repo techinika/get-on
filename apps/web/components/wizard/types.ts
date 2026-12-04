@@ -22,6 +22,8 @@ export type WizardState = {
   templateSlug: string | null;
   contact: { phone: string; email: string; address: string };
   includeContactForm: boolean;
+  includeSubscribeForm: boolean;
+  subscribeFields: { showName: boolean; showEmail: boolean; showPhone: boolean };
   logoData: string | null;
   logoError: string | null;
   designPrefs: DesignPrefs;
@@ -45,6 +47,8 @@ export const DEFAULT_STATE: WizardState = {
   templateSlug: null,
   contact: { phone: "", email: "", address: "" },
   includeContactForm: true,
+  includeSubscribeForm: false,
+  subscribeFields: { showName: false, showEmail: true, showPhone: false },
   logoData: null,
   logoError: null,
   designPrefs: EMPTY_DESIGN_PREFS,

@@ -91,6 +91,7 @@ const KINDS: EmailCatalogueEntry[] = [
   { kind: "billing_refund", stream: "billing" },
   { kind: "billing_grant", stream: "billing" },
   { kind: "marketing_campaign", stream: "marketing", requiresMarketingConsent: true },
+  { kind: "subscriber_campaign", stream: "marketing" },
 ];
 
 export const EMAIL_CATALOGUE: Record<string, EmailCatalogueEntry> = Object.fromEntries(
@@ -531,6 +532,36 @@ export function marketingCampaignEmail(input: {
       footer,
     }),
     text: textParts.join("\n\n"),
+  };
+}
+
+export function subscriberCampaignEmail(input: {
+  businessName: string;
+  subject: string;
+  preheader?: string;
+  bodyHtml: string;
+  bodyText: string;
+  unsubscribeUrl?: string;
+  physicalAddress?: string | null;
+}) {
+  const unsub = input.unsubscribeUrl ? safeUrl(input.unsubscribeUrl) : null;
+  const address = (input.physicalAddress ?? "").trim();
+  const addressHtml = address ? `<p style="margin:0 0 8px;">${escapeHtml(address)}</p>` : "";
+  const unsubHtml = unsub
+    ? `<p style="margin:0;">Sent by ${escapeHtml(input.businessName)}. <a href="${escapeHtml(unsub)}" style="color:#0B6B4F;">Unsubscribe</a></p>`
+    : `<p style="margin:0;">Sent by ${escapeHtml(input.businessName)}.</p>`;
+  const footer = `${addressHtml}${unsubHtml}`;
+  const footerText = [address, unsub ? `Unsubscribe: ${unsub}` : ""].filter(Boolean).join("\n");
+
+  return {
+    subject: safeHeader(input.subject),
+    html: emailLayout({
+      title: input.subject,
+      preheader: input.preheader ?? "",
+      body: input.bodyHtml,
+      footer,
+    }),
+    text: `${input.bodyText}${footerText ? `\n\n---\n${footerText}` : ""}`,
   };
 }
 

@@ -19,6 +19,10 @@ export function StepContact({
   onLogoError,
   includeContactForm,
   onIncludeContactFormChange,
+  includeSubscribeForm,
+  onIncludeSubscribeFormChange,
+  subscribeFields,
+  onSubscribeFieldsChange,
 }: {
   contact: { phone: string; email: string; address: string };
   onContactChange: (contact: { phone: string; email: string; address: string }) => void;
@@ -28,7 +32,12 @@ export function StepContact({
   onLogoError: (error: string | null) => void;
   includeContactForm: boolean;
   onIncludeContactFormChange: (value: boolean) => void;
+  includeSubscribeForm: boolean;
+  onIncludeSubscribeFormChange: (value: boolean) => void;
+  subscribeFields: { showName: boolean; showEmail: boolean; showPhone: boolean };
+  onSubscribeFieldsChange: (fields: { showName: boolean; showEmail: boolean; showPhone: boolean }) => void;
 }) {
+  const [subFieldError, setSubFieldError] = React.useState<string | null>(null);
   const changeInputRef = React.useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = React.useState(false);
 
@@ -174,13 +183,73 @@ export function StepContact({
         ) : null}
       </div>
 
-      <div className="mt-6 rounded-info border border-border p-4">
-        <Switch
-          checked={includeContactForm}
-          onCheckedChange={onIncludeContactFormChange}
-          label="Add a contact form to my homepage"
-          description="Visitors can send you messages. You will get an email each time."
-        />
+      <div className="mt-6 space-y-4">
+        <div className="rounded-info border border-border p-4">
+          <Switch
+            checked={includeContactForm}
+            onCheckedChange={onIncludeContactFormChange}
+            label="Add a contact form to my homepage"
+            description="Visitors can send you messages. You will get an email each time."
+          />
+        </div>
+
+        <div className="rounded-info border border-border p-4">
+          <Switch
+            checked={includeSubscribeForm}
+            onCheckedChange={(checked) => {
+              setSubFieldError(null);
+              onIncludeSubscribeFormChange(checked);
+            }}
+            label="Add a subscription form to my homepage"
+            description="Collect visitors for updates and send campaigns from your dashboard."
+          />
+          {includeSubscribeForm ? (
+            <div className="mt-4 border-t border-border pt-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-text-muted">
+                Subscriber details to ask for
+              </p>
+              <div className="mt-2.5 flex flex-wrap gap-3">
+                {(
+                  [
+                    ["showName", "Name"],
+                    ["showEmail", "Email"],
+                    ["showPhone", "Phone"],
+                  ] as const
+                ).map(([key, label]) => {
+                  const checked = subscribeFields[key];
+                  return (
+                    <label
+                      key={key}
+                      className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border px-3 py-1.5 text-sm font-medium text-text hover:bg-surface-muted"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(event) => {
+                          const next = {
+                            ...subscribeFields,
+                            [key]: event.target.checked,
+                          };
+                          if (!next.showName && !next.showEmail && !next.showPhone) {
+                            setSubFieldError("Pick at least one field for subscribers to fill out.");
+                            return;
+                          }
+                          setSubFieldError(null);
+                          onSubscribeFieldsChange(next);
+                        }}
+                        className="h-4 w-4 accent-primary"
+                      />
+                      <span>{label}</span>
+                    </label>
+                  );
+                })}
+              </div>
+              {subFieldError ? (
+                <p className="mt-2 text-xs text-danger-text">{subFieldError}</p>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
       </div>
     </div>
   );

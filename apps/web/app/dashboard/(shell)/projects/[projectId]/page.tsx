@@ -17,6 +17,7 @@ import { primaryAddress, readPublishConfig } from "@/lib/publishing/config";
 import { siteStateOf } from "@/lib/publishing/status";
 import { friendlyError } from "@/lib/errors";
 import { collectContentBlocks, countSampleBlocks } from "@get-on/blocks";
+import { extractSubscribeData, isSubscribePluginEnabled } from "@/lib/subscribe/store";
 
 type Params = {
   params: Promise<{ projectId: string }>;
@@ -136,6 +137,10 @@ export default async function OverviewPage({ params, searchParams }: Params) {
     ? collectContentBlocks(homepage.blocks).length > 0
     : false;
   const contactEnabled = contactInstall?.state === "active";
+  const subscribeEnabled = await isSubscribePluginEnabled(supabase, projectId, project.settings);
+  const activeSubscriberCount = extractSubscribeData(project.settings).subscribers.filter(
+    (s) => s.status === "active",
+  ).length;
   const contactFormCount = pageRows.reduce(
     (total, page) =>
       total +
@@ -266,6 +271,21 @@ export default async function OverviewPage({ params, searchParams }: Params) {
                 className="mt-2 inline-flex text-sm font-semibold text-primary hover:underline"
               >
                 Open messages
+              </Link>
+            </AppCard>
+          ) : null}
+
+          {subscribeEnabled ? (
+            <AppCard className="p-4">
+              <p className="text-sm text-text-muted">Subscribers</p>
+              <p className="text-stat-number text-text">
+                {activeSubscriberCount === 1 ? "1 active" : `${activeSubscriberCount} active`}
+              </p>
+              <Link
+                href={`/dashboard/projects/${project.id}/subscribers`}
+                className="mt-2 inline-flex text-sm font-semibold text-primary hover:underline"
+              >
+                Manage subscribers
               </Link>
             </AppCard>
           ) : null}

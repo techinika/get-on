@@ -23,6 +23,7 @@ import type { RenderImage } from "@get-on/renderer";
 import { cn } from "@/lib/utils";
 import { selectPageDiagnostics, useEditorStore, type Device, type Zoom } from "@/lib/editor/v5-store";
 import { generateEditorPage, savePageContent, type EditorMediaItem } from "./actions";
+import type { SubscribeSettings } from "@/lib/subscribe/types";
 import { EditorCanvas, type CanvasBusiness } from "./canvas";
 import { LeftPanel } from "./left-panel";
 import { Inspector } from "./inspector";
@@ -53,6 +54,8 @@ export function EditorShell({
   nav,
   protect,
   path,
+  activePlugins = [],
+  subscribeDefaults,
 }: {
   projectId: string;
   pageId: string;
@@ -66,6 +69,8 @@ export function EditorShell({
   media: Array<[string, RenderImage]>;
   nav: { label: string; href: string; pageId: string }[];
   protect: boolean;
+  activePlugins?: string[];
+  subscribeDefaults?: SubscribeSettings;
 }) {
   const router = useRouter();
   const content = useEditorStore((state) => state.content);
@@ -431,7 +436,7 @@ export function EditorShell({
 
       <div className="flex min-h-0 flex-1 gap-3 overflow-hidden">
         <div className="flex min-w-0 flex-1 overflow-hidden rounded-card border border-border bg-surface">
-          <LeftPanel projectId={projectId} />
+          <LeftPanel projectId={projectId} activePlugins={activePlugins} subscribeDefaults={subscribeDefaults} />
           <div className="flex min-w-0 flex-1 flex-col">
             <div className="flex min-h-12 flex-wrap items-center gap-2 border-b border-border px-2">
               <div className="flex h-9 items-center rounded-input border border-border p-0.5">
@@ -505,6 +510,8 @@ export function EditorShell({
               media={mediaState}
               nav={navState}
               protect={protect}
+              activePlugins={activePlugins}
+              subscribeDefaults={subscribeDefaults}
               reportHref={`/report-site?host=${encodeURIComponent(businessState.name)}`}
               onSelectChrome={handleSelectChrome}
             />

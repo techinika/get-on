@@ -15,6 +15,7 @@ import {
   LayoutPanelTop,
   List,
   ListChecks,
+  MailPlus,
   MessageSquare,
   Minus,
   MousePointerClick,
@@ -29,6 +30,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { ContentNode, NodeType } from "@get-on/blocks";
+import { SUBSCRIBE_LAYOUT_OPTIONS } from "@/lib/subscribe/types";
 
 export const NODE_ICONS: Record<string, LucideIcon> = {
   page: LayoutPanelTop,
@@ -196,6 +198,7 @@ export type SmartSectionDef = {
   label: string;
   icon: LucideIcon;
   description: string;
+  requiresPlugin?: string;
 };
 
 export const SMART_SECTIONS: SmartSectionDef[] = [
@@ -212,7 +215,19 @@ export const SMART_SECTIONS: SmartSectionDef[] = [
   { kind: "stats", label: "Numbers", icon: ListChecks, description: "A few numbers worth showing." },
   { kind: "steps", label: "Steps", icon: ListChecks, description: "Numbered step-by-step guide." },
   { kind: "contact-form", label: "Contact form", icon: MessageSquare, description: "Let people send a message." },
+  {
+    kind: "subscribe-form",
+    label: "Subscribe form",
+    icon: MailPlus,
+    description: "Collect name, email, or phone subscribers.",
+    requiresPlugin: "subscribe",
+  },
 ];
+
+export type PatternSectionDef = {
+  kind: string;
+  props?: Record<string, unknown>;
+};
 
 export type PatternDef = {
   id: string;
@@ -220,7 +235,16 @@ export type PatternDef = {
   description: string;
   category: string;
   kinds: string[];
+  sections?: PatternSectionDef[];
+  requiresPlugin?: string;
 };
+
+export function isPluginRequirementMet(
+  requiresPlugin: string | undefined,
+  activePlugins: readonly string[],
+): boolean {
+  return !requiresPlugin || activePlugins.includes(requiresPlugin);
+}
 
 export const PATTERNS: PatternDef[] = [
   {
@@ -229,6 +253,28 @@ export const PATTERNS: PatternDef[] = [
     description: "A clear opening, what you offer, and one ask.",
     category: "Pages",
     kinds: ["hero", "features", "cta"],
+  },
+  {
+    id: "landing-subscribe",
+    label: "Landing page with newsletter signup",
+    description: "Hero showcase, core features, and an inline subscriber bar.",
+    category: "Pages",
+    kinds: ["hero", "features", "subscribe-form"],
+    requiresPlugin: "subscribe",
+    sections: [
+      { kind: "hero" },
+      { kind: "features" },
+      {
+        kind: "subscribe-form",
+        props: {
+          layout: "inline-bar",
+          design: "soft",
+          eyebrow: "Updates",
+          heading: "Get updates from our team",
+          subheading: "New launches, stories, and subscriber-first perks.",
+        },
+      },
+    ],
   },
   {
     id: "about",
@@ -264,6 +310,126 @@ export const PATTERNS: PatternDef[] = [
     description: "Show pictures of your work and how to reach you.",
     category: "Sections",
     kinds: ["hero", "gallery", "cta"],
+  },
+  {
+    id: "subscribe-inline-bar",
+    label: "Inline newsletter bar",
+    description: "Clean horizontal bar with soft tint and quick signup.",
+    category: "Subscribe",
+    kinds: ["subscribe-form"],
+    requiresPlugin: "subscribe",
+    sections: [
+      {
+        kind: "subscribe-form",
+        props: {
+          layout: "inline-bar",
+          design: "soft",
+          eyebrow: "Stay updated",
+          heading: "Join our newsletter",
+          subheading: "Weekly stories, helpful resources, and new releases.",
+          showName: false,
+          showEmail: true,
+          showPhone: false,
+          submitLabel: "Subscribe",
+        },
+      },
+    ],
+  },
+  {
+    id: "subscribe-split-card",
+    label: "Split feature signup",
+    description: "Structured 2-column layout with framed border for name & email.",
+    category: "Subscribe",
+    kinds: ["subscribe-form"],
+    requiresPlugin: "subscribe",
+    sections: [
+      {
+        kind: "subscribe-form",
+        props: {
+          layout: "split-card",
+          design: "outline",
+          eyebrow: "Community",
+          heading: "Get updates straight from us",
+          subheading: "Be first to hear about openings, releases, and seasonal specials.",
+          showName: true,
+          showEmail: true,
+          showPhone: false,
+          submitLabel: "Join the list",
+        },
+      },
+    ],
+  },
+  {
+    id: "subscribe-centered-dark",
+    label: "Dark VIP waitlist banner",
+    description: "High-contrast centered banner collecting name, email, and phone.",
+    category: "Subscribe",
+    kinds: ["subscribe-form"],
+    requiresPlugin: "subscribe",
+    sections: [
+      {
+        kind: "subscribe-form",
+        props: {
+          layout: "centered-banner",
+          design: "dark",
+          eyebrow: "VIP Access",
+          heading: "Join our insider list",
+          subheading: "Early access to drops, private invitations, and subscriber perks.",
+          showName: true,
+          showEmail: true,
+          showPhone: true,
+          submitLabel: "Count me in",
+        },
+      },
+    ],
+  },
+  {
+    id: "subscribe-sms-club",
+    label: "Phone alerts signup",
+    description: "Brand-accented stacked form tailored for SMS or phone lists.",
+    category: "Subscribe",
+    kinds: ["subscribe-form"],
+    requiresPlugin: "subscribe",
+    sections: [
+      {
+        kind: "subscribe-form",
+        props: {
+          layout: "stacked",
+          design: "accent",
+          eyebrow: "Text alerts",
+          heading: "Get timely updates by phone",
+          subheading: "Drop your name and mobile number for same-day news and perks.",
+          showName: true,
+          showEmail: false,
+          showPhone: true,
+          submitLabel: "Send me alerts",
+        },
+      },
+    ],
+  },
+  {
+    id: "subscribe-minimal-strip",
+    label: "Minimal footer signup strip",
+    description: "Architectural hairline strip ideal right above your footer.",
+    category: "Subscribe",
+    kinds: ["subscribe-form"],
+    requiresPlugin: "subscribe",
+    sections: [
+      {
+        kind: "subscribe-form",
+        props: {
+          layout: "minimal-strip",
+          design: "surface",
+          eyebrow: "",
+          heading: "Stay in the loop",
+          subheading: "Occasional notes when it matters. Unsubscribe anytime.",
+          showName: false,
+          showEmail: true,
+          showPhone: false,
+          submitLabel: "Sign up",
+        },
+      },
+    ],
   },
 ];
 
@@ -351,11 +517,17 @@ export const SMART_PROP_LABELS: Record<string, { label: string; help?: string; m
   submitLabel: { label: "Send button text" },
   placeholder: { label: "Email box hint text" },
   layout: { label: "Layout style" },
+  design: { label: "Visual design" },
   tone: { label: "Color style" },
   expandable: { label: "Let visitors open extra details" },
   showName: { label: "Ask for visitor's name" },
+  showEmail: { label: "Ask for email address" },
   showPhone: { label: "Ask for phone number" },
   phoneRequired: { label: "Require phone number" },
+  namePlaceholder: { label: "Name field hint" },
+  emailPlaceholder: { label: "Email field hint" },
+  phonePlaceholder: { label: "Phone field hint" },
+  successMessage: { label: "Confirmation message" },
 };
 
 export const SMART_LAYOUT_OPTIONS: Record<string, { value: string; label: string }[]> = {
@@ -424,6 +596,10 @@ export const SMART_LAYOUT_OPTIONS: Record<string, { value: string; label: string
     { value: "three-col", label: "Three columns" },
     { value: "rows", label: "Clean grid" },
   ],
+  "subscribe-form": SUBSCRIBE_LAYOUT_OPTIONS.map((item) => ({
+    value: item.value,
+    label: item.label,
+  })),
 };
 
 export type SmartSubLayer = {
@@ -825,6 +1001,57 @@ export function getSmartSubLayers(node: ContentNode): SmartSubLayer[] {
       fieldKey: "showName",
       icon: Layers,
       children: formFields,
+    });
+  }
+
+  if (kind === "subscribe-form") {
+    const subFields: SmartSubLayer[] = [];
+    const showName = Boolean(props.showName);
+    const showPhone = Boolean(props.showPhone);
+    const showEmail =
+      typeof props.showEmail === "boolean" ? props.showEmail || (!showName && !showPhone) : true;
+    if (showName) {
+      subFields.push({
+        id: `${node.id}::sub-name`,
+        label: "Name field",
+        partKey: "items",
+        fieldKey: "showName",
+        icon: Text,
+      });
+    }
+    if (showEmail) {
+      subFields.push({
+        id: `${node.id}::sub-email`,
+        label: "Email field",
+        partKey: "items",
+        fieldKey: "showEmail",
+        icon: Text,
+      });
+    }
+    if (showPhone) {
+      subFields.push({
+        id: `${node.id}::sub-phone`,
+        label: "Phone field",
+        partKey: "items",
+        fieldKey: "showPhone",
+        icon: Text,
+      });
+    }
+    subFields.push({
+      id: `${node.id}::sub-submit`,
+      label: "Subscribe button",
+      preview: trimPreview(props.submitLabel ?? props.buttonLabel ?? "Subscribe"),
+      partKey: "items",
+      fieldKey: "submitLabel",
+      icon: MousePointerClick,
+    });
+    layers.push({
+      id: `${node.id}::subscribe-fields`,
+      label: "Subscriber fields",
+      partKey: "items",
+      fieldKey: "showEmail",
+      icon: MailPlus,
+      children: subFields,
     });
   }
 

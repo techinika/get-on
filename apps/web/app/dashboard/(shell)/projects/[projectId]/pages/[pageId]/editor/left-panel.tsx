@@ -39,10 +39,12 @@ import {
   PATTERNS,
   SMART_SECTIONS,
   getSmartSubLayers,
+  isPluginRequirementMet,
   nodeLabel,
   nodeTypeLabel,
   type SmartSubLayer,
 } from "@/lib/editor/registry";
+import type { SubscribeSettings } from "@/lib/subscribe/types";
 import {
   getTreeIndex,
   useEditorStore,
@@ -64,7 +66,42 @@ import {
   type SavedPattern,
 } from "./actions";
 
-export const LeftPanel = React.memo(function LeftPanel({ projectId }: { projectId: string }) {
+function buildSmartSectionNode(
+  kind: string,
+  subscribeDefaults?: SubscribeSettings,
+  overrideProps?: Record<string, unknown>,
+): ContentNode {
+  const base = defaultSmartProps(kind);
+  if (kind === "subscribe-form" && subscribeDefaults) {
+    return createNode("smart", {
+      ...base,
+      layout: subscribeDefaults.defaultLayout,
+      design: subscribeDefaults.defaultDesign,
+      showName: subscribeDefaults.showName,
+      showEmail: subscribeDefaults.showEmail,
+      showPhone: subscribeDefaults.showPhone,
+      submitLabel: subscribeDefaults.submitLabel,
+      successMessage: subscribeDefaults.successMessage,
+      ...(overrideProps ?? {}),
+      kind: "subscribe-form",
+    });
+  }
+  return createNode("smart", {
+    ...base,
+    ...(overrideProps ?? {}),
+    kind,
+  });
+}
+
+export const LeftPanel = React.memo(function LeftPanel({
+  projectId,
+  activePlugins = [],
+  subscribeDefaults,
+}: {
+  projectId: string;
+  activePlugins?: string[];
+  subscribeDefaults?: SubscribeSettings;
+}) {
   const tab = useEditorStore((state) => state.leftTab);
   const setTab = useEditorStore((state) => state.setLeftTab);
   const open = useEditorStore((state) => state.leftOpen);
@@ -144,9 +181,9 @@ export const LeftPanel = React.memo(function LeftPanel({ projectId }: { projectI
         </button>
       </div>
       {tab === "add" ? (
-        <AddTab projectId={projectId} />
+        <AddTab projectId={projectId} activePlugins={activePlugins} subscribeDefaults={subscribeDefaults} />
       ) : tab === "patterns" ? (
-        <PatternsTab />
+        <PatternsTab activePlugins={activePlugins} subscribeDefaults={subscribeDefaults} />
       ) : (
         <LayersTab rootId={rootId} count={count} />
       )}
@@ -154,9 +191,17 @@ export const LeftPanel = React.memo(function LeftPanel({ projectId }: { projectI
   );
 });
 
-const AddTab = React.memo(function AddTab({ projectId }: { projectId: string }) {
+const AddTab = React.memo(function AddTab({
+  projectId,
+  activePlugins,
+  subscribeDefaults,
+}: {
+  projectId: string;
+  activePlugins: string[];
+  subscribeDefaults?: SubscribeSettings;
+}) {
   const insert = useEditorStore((state) => state.insert);
-  const insertSmart = useEditorStore((state) => state.insertSmart);
+  const insertNodeAt = useEditorStore((state) => state.insertNodeAt);
   const insertNodesAt = useEditorStore((state) => state.insertNodesAt);
   const [query, setQuery] = React.useState("");
   const [brief, setBrief] = React.useState("");
@@ -189,9 +234,10 @@ const AddTab = React.memo(function AddTab({ projectId }: { projectId: string }) 
   );
   const sections = SMART_SECTIONS.filter(
     (item) =>
-      !needle ||
-      item.label.toLowerCase().includes(needle) ||
-      item.description.toLowerCase().includes(needle),
+      isPluginRequirementMet(item.requiresPlugin, activePlugins) &&
+      (!needle ||
+        item.label.toLowerCase().includes(needle) ||
+        item.description.toLowerCase().includes(needle)),
   );
 
   return (
@@ -272,7 +318,7 @@ const AddTab = React.memo(function AddTab({ projectId }: { projectId: string }) 
                 <button
                   key={item.kind}
                   type="button"
-                  onClick={() => insertSmart(item.kind)}
+                  onClick={() => insertNodeAt(buildSmartSectionNode(item.kind, subscribeDefaults))}
                   className="flex w-full items-center gap-3 rounded-input border border-border bg-surface p-2 text-left hover:border-primary hover:shadow-card"
                 >
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-input bg-surface-muted text-primary">
@@ -292,7 +338,13 @@ const AddTab = React.memo(function AddTab({ projectId }: { projectId: string }) 
   );
 });
 
-const PatternsTab = React.memo(function PatternsTab() {
+const PatternsTab = React.memo(function PatternsTab({
+  activePlugins,
+  subscribeDefaults,
+}: {
+  activePlugins: string[];
+  subscribeDefaults?: SubscribeSettings;
+}) {
   const insertNodesAt = useEditorStore((state) => state.insertNodesAt);
   const selected = useSelectedNode();
   const [category, setCategory] = React.useState("All");
@@ -308,8 +360,9 @@ const PatternsTab = React.memo(function PatternsTab() {
   const [selectedTemplate, setSelectedTemplate] = React.useState<EditorTemplateItem | null>(null);
   const [templatePages, setTemplatePages] = React.useState<EditorTemplatePage[]>([]);
   const [templateError, setTemplateError] = React.useState<string | null>(null);
-  const categories = ["All", ...Array.from(new Set(PATTERNS.map((item) => item.category)))];
-  const patterns = PATTERNS.filter((item) => category === "All" || item.category === category);
+  const allowedPatterns = PATTERNS.filter((item) => isPluginRequirementMet(item.requiresPlugin, activePlugins));
+  const categories = ["All", ...Array.from(new Set(allowedPatterns.map((item) => item.category)))];
+  const patterns = allowedPatterns.filter((item) => category === "All" || item.category === category);
   const canSave = Boolean(selected && selected.type !== "page");
 
   React.useEffect(() => {
@@ -487,9 +540,15 @@ const PatternsTab = React.memo(function PatternsTab() {
             <button
               key={pattern.id}
               type="button"
-              onClick={() =>
-                insertNodesAt(pattern.kinds.map((kind) => createNode("smart", defaultSmartProps(kind))))
-              }
+              onClick={() => {
+                const defs: Array<{ kind: string; props?: Record<string, unknown> }> =
+                  pattern.sections ?? pattern.kinds.map((kind) => ({ kind }));
+                insertNodesAt(
+                  defs.map((section) =>
+                    buildSmartSectionNode(section.kind, subscribeDefaults, section.props),
+                  ),
+                );
+              }}
               className="block w-full rounded-card border border-border bg-surface p-2 text-left hover:border-primary hover:shadow-card"
             >
               <span className="flex h-24 flex-col gap-1 overflow-hidden rounded-input bg-surface-muted p-2">
@@ -498,7 +557,11 @@ const PatternsTab = React.memo(function PatternsTab() {
                     key={`${pattern.id}-${kind}-${index}`}
                     className={cn(
                       "block rounded-sm",
-                      kind === "hero" ? "h-8 bg-primary/30" : kind === "cta" ? "h-4 bg-accent/40" : "h-3 bg-border",
+                      kind === "hero"
+                        ? "h-8 bg-primary/30"
+                        : kind === "cta" || kind === "subscribe-form"
+                          ? "h-4 bg-accent/40"
+                          : "h-3 bg-border",
                     )}
                   />
                 ))}
@@ -987,7 +1050,12 @@ const LayerRow = React.memo(function LayerRow({
   const Icon = NODE_ICONS[node.type] ?? Box;
   const isRoot = node.type === "page";
   const kind = String(node.props?.kind ?? "");
-  const canUnpack = node.type === "smart" && kind !== "contact-form" && kind !== "newsletter" && !node.locked;
+  const canUnpack =
+    node.type === "smart" &&
+    kind !== "contact-form" &&
+    kind !== "subscribe-form" &&
+    kind !== "newsletter" &&
+    !node.locked;
 
   const activeDropPos = dropTarget?.targetId === node.id ? dropTarget.position : null;
 

@@ -57,6 +57,12 @@ const CONTACT_ROWS = [
   "We email you when someone writes to you.",
 ];
 
+const SUBSCRIBE_ROWS = [
+  "A Subscribers page appears in your project menu.",
+  "Add customizable subscribe forms (Name, Email, and/or Phone) in the page builder and AI.",
+  "Import or export CSV lists and send rich email campaigns with images and videos.",
+];
+
 function statusOf(plugin: PluginCardData) {
   if (plugin.status === "planned") return { label: "Coming soon", variant: "neutral" as const };
   if (plugin.locked) return { label: "Locked", variant: "draft" as const };
@@ -218,14 +224,14 @@ export function PluginsContent({
                 ) : plugin.state === "active" ? (
                   <>
                     <Link
-                      href={`/dashboard/projects/${projectId}/${plugin.mainRoute ?? ""}`}
+                      href={`/dashboard/projects/${projectId}/${(plugin.mainRoute ?? "").replace(/^\/+/, "")}`}
                       className="inline-flex h-11 items-center rounded-input border-[1.5px] border-border-strong bg-surface px-5 text-base font-semibold text-text hover:bg-surface-muted"
                     >
                       Open
                     </Link>
                     {plugin.settingsRoute ? (
                       <Link
-                        href={`/dashboard/projects/${projectId}/${plugin.settingsRoute}`}
+                        href={`/dashboard/projects/${projectId}/${plugin.settingsRoute.replace(/^\/+/, "")}`}
                         className="inline-flex h-11 items-center rounded-input px-5 text-base font-semibold text-text hover:bg-surface-muted"
                       >
                         Settings
@@ -300,7 +306,12 @@ export function PluginsContent({
         }
       >
         <ul className="flex flex-col gap-3">
-          {(enableTarget?.id === "contact" ? CONTACT_ROWS : ["This feature appears in your project menu."]).map((row) => (
+          {(enableTarget?.id === "contact"
+            ? CONTACT_ROWS
+            : enableTarget?.id === "subscribe"
+              ? SUBSCRIBE_ROWS
+              : ["This feature appears in your project menu."]
+          ).map((row) => (
             <li key={row} className="flex gap-2.5 text-[15px] text-text">
               <CheckCircle2 size={18} strokeWidth={1.75} aria-hidden className="mt-0.5 shrink-0 text-success" />
               <span>{row}</span>
@@ -341,11 +352,19 @@ export function PluginsContent({
           </>
         }
       >
-        <ul className="flex flex-col gap-3 text-[15px] text-text">
-          <li>Forms disappear from your live website the next time you publish.</li>
-          <li>Your messages are kept. They come back if you turn it on again.</li>
-          <li>The Messages page is hidden.</li>
-        </ul>
+        {disableTarget?.id === "subscribe" ? (
+          <ul className="flex flex-col gap-3 text-[15px] text-text">
+            <li>Subscribe forms will be hidden on your live website the next time you publish.</li>
+            <li>Your subscriber list and campaign history are kept safely if you turn it on again.</li>
+            <li>The Subscribers page is hidden from your menu.</li>
+          </ul>
+        ) : (
+          <ul className="flex flex-col gap-3 text-[15px] text-text">
+            <li>Forms disappear from your live website the next time you publish.</li>
+            <li>Your messages are kept. They come back if you turn it on again.</li>
+            <li>The Messages page is hidden.</li>
+          </ul>
+        )}
       </Dialog>
     </AppPage>
   );

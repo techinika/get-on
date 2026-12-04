@@ -349,3 +349,95 @@ export function ContactFormClient({
     </form>
   );
 }
+
+export function SubscribeFormClient({
+  showName,
+  showEmail,
+  showPhone,
+  layout,
+  design,
+  submitLabel,
+  successMessage,
+  namePlaceholder = "Your name",
+  emailPlaceholder = "you@example.com",
+  phonePlaceholder = "+1 555 000 0000",
+}: {
+  showName: boolean;
+  showEmail: boolean;
+  showPhone: boolean;
+  layout: string;
+  design: string;
+  submitLabel: string;
+  successMessage: string;
+  namePlaceholder?: string;
+  emailPlaceholder?: string;
+  phonePlaceholder?: string;
+}) {
+  const [submitted, setSubmitted] = React.useState(false);
+  const effectiveEmail = showEmail || (!showName && !showPhone);
+
+  return (
+    <form
+      className="gs-subscribe-form"
+      data-gs-layout={layout}
+      data-gs-design={design}
+      onSubmit={(e) => {
+        e.preventDefault();
+        setSubmitted(true);
+      }}
+    >
+      <div className="gs-subscribe-fields">
+        {showName ? (
+          <div className="gs-field">
+            <label>Name</label>
+            <input
+              className="gs-input"
+              type="text"
+              name="name"
+              placeholder={namePlaceholder}
+              required
+              onChange={() => submitted && setSubmitted(false)}
+            />
+          </div>
+        ) : null}
+        {effectiveEmail ? (
+          <div className="gs-field">
+            <label>Email</label>
+            <input
+              className="gs-input"
+              type="email"
+              name="email"
+              placeholder={emailPlaceholder}
+              required
+              onChange={() => submitted && setSubmitted(false)}
+            />
+          </div>
+        ) : null}
+        {showPhone ? (
+          <div className="gs-field">
+            <label>Phone</label>
+            <input
+              className="gs-input"
+              type="tel"
+              name="phone"
+              placeholder={phonePlaceholder}
+              required
+              onChange={() => submitted && setSubmitted(false)}
+            />
+          </div>
+        ) : null}
+        <div className="gs-subscribe-submit">
+          <button type="submit" className="gs-btn">
+            {submitLabel}
+          </button>
+        </div>
+      </div>
+      {submitted ? (
+        <p className="gs-form-status" role="status">
+          {successMessage || "You're subscribed! Thanks for joining."} (preview)
+        </p>
+      ) : null}
+    </form>
+  );
+}
+

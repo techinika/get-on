@@ -26,6 +26,8 @@ export type ShellProject = {
   updatedAt?: string | null;
   /** True when the Contact plugin is on for this website. */
   contactEnabled?: boolean;
+  /** True when the Subscriptions plugin is on for this website. */
+  subscribeEnabled?: boolean;
   /** New contact messages waiting for the team. */
   unreadMessages?: number;
   /** The homepage page id, used for the quick preview link. */
