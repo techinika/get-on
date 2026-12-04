@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { AppPage } from "@/components/app/app-page";
 import { PageHeader } from "@/components/app/page-header";
@@ -5,6 +6,10 @@ import { TemplateGallery } from "@/components/templates/template-gallery";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentTeam, planLimits } from "@/lib/team";
 import { templatesForPlan } from "@/lib/templates/catalog";
+
+export const metadata: Metadata = {
+  title: "Templates",
+};
 
 export default async function TemplatesPage() {
   const current = await getCurrentTeam();

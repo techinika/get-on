@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { Check, Info, Minus, ReceiptText, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -23,6 +24,10 @@ import {
   invoiceIsOpen,
 } from "@/lib/billing/service";
 import { getShellData } from "@/lib/dashboard";
+
+export const metadata: Metadata = {
+  title: "Plan & Billing",
+};
 import { PLAN_BY_ID } from "@/lib/plans";
 import { COMPARE_ROWS, PLAN_COPY } from "@/lib/plan-copy";
 import { cn } from "@/lib/utils";

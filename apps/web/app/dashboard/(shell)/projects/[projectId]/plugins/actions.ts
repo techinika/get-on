@@ -353,6 +353,7 @@ export async function sendTestAutoreply(projectId: string): Promise<PluginResult
       subject: `[Test] ${rendered.subject}`,
       text: rendered.text,
       html: rendered.html,
+      fromName: project?.name ?? "your business",
     },
   });
   return result.ok ? { ok: true } : { ok: false, error: "UNKNOWN" };

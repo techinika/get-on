@@ -314,7 +314,9 @@ export function PagesList({ project, teamName, planName, pageLimit, pages }: Pag
 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <span className="truncate text-[15px] font-semibold">{page.title}</span>
+                      <span className="truncate text-[15px] font-semibold">
+                        {page.title?.trim() || "Untitled page"}
+                      </span>
                       {page.is_homepage ? (
                         <Badge variant="primary" className="shrink-0 gap-1">
                           <House size={12} strokeWidth={1.75} aria-hidden />

@@ -214,6 +214,26 @@ export function SubscribeSettings({
             </SettingsSection>
 
             <SettingsSection
+              title="Email sender name"
+              description="The display name shown in subscribers' inboxes when you send campaigns."
+            >
+              <Label htmlFor="sub-from-name" optional>
+                From name
+              </Label>
+              <Input
+                id="sub-from-name"
+                className="mt-1.5"
+                maxLength={80}
+                value={settings.fromName}
+                onChange={(e) => update({ fromName: e.target.value })}
+                placeholder={projectName}
+              />
+              <p className="mt-1.5 text-xs text-text-muted">
+                Leave blank to send campaigns using your website name ({projectName}).
+              </p>
+            </SettingsSection>
+
+            <SettingsSection
               title="Subscribe forms on your website"
               description="Pages that currently contain a subscribe form section."
             >

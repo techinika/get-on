@@ -7,11 +7,29 @@ export type EmailMessage = {
   text: string;
   html: string;
   replyTo?: string;
+  fromName?: string;
   kind: string;
   stream?: EmailStream;
   relatedType?: string;
   relatedId?: string;
 };
+
+export function sanitizeFromName(raw?: string | null, maxLength = 80): string {
+  if (!raw) return "";
+  return raw
+    .replace(/[\r\n\u0000-\u001F\u007F<>"\\]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLength)
+    .trim();
+}
+
+export function formatFromAddress(address: string, fromName?: string | null): string {
+  const cleanName = sanitizeFromName(fromName);
+  if (!cleanName) return address;
+  const display = /[,.;:@()[\]]/.test(cleanName) ? `"${cleanName}"` : cleanName;
+  return `${display} <${address}>`;
+}
 
 export type EmailSendResult = {
   id: string;
@@ -175,7 +193,7 @@ export class ResendSender implements EmailSender {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        from: streamConfig.resendFrom,
+        from: formatFromAddress(streamConfig.resendFrom, message.fromName),
         to: message.to,
         subject: message.subject,
         html: message.html,
@@ -262,12 +280,14 @@ export class ApiWorkerSender implements EmailSender {
     const streamConfig = EMAIL_STREAMS[stream];
     const targetUrl = `${this.workerUrl}/email/send`;
     const workerHost = new URL(targetUrl).host;
+    const cleanFromName = sanitizeFromName(message.fromName);
     const rawBody = JSON.stringify({
       to: message.to,
       subject: message.subject,
       html: message.html,
       text: message.text,
       replyTo: message.replyTo ?? streamConfig.replyTo,
+      ...(cleanFromName ? { fromName: cleanFromName } : {}),
       kind: message.kind,
       stream,
     });
@@ -388,8 +408,13 @@ export function emailLayout(input: {
   body: string;
   footer?: string;
   reason?: string;
+  brandName?: string;
 }): string {
   const appUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://get-on.tech").replace(/\/$/, "");
+  const cleanBrand = sanitizeFromName(input.brandName);
+  const headerHtml = cleanBrand
+    ? `<div style="margin-bottom:20px;font-size:15px;font-weight:700;letter-spacing:-0.01em;color:#1F1A17;">${escapeHtml(cleanBrand)}</div>`
+    : `<div style="margin-bottom:20px;"><img src="${escapeHtml(appUrl)}/brand/logo.png" alt="Get-On" height="28" style="display:block;border:0;height:28px;" /></div>`;
   const footerHtml = input.footer
     ? `<div style="margin-top:24px;padding-top:16px;border-top:1px solid #E8DFD0;color:#6D635B;font-size:12px;line-height:18px;">${input.footer}</div>`
     : input.reason
@@ -409,9 +434,7 @@ export function emailLayout(input: {
 <tr><td align="center">
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#FFFFFF;border:1px solid #E8DFD0;border-radius:12px;padding:32px;">
 <tr><td>
-<div style="margin-bottom:20px;">
-<img src="${escapeHtml(appUrl)}/brand/logo.png" alt="Get-On" height="28" style="display:block;border:0;height:28px;" />
-</div>
+${headerHtml}
 <h1 style="margin:0 0 16px;font-size:20px;line-height:28px;color:#1F1A17;">${escapeHtml(input.title)}</h1>
 <div style="font-size:15px;line-height:24px;color:#1F1A17;">${input.body}</div>
 ${footerHtml}
@@ -560,6 +583,7 @@ export function subscriberCampaignEmail(input: {
       preheader: input.preheader ?? "",
       body: input.bodyHtml,
       footer,
+      brandName: input.businessName,
     }),
     text: `${input.bodyText}${footerText ? `\n\n---\n${footerText}` : ""}`,
   };
@@ -665,12 +689,14 @@ export function contactAutoreplyEmail(input: {
   body: string;
 }) {
   const greeting = input.visitorName ? `Hi ${input.visitorName},` : "Hello,";
+  const subject = safeHeader(input.subject || `Thanks for contacting ${input.businessName}`);
   return {
-    subject: safeHeader(input.subject || `Thanks for contacting ${input.businessName}`),
+    subject,
     html: emailLayout({
-      title: input.businessName,
+      title: subject,
       preheader: input.body.slice(0, 120),
       body: `<p>${escapeHtml(greeting)}</p><p>${escapeHtml(input.body)}</p>`,
+      brandName: input.businessName,
     }),
     text: `${greeting}\n\n${input.body}\n\n— ${input.businessName}`,
   };

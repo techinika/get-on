@@ -7,11 +7,14 @@ import {
   describeEmailKind,
   emailLayout,
   findBannedWords,
+  formatFromAddress,
   gradeLevel,
   lintEmailCopy,
   marketingCampaignEmail,
   resetTransportCache,
+  sanitizeFromName,
   streamForKind,
+  subscriberCampaignEmail,
   transportForMessage,
   type EmailMessage,
   type EmailStream,
@@ -280,5 +283,62 @@ describe("ApiWorkerSender", () => {
       sig: headers["x-gs-sig"]!,
     });
     expect(verified).toBe(true);
+  });
+
+  it("formats and sanitizes fromName for Resend and ApiWorker without allowing header injection", async () => {
+    expect(sanitizeFromName("  Acme\r\nBcc: evil@attacker.test <script> \"Co\"  ")).toBe(
+      "Acme Bcc: evil@attacker.test script Co",
+    );
+    expect(formatFromAddress("no-reply@mail.get-on.tech", "")).toBe("no-reply@mail.get-on.tech");
+    expect(formatFromAddress("no-reply@mail.get-on.tech", "Kiprop Bakery")).toBe(
+      "Kiprop Bakery <no-reply@mail.get-on.tech>",
+    );
+    expect(formatFromAddress("no-reply@mail.get-on.tech", "Kiprop, Co.")).toBe(
+      '"Kiprop, Co." <no-reply@mail.get-on.tech>',
+    );
+
+    process.env.RESEND_API_KEY = "re_test";
+    const resendFetch = vi.fn(async () =>
+      new Response(JSON.stringify({ id: "re_from_1" }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", resendFetch);
+    await new ResendSender({ baseUrl: "https://api.resend.test" }).send({
+      ...messageFor("marketing"),
+      kind: "subscriber_campaign",
+      fromName: "Kiprop\r\nBakery",
+    });
+    const [, resendInit] = resendFetch.mock.calls[0] as unknown as [string, RequestInit];
+    const resendBody = JSON.parse(String(resendInit.body ?? "")) as Record<string, unknown>;
+    expect(resendBody.from).toBe("Kiprop Bakery <no-reply@mail.get-on.tech>");
+
+    const { ApiWorkerSender } = await import("@get-on/email");
+    const workerFetch = vi.fn(async () =>
+      new Response(JSON.stringify({ id: "worker_from_1" }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", workerFetch);
+    await new ApiWorkerSender({
+      workerUrl: "https://api.get-on.tech",
+      sharedSecret: "worker-secret-123",
+    }).send({
+      ...messageFor("marketing"),
+      kind: "subscriber_campaign",
+      fromName: "Kiprop Bakery",
+    });
+    const [, workerInit] = workerFetch.mock.calls[0] as unknown as [string, RequestInit];
+    const workerBody = JSON.parse(String(workerInit.body ?? "")) as Record<string, unknown>;
+    expect(workerBody.fromName).toBe("Kiprop Bakery");
+  });
+
+  it("renders the business brand name header in subscriberCampaignEmail instead of the Get-On logo", () => {
+    const email = subscriberCampaignEmail({
+      businessName: "Kiprop Bakery",
+      subject: "Fresh loaves today",
+      preheader: "Warm sourdough out now.",
+      bodyHtml: "<p>Come visit us before 5 PM.</p>",
+      bodyText: "Come visit us before 5 PM.",
+      unsubscribeUrl: "https://get-on.tech/api/public/unsubscribe?t=abc",
+    });
+    expect(email.html).toContain("Kiprop Bakery");
+    expect(email.html).not.toContain("/brand/logo.png");
   });
 });

@@ -336,13 +336,15 @@ export async function sendSubscribeCampaignAction(
   const loaded = await loadSubscribeStore(allowed.admin, projectId);
   if (!loaded) return { ok: false, error: "Website not found." };
 
+  const senderName = loaded.store.settings.fromName.trim() || loaded.projectName;
+
   if (input.testEmail !== undefined) {
     const testTo = normalizeEmailValue(input.testEmail);
     if (!testTo) {
       return { ok: false, error: "Enter a valid test email address." };
     }
     const rendered = subscriberCampaignEmail({
-      businessName: loaded.projectName,
+      businessName: senderName,
       subject: `[Test] ${subject}`,
       preheader,
       bodyHtml: compiled.html,
@@ -355,6 +357,7 @@ export async function sendSubscribeCampaignAction(
       subject: rendered.subject,
       html: rendered.html,
       text: rendered.text,
+      fromName: senderName,
       replyTo: loaded.businessEmail ?? undefined,
       kind: "subscriber_campaign",
       stream: "marketing",
@@ -397,7 +400,7 @@ export async function sendSubscribeCampaignAction(
         const token = createUnsubscribeToken(projectId, recipient.id);
         const unsubscribeUrl = `${appOrigin}/api/public/unsubscribe?t=${encodeURIComponent(token)}`;
         const rendered = subscriberCampaignEmail({
-          businessName: loaded.projectName,
+          businessName: senderName,
           subject,
           preheader,
           bodyHtml: compiled.html,
@@ -410,6 +413,7 @@ export async function sendSubscribeCampaignAction(
           subject: rendered.subject,
           html: rendered.html,
           text: rendered.text,
+          fromName: senderName,
           replyTo: loaded.businessEmail ?? undefined,
           kind: "subscriber_campaign",
           stream: "marketing",

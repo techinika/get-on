@@ -255,6 +255,7 @@ async function maybeAutoReply(
       subject: rendered.subject,
       text: rendered.text,
       html: rendered.html,
+      fromName: message.projectName,
       replyTo,
     },
   });

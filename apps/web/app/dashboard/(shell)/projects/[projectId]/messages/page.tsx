@@ -1,7 +1,12 @@
+import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { getShellData } from "@/lib/dashboard";
 import { MessagesContent, type MessageItem } from "@/components/project/messages-content";
+
+export const metadata: Metadata = {
+  title: "Messages",
+};
 
 type Props = { params: Promise<{ projectId: string }> };
 

@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { Sparkles } from "lucide-react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -14,6 +15,10 @@ import { loadTeamBalance } from "@/lib/ai/settings";
 import { PLAN_BY_ID } from "@/lib/plans";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { cn } from "@/lib/utils";
+
+export const metadata: Metadata = {
+  title: "AI Credits",
+};
 
 const KIND_LABELS: Record<string, string> = {
   monthly: "Monthly credits",

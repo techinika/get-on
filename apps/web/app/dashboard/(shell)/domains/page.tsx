@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { Globe2 } from "lucide-react";
 import { AppPage } from "@/components/app/app-page";
@@ -18,6 +19,10 @@ import {
   TeamValidateAllButton,
   ValidateRowDomainButton,
 } from "./validate-domains-button";
+
+export const metadata: Metadata = {
+  title: "Domains",
+};
 
 type Props = { searchParams: Promise<{ filter?: string }> };
 type Filter = "all" | "live" | "attention" | "waiting";

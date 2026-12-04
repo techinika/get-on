@@ -1,7 +1,12 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { Wizard } from "@/components/wizard/wizard";
 import { getCurrentTeam, planLimits } from "@/lib/team";
 import { templatesForPlan } from "@/lib/templates/catalog";
+
+export const metadata: Metadata = {
+  title: "Create a website",
+};
 
 type Props = { searchParams: Promise<{ template?: string }> };
 

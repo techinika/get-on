@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { aiConfig } from "@/lib/ai/config";
 import { loadAiSettings } from "@/lib/ai/settings";
@@ -5,6 +6,10 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { getShellData } from "@/lib/dashboard";
 import { PicturesContent, type MediaItem } from "@/components/app/pictures-content";
+
+export const metadata: Metadata = {
+  title: "Images",
+};
 
 type Params = { params: Promise<{ projectId: string }> };
 

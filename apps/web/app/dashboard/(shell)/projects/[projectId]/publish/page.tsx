@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
@@ -14,6 +15,10 @@ import { getShellData } from "@/lib/dashboard";
 import { primaryAddress, readPublishConfig } from "@/lib/publishing/config";
 import { siteStateOf } from "@/lib/publishing/status";
 import { collectContentBlocks, countSampleBlocks } from "@get-on/blocks";
+
+export const metadata: Metadata = {
+  title: "Publish",
+};
 
 type Params = { params: Promise<{ projectId: string }> };
 

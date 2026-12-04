@@ -23,6 +23,7 @@ export type SubscribeSettings = SubscribeFieldConfig & {
   defaultDesign: SubscribeDesign;
   submitLabel: string;
   successMessage: string;
+  fromName: string;
 };
 
 export type SubscriberStatus = "active" | "unsubscribed";
@@ -121,6 +122,7 @@ export const SUBSCRIBE_SETTINGS_DEFAULTS: SubscribeSettings = {
   defaultDesign: "soft",
   submitLabel: "Subscribe",
   successMessage: "You're subscribed! Thanks for joining.",
+  fromName: "",
 };
 
 export const SUBSCRIBE_CAMPAIGN_TEMPLATES: CampaignTemplate[] = [

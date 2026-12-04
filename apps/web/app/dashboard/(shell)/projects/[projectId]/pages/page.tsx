@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { getShellData } from "@/lib/dashboard";
@@ -5,6 +6,10 @@ import { planLimits } from "@/lib/team";
 import { pagePublishStatus } from "@/lib/publishing/status";
 import { PagesList } from "@/components/project/pages-list";
 import type { PageRow } from "@/components/project/types";
+
+export const metadata: Metadata = {
+  title: "Pages",
+};
 
 type Params = { params: Promise<{ projectId: string }> };
 

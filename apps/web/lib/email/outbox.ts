@@ -4,6 +4,7 @@ import {
   emailKindUsesConsent,
   escapeHtml,
   marketingCampaignEmail,
+  sanitizeFromName,
   type EmailStream,
   type MarketingContent,
 } from "@get-on/email";
@@ -195,6 +196,7 @@ async function buildMessage(
   const subject = payloadText(payload, "subject", 180);
   if (!subject) throw new PayloadError("SUBJECT_MISSING");
   const replyTo = payloadText(payload, "replyTo", 254) || undefined;
+  const fromName = sanitizeFromName(payloadText(payload, "fromName", 80), 80) || undefined;
   const html = payloadText(payload, "html", 100_000);
   const text = payloadText(payload, "text", 100_000);
   if (!text) throw new PayloadError("BODY_MISSING");
@@ -209,6 +211,7 @@ async function buildMessage(
         html,
         text,
         replyTo,
+        fromName,
         kind: row.kind,
         stream,
         relatedType: row.related_type ?? undefined,
@@ -234,6 +237,7 @@ async function buildMessage(
       }),
       text,
       replyTo,
+      fromName,
       kind: row.kind,
       stream,
       relatedType: row.related_type ?? undefined,

@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { AppPage } from "@/components/app/app-page";
 import { PageHeader } from "@/components/app/page-header";
@@ -8,6 +9,10 @@ import { getCurrentTeam, planLimits } from "@/lib/team";
 import { loadAiSettings, loadTeamBalance } from "@/lib/ai/settings";
 import { snapshotOf, templateOriginOf } from "@/lib/templates/apply";
 import { templatesForPlan } from "@/lib/templates/catalog";
+
+export const metadata: Metadata = {
+  title: "Templates",
+};
 
 type Params = { params: Promise<{ projectId: string }> };
 

@@ -12,6 +12,7 @@ import {
   normalizeSubscribeSubmission,
   parseCsvTable,
   parseMappedCsvSubscribers,
+  parseSubscribeSettings,
   parseYouTubeVideoId,
   serializeSubscribersCsv,
 } from "@/lib/subscribe/validation";
@@ -253,6 +254,7 @@ describe("subscribe domain & validation", () => {
         defaultDesign: "accent",
         submitLabel: "Count me in",
         successMessage: "Welcome aboard!",
+        fromName: "Kiprop Bakery",
       },
     });
     expect(enabledTask).not.toBe(baseTask);
@@ -282,5 +284,14 @@ describe("subscribe domain & validation", () => {
         expect(blocks[0]?.props.showName).toBe(true);
       }
     }
+  });
+
+  it("sanitizes optional fromName inside parseSubscribeSettings", () => {
+    expect(parseSubscribeSettings(null).fromName).toBe("");
+    expect(
+      parseSubscribeSettings({
+        fromName: '  Kiprop\r\n"Bakery" <test@evil.com>  ',
+      }).fromName,
+    ).toBe("Kiprop Bakery test@evil.com");
   });
 });

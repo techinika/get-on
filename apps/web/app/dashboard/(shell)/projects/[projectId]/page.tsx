@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { Eye, Pencil } from "lucide-react";
 import Link from "next/link";
@@ -18,6 +19,10 @@ import { siteStateOf } from "@/lib/publishing/status";
 import { friendlyError } from "@/lib/errors";
 import { collectContentBlocks, countSampleBlocks } from "@get-on/blocks";
 import { extractSubscribeData, isSubscribePluginEnabled } from "@/lib/subscribe/store";
+
+export const metadata: Metadata = {
+  title: "Overview",
+};
 
 type Params = {
   params: Promise<{ projectId: string }>;

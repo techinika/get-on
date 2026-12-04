@@ -1,3 +1,4 @@
+import { sanitizeFromName } from "@get-on/email";
 import { cleanText } from "@/lib/contact/validation";
 import {
   SUBSCRIBE_SETTINGS_DEFAULTS,
@@ -71,12 +72,18 @@ export function parseSubscribeSettings(value: unknown): SubscribeSettings {
       ? cleanText(raw.successMessage).slice(0, 200)
       : SUBSCRIBE_SETTINGS_DEFAULTS.successMessage;
 
+  const fromName =
+    typeof raw.fromName === "string"
+      ? sanitizeFromName(cleanText(raw.fromName), 80)
+      : SUBSCRIBE_SETTINGS_DEFAULTS.fromName;
+
   return {
     ...fields,
     defaultLayout: parseSubscribeLayout(raw.defaultLayout),
     defaultDesign: parseSubscribeDesign(raw.defaultDesign),
     submitLabel,
     successMessage,
+    fromName,
   };
 }
 

@@ -767,17 +767,24 @@ const EMAIL_FROM_BY_STREAM: Record<string, string> = {
   marketing: "no-reply@mail.get-on.tech",
 };
 
-function emailFromAddress(env: ApiWorkerEnv, stream: string): string {
-  if (stream === "billing" && env.EMAIL_FROM_BILLING?.trim()) {
-    return env.EMAIL_FROM_BILLING.trim();
-  }
-  if (stream === "marketing" && env.EMAIL_FROM_MARKETING?.trim()) {
-    return env.EMAIL_FROM_MARKETING.trim();
-  }
-  if (stream === "transactional" && env.EMAIL_FROM_TRANSACTIONAL?.trim()) {
-    return env.EMAIL_FROM_TRANSACTIONAL.trim();
-  }
-  return EMAIL_FROM_BY_STREAM[stream] ?? EMAIL_FROM_BY_STREAM.transactional;
+function emailFromAddress(env: ApiWorkerEnv, stream: string, fromName?: string): string {
+  const base =
+    stream === "billing" && env.EMAIL_FROM_BILLING?.trim()
+      ? env.EMAIL_FROM_BILLING.trim()
+      : stream === "marketing" && env.EMAIL_FROM_MARKETING?.trim()
+        ? env.EMAIL_FROM_MARKETING.trim()
+        : stream === "transactional" && env.EMAIL_FROM_TRANSACTIONAL?.trim()
+          ? env.EMAIL_FROM_TRANSACTIONAL.trim()
+          : (EMAIL_FROM_BY_STREAM[stream] ?? EMAIL_FROM_BY_STREAM.transactional);
+  const cleanName = (fromName ?? "")
+    .replace(/[\r\n\u0000-\u001F\u007F<>"\\]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80)
+    .trim();
+  if (!cleanName) return base;
+  const display = /[,.;:@()[\]]/.test(cleanName) ? `"${cleanName}"` : cleanName;
+  return `${display} <${base}>`;
 }
 
 async function deliverEmailPayload(
@@ -788,6 +795,13 @@ async function deliverEmailPayload(
   const subject = typeof payload.subject === "string" ? payload.subject.trim() : "";
   const html = typeof payload.html === "string" ? payload.html : "";
   const text = typeof payload.text === "string" ? payload.text : "";
+  const rawFromName = typeof payload.fromName === "string" ? payload.fromName : "";
+  const cleanFromName = rawFromName
+    .replace(/[\r\n\u0000-\u001F\u007F<>"\\]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80)
+    .trim();
   const kind = typeof payload.kind === "string" && payload.kind.trim() ? payload.kind.trim() : "transactional";
   const stream =
     typeof payload.stream === "string" && payload.stream in EMAIL_FROM_BY_STREAM
@@ -813,7 +827,7 @@ async function deliverEmailPayload(
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          from: emailFromAddress(env, stream),
+          from: emailFromAddress(env, stream, cleanFromName),
           to,
           subject,
           html: html || `<pre>${text}</pre>`,
@@ -856,7 +870,16 @@ async function deliverEmailPayload(
       const res = await fetch(relayUrl, {
         method: "POST",
         headers,
-        body: JSON.stringify({ to, subject, html, text, replyTo, kind, stream }),
+        body: JSON.stringify({
+          to,
+          subject,
+          html,
+          text,
+          replyTo,
+          ...(cleanFromName ? { fromName: cleanFromName } : {}),
+          kind,
+          stream,
+        }),
       });
       if (!res.ok) {
         return {

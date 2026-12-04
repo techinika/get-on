@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import * as React from "react";
 import { redirect } from "next/navigation";
 import { AppPage } from "@/components/app/app-page";
@@ -14,6 +15,10 @@ import { matrix, type Role } from "@get-on/permissions";
 import matrixJson from "@get-on/permissions/matrix.json";
 import { TeamManager, type InvitationItem, type TeamMemberItem } from "./team-manager";
 import { TeamHistoryCard } from "@/components/team/history";
+
+export const metadata: Metadata = {
+  title: "Team",
+};
 
 const ROLE_LABEL: Record<Role, string> = {
   owner: "Owner",

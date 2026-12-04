@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -10,6 +11,10 @@ import {
 } from "@/components/project/contact-settings";
 
 import { collectContentBlocks } from "@get-on/blocks";
+
+export const metadata: Metadata = {
+  title: "Contact forms",
+};
 
 type Props = { params: Promise<{ projectId: string }> };
 

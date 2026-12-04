@@ -188,6 +188,7 @@ function isSafeLinkHref(href: string): boolean {
 export function CampaignDesigner({
   projectId,
   projectName,
+  senderName,
   activeEmailSubscribersCount,
   phoneOnlyCount,
   campaigns,
@@ -195,6 +196,7 @@ export function CampaignDesigner({
 }: {
   projectId: string;
   projectName: string;
+  senderName: string;
   activeEmailSubscribersCount: number;
   phoneOnlyCount: number;
   campaigns: CampaignRecord[];
@@ -443,26 +445,29 @@ export function CampaignDesigner({
     [bodyHtml],
   );
 
+  const resolvedSenderName = senderName.trim() || projectName;
+
   const previewDocument = React.useMemo(() => {
     const safeSubject = subject
       .replaceAll("&", "&amp;")
       .replaceAll("<", "&lt;")
       .replaceAll(">", "&gt;");
-    const safeBusiness = projectName
+    const safeBusiness = resolvedSenderName
       .replaceAll("&", "&amp;")
       .replaceAll("<", "&lt;")
       .replaceAll(">", "&gt;");
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>
       body{margin:0;padding:24px 16px;background:#F4F1EA;color:#1F1A17;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;}
       .card{max-width:600px;margin:0 auto;background:#FFFFFF;border:1px solid #E8DFD0;border-radius:12px;padding:28px;}
+      .brand{margin:0 0 18px;font-size:15px;font-weight:700;letter-spacing:-0.01em;color:#1F1A17;}
       h1{margin:0 0 16px;font-size:20px;line-height:28px;color:#1F1A17;}
       h2{margin:20px 0 10px;font-size:18px;color:#1F1A17;}
       h3{margin:16px 0 8px;font-size:16px;color:#1F1A17;}
       p{margin:0 0 12px;font-size:15px;line-height:1.6;}
       ul,ol{margin:0 0 14px;padding-left:20px;font-size:15px;line-height:1.6;}
       .footer{margin-top:24px;padding-top:16px;border-top:1px solid #E8DFD0;font-size:12px;color:#6B6056;}
-    </style></head><body><div class="card"><h1>${safeSubject}</h1><div>${compiledPreview.html}</div><div class="footer">Sent by ${safeBusiness}. <span style="color:#0B6B4F;text-decoration:underline;">Unsubscribe</span></div></div></body></html>`;
-  }, [compiledPreview.html, projectName, subject]);
+    </style></head><body><div class="card"><div class="brand">${safeBusiness}</div><h1>${safeSubject}</h1><div>${compiledPreview.html}</div><div class="footer">Sent by ${safeBusiness}. <span style="color:#0B6B4F;text-decoration:underline;">Unsubscribe</span></div></div></body></html>`;
+  }, [compiledPreview.html, resolvedSenderName, subject]);
 
   const parsedYouTubeId = parseYouTubeVideoId(youtubeUrl);
   const imageAssets = assets.filter((a) => a.mime.startsWith("image/"));
@@ -516,7 +521,7 @@ export function CampaignDesigner({
           <div>
             <h2 className="text-h3">Email designer</h2>
             <p className="text-sm text-text-muted">
-              Format copy and add images, YouTube embeds, or custom videos uploaded to your Assets.
+              Sending as <strong className="font-semibold text-text">{resolvedSenderName}</strong> · change in Form defaults.
             </p>
           </div>
           <div className="flex items-center gap-2">

@@ -1,9 +1,14 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { getShellData } from "@/lib/dashboard";
 import { planLimits } from "@/lib/team";
 import { WebsitesContent } from "@/components/app/websites-content";
 import { RecentlyDeleted } from "@/components/app/recently-deleted";
 import { can } from "@/lib/permissions";
+
+export const metadata: Metadata = {
+  title: "Websites",
+};
 
 export default async function DashboardPage() {
   const data = await getShellData();

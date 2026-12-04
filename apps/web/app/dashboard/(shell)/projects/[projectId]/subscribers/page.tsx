@@ -1,9 +1,14 @@
+import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { getShellData } from "@/lib/dashboard";
 import { can } from "@/lib/permissions";
 import { extractSubscribeData, isSubscribePluginEnabled } from "@/lib/subscribe/store";
 import { SubscribersContent } from "@/components/project/subscribers-content";
+
+export const metadata: Metadata = {
+  title: "Subscribers",
+};
 
 type Props = { params: Promise<{ projectId: string }> };
 

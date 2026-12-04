@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Eye } from "lucide-react";
@@ -18,6 +19,21 @@ import { collectTemplateSlots, type PageRow } from "@/lib/ai/template-slots";
 import { extractSubscribeData, loadProjectActivePluginIds } from "@/lib/subscribe/store";
 
 type Params = { params: Promise<{ projectId: string; pageId: string }> };
+
+export async function generateMetadata({ params }: Params): Promise<Metadata> {
+  const { projectId, pageId } = await params;
+  const supabase = await createClient();
+  const { data: page } = await supabase
+    .from("pages")
+    .select("title")
+    .eq("id", pageId)
+    .eq("project_id", projectId)
+    .maybeSingle();
+  const title = typeof page?.title === "string" ? page.title.trim() : "";
+  return {
+    title: title ? `Edit ${title}` : "Page editor",
+  };
+}
 
 export default async function PageEditorPage({ params }: Params) {
   const { projectId, pageId } = await params;

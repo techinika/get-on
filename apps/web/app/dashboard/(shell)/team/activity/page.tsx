@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { History } from "lucide-react";
@@ -11,6 +12,10 @@ import { getShellData } from "@/lib/dashboard";
 import { can } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
 import { relativeTime } from "@/lib/relative-time";
+
+export const metadata: Metadata = {
+  title: "Team activity",
+};
 
 type Params = {
   searchParams: Promise<{

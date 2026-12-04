@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { AppPage } from "@/components/app/app-page";
 import { PageHeader } from "@/components/app/page-header";
@@ -16,6 +17,10 @@ import { DeleteAccount } from "@/components/app/delete-account";
 import { getShellData } from "@/lib/dashboard";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
+
+export const metadata: Metadata = {
+  title: "Account",
+};
 
 export default async function AccountPage() {
   const data = await getShellData();

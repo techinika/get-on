@@ -2,6 +2,7 @@ import {
   describeEmailKind,
   getSender,
   safeHeader,
+  sanitizeFromName,
   transportForMessage,
   type EmailStream,
   type EmailTransport,
@@ -50,7 +51,7 @@ export type SendEmailInput = {
   replyTo?: string;
   kind: EmailKind | string;
   stream?: EmailStream;
-  /** @deprecated Sender names come from the stream. */
+  /** Optional display name shown in the recipient's inbox (e.g. business name). */
   fromName?: string;
   /** @deprecated Sender addresses come from the stream. */
   from?: string;
@@ -192,10 +193,11 @@ export async function getEmailProvider(admin: ReturnType<typeof createAdminClien
 export async function sendEmail(input: SendEmailInput): Promise<SendEmailResult> {
   const to = normaliseEmail(input.to);
   const subject = safeHeader(input.subject, 180);
+  const fromName = sanitizeFromName(input.fromName, 80) || undefined;
   const stream = input.stream ?? describeEmailKind(input.kind).stream;
   const admin = adminOrNull();
   const transport = admin ? await getEmailProvider(admin) : null;
-  const message = { ...input, to, subject, stream };
+  const message = { ...input, to, subject, fromName, stream };
   if (!admin) {
     try {
       const result = await sendWithTimeout(message, transport);

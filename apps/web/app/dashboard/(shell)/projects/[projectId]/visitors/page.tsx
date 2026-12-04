@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { AppCard } from "@/components/app/card";
 import { AppPage } from "@/components/app/app-page";
@@ -6,6 +7,10 @@ import { createClient } from "@/lib/supabase/server";
 import { PLAN_BY_ID } from "@/lib/plans";
 import { getCurrentTeam } from "@/lib/team";
 import { VisitorStats } from "./visitor-stats";
+
+export const metadata: Metadata = {
+  title: "Visitors",
+};
 
 type Params = { params: Promise<{ projectId: string }> };
 

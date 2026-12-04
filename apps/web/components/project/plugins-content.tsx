@@ -152,7 +152,9 @@ export function PluginsContent({
           />
         ) : null}
         {planName === "Free" ? (
-          <p className="mt-2 text-sm text-text-muted">Your Free plan includes the Contact form.</p>
+          <p className="mt-2 text-sm text-text-muted">
+            Your Free plan includes 1 active plugin — choose Contact forms or Subscriptions.
+          </p>
         ) : null}
       </AppCard>
 

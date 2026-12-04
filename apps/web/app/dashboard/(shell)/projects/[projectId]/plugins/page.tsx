@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { getShellData } from "@/lib/dashboard";
@@ -5,6 +6,12 @@ import { planLimits } from "@/lib/team";
 import { PLUGIN_MANIFESTS } from "@get-on/plugins";
 import { PluginsContent, type PluginCardData } from "@/components/project/plugins-content";
 import { isSubscribePluginEnabled } from "@/lib/subscribe/store";
+
+export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = {
+  title: "Plugins",
+};
 
 type Props = {
   params: Promise<{ projectId: string }>;
