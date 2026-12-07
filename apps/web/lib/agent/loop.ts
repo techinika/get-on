@@ -435,6 +435,21 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
       requestId: null,
     };
   }
+  const hasCreds =
+    config.provider === "fake" ||
+    Boolean(
+      (config.workerUrl?.trim() && config.workerSecret?.trim()) ||
+        (config.accountId?.trim() && config.apiToken?.trim()),
+    );
+  if (!hasCreds) {
+    return {
+      ok: false,
+      code: "AI_NOT_CONFIGURED",
+      message: aiErrorMessage("AI_NOT_CONFIGURED"),
+      credits: 0,
+      requestId: null,
+    };
+  }
 
   const preflight = await preflightAgentTeam(admin, teamId, userId, settings);
   if (!preflight.ok) {

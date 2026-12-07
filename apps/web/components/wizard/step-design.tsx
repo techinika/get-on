@@ -194,10 +194,12 @@ export function StepDesign({
   prefs,
   brief,
   looks,
+  looksStale = false,
   selectedIndex,
   onPrefsChange,
   onBriefChange,
   onLooksChange,
+  onLooksStaleChange,
   onSelectLook,
 }: {
   name: string;
@@ -206,10 +208,12 @@ export function StepDesign({
   prefs: DesignPrefs;
   brief: string;
   looks: DesignLookPreview[];
+  looksStale?: boolean;
   selectedIndex: number | null;
   onPrefsChange: (prefs: DesignPrefs) => void;
   onBriefChange: (brief: string) => void;
   onLooksChange: (looks: DesignLookPreview[]) => void;
+  onLooksStaleChange?: (stale: boolean) => void;
   onSelectLook: (index: number | null, name: string | null) => void;
 }) {
   const [loading, setLoading] = useState(false);
@@ -217,14 +221,16 @@ export function StepDesign({
 
   const update = (patch: Partial<DesignPrefs>) => {
     onPrefsChange({ ...prefs, ...patch });
-    onSelectLook(null, null);
-    onLooksChange([]);
+    if (looks.length > 0) {
+      onLooksStaleChange?.(true);
+    }
   };
 
   const updateBrief = (value: string) => {
     onBriefChange(value);
-    onSelectLook(null, null);
-    onLooksChange([]);
+    if (looks.length > 0) {
+      onLooksStaleChange?.(true);
+    }
   };
 
   const generate = async () => {
@@ -243,6 +249,7 @@ export function StepDesign({
         return;
       }
       onLooksChange(result.looks);
+      onLooksStaleChange?.(false);
       onSelectLook(null, null);
     } catch {
       setError("We could not draw those looks. Try again.");
@@ -521,6 +528,14 @@ export function StepDesign({
         {error ? (
           <p role="alert" className="mt-3 text-sm text-danger-text">
             {error}
+          </p>
+        ) : null}
+        {looks.length > 0 && looksStale ? (
+          <p
+            role="status"
+            className="mt-3 rounded-[10px] border border-border bg-surface-muted px-3 py-2 text-xs text-text-muted"
+          >
+            Brief or style updated — click &ldquo;Show me 3 looks&rdquo; to refresh previews.
           </p>
         ) : null}
         {looks.length > 0 ? (

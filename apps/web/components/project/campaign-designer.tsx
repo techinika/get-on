@@ -8,6 +8,7 @@ import {
   Bold,
   Check,
   Eye,
+  EyeOff,
   Film,
   Heading2,
   Heading3,
@@ -20,6 +21,7 @@ import {
   Quote,
   Send,
   Sparkles,
+  Type,
   Upload,
   Youtube,
 } from "lucide-react";
@@ -32,16 +34,19 @@ import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
 import {
   SUBSCRIBE_CAMPAIGN_TEMPLATES,
+  type CampaignBrandingMode,
   type CampaignRecord,
   type CampaignTemplate,
 } from "@/lib/subscribe/types";
 import {
   compileCampaignHtml,
   parseYouTubeVideoId,
+  safeCampaignMediaUrl,
   youtubeThumbnailUrl,
 } from "@/lib/subscribe/validation";
 import {
   listProjectMediaAction,
+  saveCampaignBrandingAction,
   sendSubscribeCampaignAction,
   type ProjectMediaAsset,
 } from "@/app/dashboard/(shell)/projects/[projectId]/subscribers/actions";
@@ -188,7 +193,9 @@ function isSafeLinkHref(href: string): boolean {
 export function CampaignDesigner({
   projectId,
   projectName,
-  senderName,
+  initialFromName,
+  initialBrandingMode,
+  initialBrandLogoUrl,
   activeEmailSubscribersCount,
   phoneOnlyCount,
   campaigns,
@@ -196,7 +203,9 @@ export function CampaignDesigner({
 }: {
   projectId: string;
   projectName: string;
-  senderName: string;
+  initialFromName: string;
+  initialBrandingMode: CampaignBrandingMode;
+  initialBrandLogoUrl: string;
   activeEmailSubscribersCount: number;
   phoneOnlyCount: number;
   campaigns: CampaignRecord[];
@@ -211,6 +220,12 @@ export function CampaignDesigner({
   const [preheader, setPreheader] = React.useState(initialTemplate.preheader);
   const [bodyHtml, setBodyHtml] = React.useState(initialTemplate.html);
   const [previewMode, setPreviewMode] = React.useState(false);
+
+  const [fromName, setFromName] = React.useState(initialFromName);
+  const [brandingMode, setBrandingMode] = React.useState<CampaignBrandingMode>(initialBrandingMode);
+  const [brandLogoUrl, setBrandLogoUrl] = React.useState(initialBrandLogoUrl);
+  const [savingBranding, setSavingBranding] = React.useState(false);
+  const [logoModalOpen, setLogoModalOpen] = React.useState(false);
 
   const [assets, setAssets] = React.useState<ProjectMediaAsset[]>([]);
   const [assetsLoaded, setAssetsLoaded] = React.useState(false);
@@ -248,8 +263,7 @@ export function CampaignDesigner({
     content: initialTemplate.html,
     editorProps: {
       attributes: {
-        class:
-          "gs-campaign-prose min-h-[280px] rounded-b-input border border-t-0 border-border-strong bg-surface px-4 py-3 text-[15px] leading-relaxed text-text outline-none focus:border-primary",
+        class: "gs-email-editor-prose min-h-[240px] outline-none",
       },
     },
     onUpdate: ({ editor: current }) => {
@@ -295,7 +309,7 @@ export function CampaignDesigner({
     setLinkOpen(false);
   }
 
-  async function handleAssetUpload(file: File, kind: "image" | "video") {
+  async function handleAssetUpload(file: File, kind: "image" | "video" | "logo") {
     setUploadingMedia(true);
     try {
       const form = new FormData();
@@ -343,7 +357,12 @@ export function CampaignDesigner({
       setAssets((prev) => [uploaded, ...prev]);
       setAssetsLoaded(true);
 
-      if (kind === "image") {
+      if (kind === "logo") {
+        setBrandingMode("logo");
+        setBrandLogoUrl(uploaded.url);
+        setLogoModalOpen(false);
+        toast("Logo uploaded to Assets.", "success");
+      } else if (kind === "image") {
         editor
           ?.chain()
           .focus()
@@ -396,9 +415,35 @@ export function CampaignDesigner({
     toast("YouTube video embedded.", "success");
   }
 
+  async function saveBrandingDefaults() {
+    if (brandingMode === "logo" && !safeLogoUrl) {
+      toast("Upload or choose a logo image first.", "error");
+      return;
+    }
+    setSavingBranding(true);
+    const res = await saveCampaignBrandingAction(projectId, {
+      fromName,
+      brandingMode,
+      brandLogoUrl,
+    });
+    setSavingBranding(false);
+    if (!res.ok) {
+      toast(res.error, "error");
+      return;
+    }
+    setFromName(res.settings.fromName);
+    setBrandingMode(res.settings.brandingMode);
+    setBrandLogoUrl(res.settings.brandLogoUrl);
+    toast("Email branding saved as default.", "success");
+  }
+
   async function sendTest() {
     if (!testEmail.trim()) {
       toast("Enter an email address for the test.", "error");
+      return;
+    }
+    if (brandingMode === "logo" && !safeLogoUrl) {
+      toast("Upload or choose a logo image, or select another branding option.", "error");
       return;
     }
     setSendingTest(true);
@@ -408,6 +453,9 @@ export function CampaignDesigner({
       preheader,
       html: bodyHtml,
       testEmail,
+      fromName,
+      brandingMode,
+      brandLogoUrl,
     });
     setSendingTest(false);
     if (!res.ok) {
@@ -418,12 +466,19 @@ export function CampaignDesigner({
   }
 
   async function sendBroadcast() {
+    if (brandingMode === "logo" && !safeLogoUrl) {
+      toast("Upload or choose a logo image, or select another branding option.", "error");
+      return;
+    }
     setSendingCampaign(true);
     const res = await sendSubscribeCampaignAction(projectId, {
       templateId: selectedTemplateId,
       subject,
       preheader,
       html: bodyHtml,
+      fromName,
+      brandingMode,
+      brandLogoUrl,
     });
     setSendingCampaign(false);
     setConfirmOpen(false);
@@ -445,10 +500,11 @@ export function CampaignDesigner({
     [bodyHtml],
   );
 
-  const resolvedSenderName = senderName.trim() || projectName;
+  const resolvedSenderName = fromName.trim() || projectName;
+  const safeLogoUrl = safeCampaignMediaUrl(brandLogoUrl);
 
   const previewDocument = React.useMemo(() => {
-    const safeSubject = subject
+    const safeSubject = (subject.trim() || "Email subject")
       .replaceAll("&", "&amp;")
       .replaceAll("<", "&lt;")
       .replaceAll(">", "&gt;");
@@ -456,18 +512,29 @@ export function CampaignDesigner({
       .replaceAll("&", "&amp;")
       .replaceAll("<", "&lt;")
       .replaceAll(">", "&gt;");
+    const safeAttrLogo = safeLogoUrl
+      ? safeLogoUrl
+          .replaceAll("&", "&amp;")
+          .replaceAll('"', "&quot;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;")
+      : "";
+    const headerHtml =
+      brandingMode === "none"
+        ? ""
+        : brandingMode === "logo" && safeAttrLogo
+          ? `<div style="margin-bottom:20px;"><img src="${safeAttrLogo}" alt="${safeBusiness}" style="display:block;max-height:44px;width:auto;max-width:220px;border:0;" /></div>`
+          : `<div class="brand">${safeBusiness}</div>`;
+    const footerPrefix = brandingMode === "none" ? "" : `Sent by ${safeBusiness}. `;
+
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>
-      body{margin:0;padding:24px 16px;background:#F4F1EA;color:#1F1A17;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;}
-      .card{max-width:600px;margin:0 auto;background:#FFFFFF;border:1px solid #E8DFD0;border-radius:12px;padding:28px;}
-      .brand{margin:0 0 18px;font-size:15px;font-weight:700;letter-spacing:-0.01em;color:#1F1A17;}
+      body{margin:0;padding:24px 12px;background:#F4F1EA;color:#1F1A17;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;}
+      .card{max-width:600px;margin:0 auto;background:#FFFFFF;border:1px solid #E8DFD0;border-radius:12px;padding:32px;font-size:15px;line-height:24px;color:#1F1A17;}
+      .brand{margin:0 0 20px;font-size:15px;font-weight:700;letter-spacing:-0.01em;color:#1F1A17;}
       h1{margin:0 0 16px;font-size:20px;line-height:28px;color:#1F1A17;}
-      h2{margin:20px 0 10px;font-size:18px;color:#1F1A17;}
-      h3{margin:16px 0 8px;font-size:16px;color:#1F1A17;}
-      p{margin:0 0 12px;font-size:15px;line-height:1.6;}
-      ul,ol{margin:0 0 14px;padding-left:20px;font-size:15px;line-height:1.6;}
-      .footer{margin-top:24px;padding-top:16px;border-top:1px solid #E8DFD0;font-size:12px;color:#6B6056;}
-    </style></head><body><div class="card"><div class="brand">${safeBusiness}</div><h1>${safeSubject}</h1><div>${compiledPreview.html}</div><div class="footer">Sent by ${safeBusiness}. <span style="color:#0B6B4F;text-decoration:underline;">Unsubscribe</span></div></div></body></html>`;
-  }, [compiledPreview.html, resolvedSenderName, subject]);
+      .footer{margin-top:24px;padding-top:16px;border-top:1px solid #E8DFD0;font-size:12px;line-height:18px;color:#6D635B;}
+    </style></head><body><div class="card">${headerHtml}<h1>${safeSubject}</h1><div>${compiledPreview.html}</div><div class="footer">${footerPrefix}<span style="color:#0B6B4F;text-decoration:underline;">Unsubscribe</span></div></div></body></html>`;
+  }, [brandingMode, compiledPreview.html, resolvedSenderName, safeLogoUrl, subject]);
 
   const parsedYouTubeId = parseYouTubeVideoId(youtubeUrl);
   const imageAssets = assets.filter((a) => a.mime.startsWith("image/"));
@@ -521,7 +588,12 @@ export function CampaignDesigner({
           <div>
             <h2 className="text-h3">Email designer</h2>
             <p className="text-sm text-text-muted">
-              Sending as <strong className="font-semibold text-text">{resolvedSenderName}</strong> · change in Form defaults.
+              Sending as <strong className="font-semibold text-text">{resolvedSenderName}</strong>
+              {brandingMode === "none"
+                ? " · unbranded layout"
+                : brandingMode === "logo"
+                  ? " · custom logo"
+                  : " · business name header"}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -543,6 +615,103 @@ export function CampaignDesigner({
               <Eye size={15} strokeWidth={1.75} aria-hidden />
               Preview email
             </Button>
+          </div>
+        </div>
+
+        {/* Inline Email Branding Strip */}
+        <div className="mt-4 rounded-input border border-border bg-surface-muted/70 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wide text-text-muted">
+                Email branding:
+              </span>
+              {(
+                [
+                  { mode: "text" as CampaignBrandingMode, label: "Business name", icon: <Type size={13} aria-hidden /> },
+                  { mode: "logo" as CampaignBrandingMode, label: "Custom logo", icon: <ImageIcon size={13} aria-hidden /> },
+                  { mode: "none" as CampaignBrandingMode, label: "No branding", icon: <EyeOff size={13} aria-hidden /> },
+                ]
+              ).map((item) => {
+                const active = brandingMode === item.mode;
+                return (
+                  <button
+                    key={item.mode}
+                    type="button"
+                    onClick={() => setBrandingMode(item.mode)}
+                    className={cn(
+                      "inline-flex h-8 items-center gap-1.5 rounded-input border px-2.5 text-xs font-semibold transition-colors",
+                      active
+                        ? "border-primary bg-primary-soft text-primary"
+                        : "border-border bg-surface text-text hover:bg-row-hover",
+                    )}
+                  >
+                    {item.icon}
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {brandingMode === "logo" ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="h-8 text-xs"
+                  onClick={() => {
+                    void ensureAssets();
+                    setLogoModalOpen(true);
+                  }}
+                >
+                  <Upload size={13} aria-hidden />
+                  {safeLogoUrl ? "Change logo" : "Upload / choose logo"}
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="h-8 text-xs"
+                loading={savingBranding}
+                loadingLabel="Saving..."
+                onClick={() => void saveBrandingDefaults()}
+              >
+                <Check size={13} aria-hidden />
+                Save as default
+              </Button>
+            </div>
+          </div>
+
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div>
+              <Label htmlFor="designer-from-name" className="text-xs" optional>
+                Sender name
+              </Label>
+              <Input
+                id="designer-from-name"
+                className="mt-1 h-9 text-sm"
+                maxLength={80}
+                value={fromName}
+                onChange={(e) => setFromName(e.target.value)}
+                placeholder={projectName}
+              />
+            </div>
+            {brandingMode === "logo" ? (
+              <div>
+                <Label htmlFor="designer-logo-url" className="text-xs" optional>
+                  Logo image URL
+                </Label>
+                <Input
+                  id="designer-logo-url"
+                  type="url"
+                  className="mt-1 h-9 text-sm"
+                  value={brandLogoUrl}
+                  onChange={(e) => setBrandLogoUrl(e.target.value)}
+                  placeholder="https://example.com/logo.png"
+                />
+              </div>
+            ) : null}
           </div>
         </div>
 
@@ -579,7 +748,7 @@ export function CampaignDesigner({
               title="Campaign email preview"
               sandbox=""
               srcDoc={previewDocument}
-              className="h-[460px] w-full rounded-input border border-border-strong bg-white"
+              className="h-[520px] w-full rounded-input border border-border-strong bg-white"
             />
             <p className="mt-2 text-xs text-text-muted">
               Note: Uploaded custom videos include an interactive player in the composer and a clean watch button inside email clients.
@@ -587,7 +756,12 @@ export function CampaignDesigner({
           </div>
         ) : (
           <div className="mt-5">
-            <Label>Message content</Label>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label>Email canvas (live email typography)</Label>
+              <span className="text-xs text-text-muted">
+                Shown in the exact layout &amp; font size your subscribers see
+              </span>
+            </div>
             <div className="mt-1.5">
               {/* Rich Text + Media Toolbar */}
               <div className="flex flex-wrap items-center gap-1 rounded-t-input border border-border-strong bg-surface-muted p-2">
@@ -724,11 +898,64 @@ export function CampaignDesigner({
                 </div>
               ) : null}
 
-              {editor ? (
-                <EditorContent editor={editor} />
-              ) : (
-                <div className="min-h-[280px] rounded-b-input border border-t-0 border-border-strong bg-surface-muted" />
-              )}
+              <div
+                onClick={() => {
+                  if (editor && !editor.isFocused) {
+                    editor.commands.focus();
+                  }
+                }}
+                className="cursor-text rounded-b-input border border-t-0 border-border-strong bg-[#F4F1EA] p-4 sm:p-6"
+              >
+                <div
+                  className="mx-auto w-full max-w-[600px] rounded-[12px] border border-[#E8DFD0] bg-white p-6 text-[#1F1A17] shadow-sm sm:p-8"
+                  style={{ fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" }}
+                >
+                  {brandingMode === "none" ? null : brandingMode === "logo" ? (
+                    <div className="mb-5">
+                      {safeLogoUrl ? (
+                        /* eslint-disable-next-line @next/next/no-img-element */
+                        <img
+                          src={safeLogoUrl}
+                          alt={resolvedSenderName}
+                          className="block max-h-[44px] w-auto max-w-[220px] border-0 object-contain"
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void ensureAssets();
+                            setLogoModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-2 rounded-input border border-dashed border-[#D9CDB8] bg-[#F9F6F0] px-3 py-2 text-xs font-medium text-[#6D635B] hover:border-[#0B6B4F] hover:text-[#1F1A17]"
+                        >
+                          <Upload size={14} aria-hidden />
+                          Upload or pick your company logo
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="mb-5 text-[15px] font-bold tracking-[-0.01em] text-[#1F1A17]">
+                      {resolvedSenderName}
+                    </div>
+                  )}
+
+                  <h1 className="m-0 mb-4 font-[inherit] text-[20px] font-bold leading-[28px] text-[#1F1A17]">
+                    {subject.trim() || "Email subject"}
+                  </h1>
+
+                  {editor ? (
+                    <EditorContent editor={editor} />
+                  ) : (
+                    <div className="min-h-[240px]" />
+                  )}
+
+                  <div className="mt-6 border-t border-[#E8DFD0] pt-4 text-[12px] leading-[18px] text-[#6D635B]">
+                    {brandingMode !== "none" ? `Sent by ${resolvedSenderName}. ` : null}
+                    <span className="text-[#0B6B4F] underline">Unsubscribe</span>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         )}
@@ -1059,6 +1286,74 @@ export function CampaignDesigner({
               </div>
             </div>
           )}
+        </div>
+      </Dialog>
+
+      {/* Logo Picker + Upload Modal */}
+      <Dialog
+        open={logoModalOpen}
+        onClose={() => (uploadingMedia ? undefined : setLogoModalOpen(false))}
+        title="Choose campaign logo"
+        width="form"
+        dismissible={!uploadingMedia}
+      >
+        <div className="space-y-4">
+          <div className="rounded-input border border-dashed border-border-strong bg-surface-muted p-4 text-center">
+            <p className="text-sm font-medium text-text">
+              Upload a new logo (PNG, JPG, or WebP — also saved to Assets)
+            </p>
+            <label className="mt-3 inline-flex cursor-pointer items-center gap-2 rounded-input bg-primary px-4 py-2 text-sm font-semibold text-on-primary hover:bg-primary-hover">
+              <Upload size={16} aria-hidden />
+              {uploadingMedia ? "Uploading..." : "Choose logo file"}
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="sr-only"
+                disabled={uploadingMedia}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void handleAssetUpload(file, "logo");
+                  e.target.value = "";
+                }}
+              />
+            </label>
+          </div>
+
+          <div>
+            <p className="text-sm font-semibold text-text">Or pick from project Assets</p>
+            {loadingAssets ? (
+              <p className="mt-2 text-sm text-text-muted">Loading Assets...</p>
+            ) : imageAssets.length === 0 ? (
+              <p className="mt-2 text-sm text-text-muted">
+                No images in Assets yet. Upload your logo above.
+              </p>
+            ) : (
+              <div className="mt-2 grid max-h-60 grid-cols-3 gap-2 overflow-y-auto pr-1">
+                {imageAssets.map((img) => (
+                  <button
+                    key={img.id}
+                    type="button"
+                    onClick={() => {
+                      setBrandingMode("logo");
+                      setBrandLogoUrl(img.url);
+                      setLogoModalOpen(false);
+                    }}
+                    className="group overflow-hidden rounded-input border border-border bg-surface-muted text-left hover:border-primary"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={img.url}
+                      alt={img.alt || img.filename}
+                      className="h-20 w-full bg-white object-contain p-1"
+                    />
+                    <span className="block truncate px-2 py-1 text-[11px] font-medium text-text">
+                      {img.filename}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </Dialog>
 

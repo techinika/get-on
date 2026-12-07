@@ -1,5 +1,7 @@
 import type { AiPurpose, AiTaskId, ModelRequirement } from "@get-on/ai";
 import {
+  SECTION_TYPES,
+  SUBSCRIBE_SECTION_TYPES,
   blocksFromDraft,
   pageDraftSchema,
   pageJsonSchema,
@@ -190,9 +192,9 @@ export const STRUCTURED_TASKS: Partial<Record<AiTaskId, StructuredTaskConfig>> =
     purpose: "writer",
     requirement: { needsJson: true },
     rules: `Return JSON only. Create a full website page with three to six sections.
-Allowed types: hero, heading, text, features, faq, cta.
+Allowed types: ${SECTION_TYPES.join(", ")}.
 Every section needs type, eyebrow, heading, text and items. Use an empty eyebrow when it is not needed, empty text when it is not needed, and an empty items list when it is not needed.
-Start with a hero, then use a clear mix of sections that fit the business. For features, give 2 to 6 items with title and text. For faq, give 1 to 6 items with the question in title and the answer in text.
+Start with a hero, then use a clear mix of sections that fit the business. For features or steps, give 2 to 6 items with title and text. For faq, give 1 to 6 items with the question in title and the answer in text. For testimonials, put reviewer role or name in title and quote in text. For pricing, put plan and price (only if provided by user/business facts) in title and details in text. For stats, put metric and label in title and context in text.
 Do not invent facts, numbers, awards, prices, guarantees or reviews. Keep headings under 120 characters and text under 300 characters.`,
     version: "page.generate@1",
     expectedOutputTokens: 1200,
@@ -384,9 +386,9 @@ Make the pages feel like one website: the home page introduces the business, oth
     purpose: "writer",
     requirement: { needsJson: true },
     rules: `Return JSON only. Create one to three website sections.
-Allowed types: hero, heading, text, features, faq, cta.
+Allowed types: ${SECTION_TYPES.join(", ")}.
 Every section needs type, eyebrow, heading, text and items. Use an empty eyebrow when it is not needed, empty text when it is not needed, and an empty items list when it is not needed.
-For features, give 2 to 6 items with title and text. For faq, give 1 to 6 items with the question in title and the answer in text.
+For features or steps, give 2 to 6 items with title and text. For faq, give 1 to 6 items with the question in title and the answer in text. For testimonials, put reviewer role or name in title and quote in text. For pricing, put plan and price (only if provided by user/business facts) in title and details in text. For stats, put metric and label in title and context in text.
 Do not invent facts, numbers, awards, prices, guarantees or reviews. Keep headings under 120 characters and text under 300 characters.`,
     version: "section.generate@1",
     expectedOutputTokens: 600,
@@ -469,7 +471,7 @@ export function structuredTaskForContext(
 
   return {
     ...task,
-    rules: `${task.rules.replace("Allowed types: hero, heading, text, features, faq, cta.", "Allowed types: hero, heading, text, features, faq, cta, subscribe-form.")}\n${subscribeGuidance}`,
+    rules: `${task.rules.replace(`Allowed types: ${SECTION_TYPES.join(", ")}.`, `Allowed types: ${SUBSCRIBE_SECTION_TYPES.join(", ")}.`)}\n${subscribeGuidance}`,
     version: `${task.version}+sub`,
     jsonSchema: isPage ? pageWithSubscribeJsonSchema : sectionWithSubscribeJsonSchema,
     validate(value) {

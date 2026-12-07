@@ -13,7 +13,14 @@ type Initial = {
   description?: string;
   titleFormat?: string;
   twitterHandle?: string;
+  socialImageUrl?: string;
   indexing?: boolean;
+};
+
+type MediaOption = {
+  id: string;
+  url: string;
+  label: string;
 };
 
 export function SearchForm({
@@ -21,11 +28,13 @@ export function SearchForm({
   initial = {},
   siteName,
   siteUrl,
+  mediaOptions = [],
 }: {
   projectId: string;
   initial?: Initial;
   siteName: string;
   siteUrl: string;
+  mediaOptions?: MediaOption[];
 }) {
   const { toast } = useToast();
   const [saving, setSaving] = useState(false);
@@ -33,9 +42,11 @@ export function SearchForm({
   const [indexing, setIndexing] = useState(initial.indexing !== false);
   const [title, setTitle] = useState(initial.title || "");
   const [description, setDescription] = useState(initial.description || "");
+  const [socialImageUrl, setSocialImageUrl] = useState(initial.socialImageUrl || "");
 
   async function onSubmit(formData: FormData) {
     formData.set("indexing", indexing ? "true" : "false");
+    formData.set("social-image-url", socialImageUrl);
     setSaving(true);
     setMessage(null);
     const res = await saveSearchSettings(projectId, formData);
@@ -51,6 +62,8 @@ export function SearchForm({
   const previewTitle = title || siteName || "Your website";
   const previewDescription =
     description || "A short description of your business will appear here.";
+  const selectedMedia = mediaOptions.find((m) => m.id === socialImageUrl);
+  const previewImgSrc = selectedMedia?.url ?? (/^(https?:\/\/|\/)/.test(socialImageUrl) ? socialImageUrl : "");
 
   return (
     <form
@@ -67,7 +80,10 @@ export function SearchForm({
             <p className="mt-1 text-[14px] text-text-muted">How your site appears in search results.</p>
           </div>
           <div className="flex flex-col gap-2">
-            <Label htmlFor="site-title">Website title</Label>
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="site-title">Website title</Label>
+              <span className="text-xs text-text-muted">{title.length}/60</span>
+            </div>
             <Input
               id="site-title"
               name="site-title"
@@ -77,7 +93,10 @@ export function SearchForm({
             />
           </div>
           <div className="flex flex-col gap-2">
-            <Label htmlFor="site-desc">Website description</Label>
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="site-desc">Website description</Label>
+              <span className="text-xs text-text-muted">{description.length}/160</span>
+            </div>
             <Textarea
               id="site-desc"
               name="site-desc"
@@ -112,7 +131,54 @@ export function SearchForm({
         <div className="flex flex-col gap-4">
           <div>
             <h2 className="text-[17px] font-semibold text-text">Sharing</h2>
-            <p className="mt-1 text-[14px] text-text-muted">Picture and X name when shared.</p>
+            <p className="mt-1 text-[14px] text-text-muted">
+              Default image (og:image) and X handle used when links to your website are shared.
+            </p>
+          </div>
+          {mediaOptions.length > 0 ? (
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="social-media-select">Choose from uploaded pictures</Label>
+              <select
+                id="social-media-select"
+                value={selectedMedia ? selectedMedia.id : ""}
+                onChange={(event) => setSocialImageUrl(event.target.value)}
+                className="h-11 rounded-input border-[1.5px] border-border-strong bg-surface px-3 text-[15px] text-text"
+              >
+                <option value="">Automatic (first page picture)</option>
+                {mediaOptions.map((item) => (
+                  <option key={item.id} value={item.id} className="bg-surface text-text">
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+          <div className="flex flex-col gap-2">
+            <Label htmlFor="social-image-url">Or paste sharing image URL (optional)</Label>
+            <Input
+              id="social-image-url"
+              name="social-image-url"
+              placeholder="https://example.com/share-cover.jpg"
+              value={selectedMedia ? selectedMedia.id : socialImageUrl}
+              onChange={(event) => setSocialImageUrl(event.target.value)}
+              maxLength={500}
+            />
+            {previewImgSrc ? (
+              <div className="mt-1 flex items-center gap-3 rounded-xl border border-border bg-surface-muted p-2">
+                <img
+                  src={previewImgSrc}
+                  alt="Social sharing preview"
+                  className="h-14 w-24 rounded-md object-cover"
+                />
+                <button
+                  type="button"
+                  onClick={() => setSocialImageUrl("")}
+                  className="text-xs font-medium text-text-muted underline hover:text-text"
+                >
+                  Clear custom picture
+                </button>
+              </div>
+            ) : null}
           </div>
           <div className="flex flex-col gap-2">
             <Label htmlFor="twitter">Your X (Twitter) name (optional)</Label>

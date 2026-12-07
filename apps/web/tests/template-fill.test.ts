@@ -93,4 +93,22 @@ describe("template fill slots", () => {
     const unchanged = applied.pages[0]!.blocks[0] as typeof block;
     expect(unchanged.props.heading).toBe("Sample heading");
   });
+
+  it("collects more than 80 slots across multiple pages and chunks them into batches", async () => {
+    const { batchTemplateSlots } = await import("@/lib/ai/template-slots");
+    const blocks = Array.from({ length: 30 }, (_, i) => {
+      const b = hero();
+      b.id = `blk_${i + 1}`;
+      return b;
+    });
+    const pages = [
+      { id: "page-1", blocks: blocks.slice(0, 15) },
+      { id: "page-2", blocks: blocks.slice(15, 30) },
+    ];
+    const plan = collectTemplateSlots(pages);
+    expect(plan.slots.length).toBeGreaterThan(80);
+    const batches = batchTemplateSlots(plan.slots, { maxSlotsPerBatch: 45 });
+    expect(batches.length).toBeGreaterThan(1);
+    expect(batches.flat().length).toBe(plan.slots.length);
+  });
 });

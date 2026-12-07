@@ -383,7 +383,10 @@ describe("publisher v5 & plugin runtime", () => {
     expect(html).toContain("Rose Bakery");
     expect(html).toContain('data-gs-plugins="contact"');
     expect(html).toMatch(/<script src="\/assets\/site-[a-f0-9]+\.js" defer><\/script>/);
-    expect(html).not.toMatch(/<script\b[^>]*>[\s\S]*\S[\s\S]*<\/script>/);
+    const nonJsonLdScriptMatches = Array.from(
+      html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi),
+    ).filter((m) => !/type=["']application\/ld\+json["']/i.test(m[1] ?? ""));
+    expect(nonJsonLdScriptMatches.every((m) => m[2]!.trim() === "")).toBe(true);
     expect(built.forms).toHaveLength(1);
     expect(built.forms[0]).toMatchObject({
       pagePath: "/",
@@ -613,10 +616,20 @@ describe("publisher v5 & plugin runtime", () => {
     expect(html).toContain('data-gs-ga="G-R0QNFGTEX0"');
     expect(html).toContain('data-gs-ga-consent="all"');
     expect(html).toContain('<script async src="https://www.googletagmanager.com/gtag/js?id=G-R0QNFGTEX0"></script>');
-    const scriptBodies = Array.from(html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)).map((m) =>
-      m[1]!.trim(),
+    const executableScriptBodies = Array.from(
+      html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi),
+    )
+      .filter((m) => !/type=["']application\/ld\+json["']/i.test(m[1] ?? ""))
+      .map((m) => m[2]!.trim());
+    expect(executableScriptBodies.every((body) => body === "")).toBe(true);
+
+    const jsonLdMatch = html.match(
+      /<script type="application\/ld\+json">([\s\S]*?)<\/script>/i,
     );
-    expect(scriptBodies.every((body) => body === "")).toBe(true);
+    expect(jsonLdMatch).toBeTruthy();
+    const ld = JSON.parse(jsonLdMatch![1]!) as { "@graph"?: Array<Record<string, unknown>> };
+    expect(Array.isArray(ld["@graph"])).toBe(true);
+    expect(ld["@graph"]!.some((item) => item["@type"] === "WebSite")).toBe(true);
 
     const jsEntry = Object.entries(built.files).find(([k]) => /^assets\/site-[a-f0-9]+\.js$/.test(k));
     expect(jsEntry).toBeTruthy();
@@ -642,6 +655,117 @@ describe("publisher v5 & plugin runtime", () => {
     expect(askHtml).toContain('data-gs-ga="G-R0QNFGTEX0"');
     expect(askHtml).toContain('data-gs-ga-consent="ask"');
     expect(askHtml).not.toContain("https://www.googletagmanager.com/gtag/js?id=G-R0QNFGTEX0");
+  });
+
+  it("emits sitemap.xml, robots.txt, GSC verification file, clean homepage title, og:image, FAQPage JSON-LD, and honest newsletter status", async () => {
+    const { buildSite } = await import("@get-on/publisher");
+    const { pageFromBlocks } = await import("@get-on/blocks");
+
+    const homeContent = pageFromBlocks([
+      {
+        id: "hero-1",
+        type: "hero",
+        props: {
+          heading: "Rose Bakery",
+          subheading: "Fresh bread daily",
+          imageId: "33333333-3333-4333-8333-333333333333",
+        },
+      },
+      {
+        id: "faq-1",
+        type: "faq",
+        props: {
+          heading: "FAQ",
+          items: [{ question: "When do you open?", answer: "Daily at 7am." }],
+        },
+      },
+      {
+        id: "news-1",
+        type: "newsletter",
+        props: { heading: "News", buttonLabel: "Join list" },
+      },
+    ]);
+    const hiddenContent = pageFromBlocks([
+      { id: "h-2", type: "hero", props: { heading: "Secret draft" } },
+    ]);
+
+    const input = buildSiteInput({
+      project,
+      projectSettings: {
+        theme: { palette: "berry", fontPair: "classic", corners: "round" },
+        seo_site_title: "Rose Bakery",
+        seo_description: "Fresh artisan bread",
+        seo_title_format: "{page} | {site}",
+        social_image_url: "33333333-3333-4333-8333-333333333333",
+        search_indexing: true,
+        sitemap_include_images: true,
+        verification: { gscFile: "google12345abcde.html" },
+      },
+      pages: [
+        { ...page, title: "Home", path: "/", is_homepage: true, blocks: homeContent },
+        {
+          id: "22222222-2222-4222-8222-222222222222",
+          title: "Menu",
+          path: "/menu",
+          position: 1,
+          is_homepage: false,
+          blocks: hiddenContent,
+          show_in_menu: true,
+          is_hidden: false,
+        },
+        {
+          id: "22222222-2222-4222-8222-222222222223",
+          title: "Private",
+          path: "/private",
+          position: 2,
+          is_homepage: false,
+          blocks: hiddenContent,
+          show_in_menu: false,
+          is_hidden: true,
+        },
+      ],
+      media: [
+        {
+          id: "33333333-3333-4333-8333-333333333333",
+          path: "project/og.webp",
+          alt: "Loaves",
+          mime: "image/webp",
+        },
+      ],
+      imageBytes: new Map([
+        ["33333333-3333-4333-8333-333333333333", new Uint8Array([1, 2, 3])],
+      ]),
+      planId: "starter",
+      publishId: "99999999-9999-4999-8999-999999999999",
+      rootDomain: "get-on.tech",
+    });
+
+    const built = buildSite(input);
+    const indexHtml = new TextDecoder().decode(built.files["index.html"]!.body);
+    expect(indexHtml).toContain("<title>Rose Bakery</title>");
+    expect(indexHtml).toContain('property="og:image" content="https://rosebakery.get-on.tech/media/33333333-3333-4333-8333-333333333333.webp"');
+    expect(indexHtml).toContain('name="twitter:card" content="summary_large_image"');
+    expect(indexHtml).toContain('"FAQPage"');
+
+    const menuHtml = new TextDecoder().decode(built.files["menu/index.html"]!.body);
+    expect(menuHtml).toContain("<title>Menu | Rose Bakery</title>");
+
+    const sitemap = new TextDecoder().decode(built.files["sitemap.xml"]!.body);
+    expect(sitemap).toContain("https://rosebakery.get-on.tech/");
+    expect(sitemap).toContain("https://rosebakery.get-on.tech/menu");
+    expect(sitemap).not.toContain("/private");
+    expect(sitemap).toContain("<image:image>");
+
+    const robots = new TextDecoder().decode(built.files["robots.txt"]!.body);
+    expect(robots).toContain("Allow: /");
+    expect(robots).toContain("Sitemap: https://rosebakery.get-on.tech/sitemap.xml");
+
+    const gscBody = new TextDecoder().decode(built.files["google12345abcde.html"]!.body);
+    expect(gscBody).toBe("google-site-verification: google12345abcde.html");
+
+    const runtimeJsEntry = Object.entries(built.files).find(([k]) => /^assets\/site-[a-f0-9]+\.js$/.test(k));
+    const runtimeJs = new TextDecoder().decode(runtimeJsEntry![1].body);
+    expect(runtimeJs).toContain("Subscriptions are not enabled for this site yet.");
   });
 });
 

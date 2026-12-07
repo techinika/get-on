@@ -17,6 +17,7 @@ import {
   Palette,
   Plus,
   Smartphone,
+  Sparkles,
   SplitSquareVertical,
   Tablet,
   Trash2,
@@ -66,6 +67,7 @@ import {
   updatePageBasics,
   type EditorMediaItem,
 } from "./actions";
+import { suggestPageSeoWithAi } from "@/lib/ai/actions";
 import type { CanvasBusiness } from "./canvas";
 import { SUBSCRIBE_DESIGN_OPTIONS } from "@/lib/subscribe/types";
 
@@ -97,6 +99,8 @@ export const Inspector = React.memo(function Inspector({
   pageTitle = "",
   pagePath,
   initialShowInMenu = true,
+  initialSeoTitle = "",
+  initialSeoDescription = "",
   navPages = [],
   theme,
   business,
@@ -111,12 +115,20 @@ export const Inspector = React.memo(function Inspector({
   pageTitle?: string;
   pagePath: string;
   initialShowInMenu?: boolean;
+  initialSeoTitle?: string;
+  initialSeoDescription?: string;
   navPages?: NavPageOption[];
   theme?: Theme;
   business?: CanvasBusiness;
   chromeFocus?: { area: "header" | "footer" | "site"; seq: number } | null;
   onMediaUploaded?: (item: EditorMediaItem) => void;
-  onPageBasicsUpdated?: (patch: { title: string; path: string; showInMenu: boolean }) => void;
+  onPageBasicsUpdated?: (patch: {
+    title: string;
+    path: string;
+    showInMenu: boolean;
+    seoTitle?: string;
+    seoDescription?: string;
+  }) => void;
   onThemeChange?: (next: Theme) => void;
   onBusinessChange?: (next: CanvasBusiness) => void;
 }) {
@@ -250,6 +262,8 @@ export const Inspector = React.memo(function Inspector({
             pageTitle={pageTitle}
             pagePath={pagePath}
             initialShowInMenu={initialShowInMenu}
+            initialSeoTitle={initialSeoTitle}
+            initialSeoDescription={initialSeoDescription}
             theme={theme}
             business={business}
             chromeFocus={chromeFocus}
@@ -282,6 +296,8 @@ const PagePanel = React.memo(function PagePanel({
   pageTitle,
   pagePath,
   initialShowInMenu,
+  initialSeoTitle,
+  initialSeoDescription,
   theme,
   business,
   chromeFocus,
@@ -295,11 +311,19 @@ const PagePanel = React.memo(function PagePanel({
   pageTitle: string;
   pagePath: string;
   initialShowInMenu: boolean;
+  initialSeoTitle: string;
+  initialSeoDescription: string;
   theme?: Theme;
   business?: CanvasBusiness;
   chromeFocus?: { area: "header" | "footer" | "site"; seq: number } | null;
   diagnostics: PageDiagnostic[];
-  onPageBasicsUpdated?: (patch: { title: string; path: string; showInMenu: boolean }) => void;
+  onPageBasicsUpdated?: (patch: {
+    title: string;
+    path: string;
+    showInMenu: boolean;
+    seoTitle?: string;
+    seoDescription?: string;
+  }) => void;
   onThemeChange?: (next: Theme) => void;
   onBusinessChange?: (next: CanvasBusiness) => void;
 }) {
@@ -313,12 +337,14 @@ const PagePanel = React.memo(function PagePanel({
   return (
     <div className="space-y-4">
       <PageBasicsPanel
-        key={`${pageId}:${pagePath}:${initialShowInMenu ? "1" : "0"}`}
+        key={`${pageId}:${pagePath}:${initialShowInMenu ? "1" : "0"}:${initialSeoTitle}:${initialSeoDescription}`}
         projectId={projectId}
         pageId={pageId}
         pageTitle={pageTitle}
         pagePath={pagePath}
         initialShowInMenu={initialShowInMenu}
+        initialSeoTitle={initialSeoTitle}
+        initialSeoDescription={initialSeoDescription}
         onUpdated={onPageBasicsUpdated}
       />
       {theme && business ? (
@@ -1126,6 +1152,8 @@ function PageBasicsPanel({
   pageTitle,
   pagePath,
   initialShowInMenu,
+  initialSeoTitle,
+  initialSeoDescription,
   onUpdated,
 }: {
   projectId: string;
@@ -1133,14 +1161,50 @@ function PageBasicsPanel({
   pageTitle: string;
   pagePath: string;
   initialShowInMenu: boolean;
-  onUpdated?: (patch: { title: string; path: string; showInMenu: boolean }) => void;
+  initialSeoTitle: string;
+  initialSeoDescription: string;
+  onUpdated?: (patch: {
+    title: string;
+    path: string;
+    showInMenu: boolean;
+    seoTitle?: string;
+    seoDescription?: string;
+  }) => void;
 }) {
   const content = useEditorStore((state) => state.content);
   const [title, setTitle] = React.useState(() => pageTitle || String(content.meta?.title ?? "").trim());
   const [path, setPath] = React.useState(pagePath);
   const [showInMenu, setShowInMenu] = React.useState(initialShowInMenu);
+  const [seoTitle, setSeoTitle] = React.useState(initialSeoTitle);
+  const [seoDescription, setSeoDescription] = React.useState(initialSeoDescription);
   const [busy, setBusy] = React.useState(false);
+  const [aiBusy, setAiBusy] = React.useState(false);
   const [feedback, setFeedback] = React.useState<{ ok: boolean; text: string } | null>(null);
+
+  async function suggestSeo() {
+    if (aiBusy) return;
+    setAiBusy(true);
+    setFeedback(null);
+    try {
+      const res = await suggestPageSeoWithAi({
+        projectId,
+        pageId,
+        pageTitle: title.trim() || pageTitle,
+        pagePath: path,
+      });
+      if (!res.ok) {
+        setFeedback({ ok: false, text: res.message });
+        return;
+      }
+      setSeoTitle(res.seoTitle);
+      setSeoDescription(res.seoDescription);
+      setFeedback({ ok: true, text: "Suggested search text added — click Save to apply." });
+    } catch {
+      setFeedback({ ok: false, text: "Could not suggest search copy right now." });
+    } finally {
+      setAiBusy(false);
+    }
+  }
 
   async function save(nextShowInMenu = showInMenu) {
     if (busy) return;
@@ -1157,6 +1221,8 @@ function PageBasicsPanel({
       title: trimmedTitle,
       path,
       showInMenu: nextShowInMenu,
+      seoTitle,
+      seoDescription,
     });
     setBusy(false);
     if (!result.ok) {
@@ -1166,16 +1232,26 @@ function PageBasicsPanel({
     const resolvedTitle = result.title ?? trimmedTitle;
     const resolvedPath = result.path ?? path;
     const resolvedMenu = result.showInMenu ?? nextShowInMenu;
+    const resolvedSeoTitle = result.seoTitle ?? seoTitle;
+    const resolvedSeoDesc = result.seoDescription ?? seoDescription;
     setPath(resolvedPath);
     setShowInMenu(resolvedMenu);
-    onUpdated?.({ title: resolvedTitle, path: resolvedPath, showInMenu: resolvedMenu });
+    setSeoTitle(resolvedSeoTitle);
+    setSeoDescription(resolvedSeoDesc);
+    onUpdated?.({
+      title: resolvedTitle,
+      path: resolvedPath,
+      showInMenu: resolvedMenu,
+      seoTitle: resolvedSeoTitle,
+      seoDescription: resolvedSeoDesc,
+    });
     setFeedback({ ok: true, text: "Page settings saved." });
     setTimeout(() => setFeedback(null), 2500);
   }
 
   return (
     <section className="rounded-input border border-border bg-surface p-2.5">
-      <h3 className="text-sm font-semibold text-text">Page name & top menu</h3>
+      <h3 className="text-sm font-semibold text-text">Page name, top menu &amp; SEO</h3>
       <div className="mt-2 space-y-2">
         <Field label="Page title (also shown in top menu)">
           <input
@@ -1204,6 +1280,39 @@ function PageBasicsPanel({
             void save(checked);
           }}
         />
+        <div className="space-y-2 border-t border-border pt-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-text">Search appearance</span>
+            <button
+              type="button"
+              onClick={() => void suggestSeo()}
+              disabled={aiBusy}
+              className="inline-flex h-7 items-center gap-1 rounded-input border border-border bg-surface-muted px-2 text-[11px] font-semibold text-text hover:bg-surface disabled:opacity-50"
+            >
+              <Sparkles size={12} strokeWidth={1.75} aria-hidden />
+              {aiBusy ? "Writing…" : "Write with AI"}
+            </button>
+          </div>
+          <Field label={`Search title (${seoTitle.length}/60)`}>
+            <input
+              value={seoTitle}
+              maxLength={60}
+              onChange={(event) => setSeoTitle(event.target.value)}
+              placeholder={title || "Use default page title"}
+              className="h-9 w-full rounded-input border border-border bg-surface px-2 text-sm text-text outline-none focus:border-primary"
+            />
+          </Field>
+          <Field label={`Search description (${seoDescription.length}/160)`}>
+            <textarea
+              value={seoDescription}
+              maxLength={160}
+              rows={2}
+              onChange={(event) => setSeoDescription(event.target.value)}
+              placeholder="Short summary for Google & social links"
+              className="w-full rounded-input border border-border bg-surface p-2 text-sm text-text outline-none focus:border-primary"
+            />
+          </Field>
+        </div>
         <button
           type="button"
           onClick={() => void save(showInMenu)}

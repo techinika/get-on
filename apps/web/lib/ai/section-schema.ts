@@ -14,6 +14,11 @@ export const SECTION_TYPES = [
   "features",
   "faq",
   "cta",
+  "testimonials",
+  "pricing",
+  "steps",
+  "stats",
+  "contact-form",
 ] as const;
 
 export const SUBSCRIBE_SECTION_TYPES = [
@@ -226,6 +231,30 @@ function build(
   return { block: { id: base.id, ...parsed.data } };
 }
 
+function parsePricingTitle(title: string, text: string): { title: string; price: string; text: string } {
+  const titleMatch = title.match(/^(.*?)\s*(?:—|--|\||:)\s*([$€£]\s*\d[\d,.]*(?:\s*\/\s*[a-z]+|\+)?)$/i);
+  if (titleMatch?.[1] && titleMatch[2]) {
+    return { title: titleMatch[1].trim(), price: titleMatch[2].trim(), text };
+  }
+  const textMatch = text.match(/^([$€£]\s*\d[\d,.]*(?:\s*\/\s*[a-z]+|\+)?)\s*(?:—|--|\||:|-)\s*(.+)$/i);
+  if (textMatch?.[1] && textMatch[2]) {
+    return { title, price: textMatch[1].trim(), text: textMatch[2].trim() };
+  }
+  return { title, price: "", text };
+}
+
+function parseStatTitle(title: string): { value: string; title: string } {
+  const sepMatch = title.match(/^([^\s—|:]{1,24}(?:\s*[+%kKmMbB])?)\s*(?:—|--|\||:)\s*(.+)$/);
+  if (sepMatch?.[1] && sepMatch[2]) {
+    return { value: sepMatch[1].trim(), title: sepMatch[2].trim() };
+  }
+  const leadMatch = title.match(/^([+\-$€£]?\d[\d.,]*(?:[+%kKmMbB]|\s*(?:min|hrs?|days?|yrs?|years?|\/7))?)\s+(.+)$/i);
+  if (leadMatch?.[1] && leadMatch[2]) {
+    return { value: leadMatch[1].trim(), title: leadMatch[2].trim() };
+  }
+  return { value: title, title: "" };
+}
+
 export function blocksFromDraft(
   draft: SectionDraft | SubscribeSectionDraft,
   options?: { subscribeEnabled?: boolean; subscribeDefaults?: Partial<SubscribeSettings> },
@@ -244,7 +273,7 @@ export function blocksFromDraft(
           heading: item.heading,
           subheading: item.text,
           buttonLabel: "Get in touch",
-          buttonLink: { type: "none" },
+          buttonLink: { type: "anchor", anchor: "contact" },
           highlights: [],
           layout: "centered",
           height: "auto",
@@ -303,13 +332,88 @@ export function blocksFromDraft(
           eyebrow: item.eyebrow,
           heading: item.heading,
           text: item.text,
+          buttonLabel: "Contact us",
+          buttonLink: { type: "anchor", anchor: "contact" },
           primaryLabel: "Contact us",
-          primaryLink: { type: "none" },
+          primaryLink: { type: "anchor", anchor: "contact" },
           secondaryLabel: "",
           secondaryLink: { type: "none" },
           layout: "strip",
           align: "center",
           background: "soft",
+        });
+        break;
+      case "testimonials":
+        result = build("testimonials", {
+          eyebrow: item.eyebrow,
+          heading: item.heading,
+          subheading: item.text,
+          items: item.items.map((entry) => ({
+            quote: entry.text || entry.title,
+            author: entry.text ? entry.title : "Customer",
+          })),
+          layout: "grid",
+          columns: 3,
+          background: "soft",
+        });
+        break;
+      case "pricing":
+        result = build("pricing", {
+          eyebrow: item.eyebrow,
+          heading: item.heading,
+          subheading: item.text,
+          items: item.items.map((entry) => {
+            const parsed = parsePricingTitle(entry.title, entry.text);
+            return {
+              title: parsed.title,
+              ...(parsed.price ? { price: parsed.price } : {}),
+              text: parsed.text,
+            };
+          }),
+          layout: "cards",
+          columns: 3,
+          background: "plain",
+        });
+        break;
+      case "steps":
+        result = build("steps", {
+          eyebrow: item.eyebrow || "How it works",
+          heading: item.heading,
+          subheading: item.text,
+          items: item.items.map((entry, idx) => ({
+            number: String(idx + 1).padStart(2, "0"),
+            title: entry.title,
+            text: entry.text,
+          })),
+          layout: "index-list",
+          background: "plain",
+        });
+        break;
+      case "stats":
+        result = build("stats", {
+          eyebrow: item.eyebrow,
+          heading: item.heading,
+          subheading: item.text,
+          items: item.items.map((entry) => {
+            const parsed = parseStatTitle(entry.title);
+            return {
+              value: parsed.value,
+              ...(parsed.title ? { title: parsed.title } : {}),
+              text: entry.text,
+            };
+          }),
+          layout: "compact",
+          background: "soft",
+        });
+        break;
+      case "contact-form":
+        result = build("contact-form", {
+          eyebrow: item.eyebrow,
+          heading: item.heading,
+          subheading: item.text,
+          showName: true,
+          showPhone: false,
+          phoneRequired: false,
         });
         break;
       case "subscribe-form": {

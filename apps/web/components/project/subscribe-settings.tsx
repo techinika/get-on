@@ -3,13 +3,14 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Check, MailPlus } from "lucide-react";
+import { Check, EyeOff, Image as ImageIcon, MailPlus, Trash2, Type, Upload } from "lucide-react";
 import { AppPage } from "@/components/app/app-page";
 import { PageHeader } from "@/components/app/page-header";
 import { AppCard } from "@/components/app/card";
 import { InfoBox } from "@/components/app/info-box";
 import { SettingsSection } from "@/components/app/settings-section";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
 import { Input, Label, Textarea } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/toast";
@@ -17,11 +18,17 @@ import { cn } from "@/lib/utils";
 import {
   SUBSCRIBE_DESIGN_OPTIONS,
   SUBSCRIBE_LAYOUT_OPTIONS,
+  type CampaignBrandingMode,
   type SubscribeDesign,
   type SubscribeLayout,
   type SubscribeSettings as SubscribeSettingsType,
 } from "@/lib/subscribe/types";
-import { saveSubscribeSettingsAction } from "@/app/dashboard/(shell)/projects/[projectId]/subscribers/actions";
+import { safeCampaignMediaUrl } from "@/lib/subscribe/validation";
+import {
+  listProjectMediaAction,
+  saveSubscribeSettingsAction,
+  type ProjectMediaAsset,
+} from "@/app/dashboard/(shell)/projects/[projectId]/subscribers/actions";
 
 export type SubscribeFormPage = {
   pageId: string;
@@ -50,6 +57,11 @@ export function SubscribeSettings({
   const [settings, setSettings] = React.useState(initialSettings);
   const [dirty, setDirty] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
+  const [logoModalOpen, setLogoModalOpen] = React.useState(false);
+  const [assets, setAssets] = React.useState<ProjectMediaAsset[]>([]);
+  const [assetsLoaded, setAssetsLoaded] = React.useState(false);
+  const [loadingAssets, setLoadingAssets] = React.useState(false);
+  const [uploadingLogo, setUploadingLogo] = React.useState(false);
 
   const enabledCount =
     Number(settings.showName) + Number(settings.showEmail) + Number(settings.showPhone);
@@ -67,7 +79,74 @@ export function SubscribeSettings({
     update({ [field]: nextValue } as Partial<SubscribeSettingsType>);
   }
 
+  async function ensureAssets() {
+    if (assetsLoaded) return;
+    setLoadingAssets(true);
+    const res = await listProjectMediaAction(projectId);
+    setLoadingAssets(false);
+    if (res.ok) {
+      setAssets(res.items);
+      setAssetsLoaded(true);
+    }
+  }
+
+  async function handleLogoUpload(file: File) {
+    setUploadingLogo(true);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const response = await fetch(`/api/projects/${projectId}/media`, {
+        method: "POST",
+        body: form,
+      });
+      const payload = (await response.json().catch(() => null)) as {
+        media?: {
+          id: string;
+          url: string;
+          filename: string;
+          mime: string;
+          alt?: string | null;
+          size_bytes?: number;
+        };
+        error?: string;
+      } | null;
+      if (!response.ok || !payload?.media?.url) {
+        const msg =
+          payload?.error === "UNSUPPORTED_FILE"
+            ? "Please choose a JPG, PNG, or WebP logo image."
+            : payload?.error === "FILE_TOO_LARGE"
+              ? "Please choose a logo image under 5 MB."
+              : payload?.error === "STORAGE_LIMIT_REACHED"
+                ? "Your plan storage limit has been reached."
+                : "Could not upload logo.";
+        toast(msg, "error");
+        return;
+      }
+      const uploaded: ProjectMediaAsset = {
+        id: payload.media.id,
+        url: payload.media.url,
+        filename: payload.media.filename,
+        mime: payload.media.mime,
+        alt: payload.media.alt ?? null,
+        sizeBytes: Number(payload.media.size_bytes ?? 0),
+      };
+      setAssets((prev) => [uploaded, ...prev]);
+      setAssetsLoaded(true);
+      update({ brandingMode: "logo", brandLogoUrl: uploaded.url });
+      setLogoModalOpen(false);
+      toast("Logo uploaded to Assets.", "success");
+    } catch {
+      toast("Upload failed. Please try again.", "error");
+    } finally {
+      setUploadingLogo(false);
+    }
+  }
+
   async function save() {
+    if (settings.brandingMode === "logo" && !safeCampaignMediaUrl(settings.brandLogoUrl)) {
+      toast("Upload or choose a logo image, or select another branding option.", "error");
+      return;
+    }
     setSaving(true);
     const res = await saveSubscribeSettingsAction(projectId, settings);
     setSaving(false);
@@ -80,6 +159,9 @@ export function SubscribeSettings({
     toast("Subscription defaults saved.", "success");
     router.refresh();
   }
+
+  const imageAssets = assets.filter((a) => a.mime.startsWith("image/"));
+  const safeLogoPreviewUrl = safeCampaignMediaUrl(settings.brandLogoUrl);
 
   return (
     <AppPage>
@@ -214,8 +296,8 @@ export function SubscribeSettings({
             </SettingsSection>
 
             <SettingsSection
-              title="Email sender name"
-              description="The display name shown in subscribers' inboxes when you send campaigns."
+              title="Email branding & sender"
+              description="Control the sender name, header logo, or branding removal for email campaigns."
             >
               <Label htmlFor="sub-from-name" optional>
                 From name
@@ -231,6 +313,118 @@ export function SubscribeSettings({
               <p className="mt-1.5 text-xs text-text-muted">
                 Leave blank to send campaigns using your website name ({projectName}).
               </p>
+
+              <div className="mt-5">
+                <Label>Email campaign header &amp; footer branding</Label>
+                <div className="mt-2 grid gap-2.5 sm:grid-cols-3">
+                  {(
+                    [
+                      {
+                        mode: "text" as CampaignBrandingMode,
+                        title: "Business name",
+                        desc: "Shows your sender name at the top and footer.",
+                        icon: <Type size={16} aria-hidden />,
+                      },
+                      {
+                        mode: "logo" as CampaignBrandingMode,
+                        title: "Custom logo",
+                        desc: "Displays your company logo at the top of emails.",
+                        icon: <ImageIcon size={16} aria-hidden />,
+                      },
+                      {
+                        mode: "none" as CampaignBrandingMode,
+                        title: "No branding",
+                        desc: "Plain unbranded email with only an unsubscribe link.",
+                        icon: <EyeOff size={16} aria-hidden />,
+                      },
+                    ]
+                  ).map((item) => {
+                    const selected = settings.brandingMode === item.mode;
+                    return (
+                      <button
+                        key={item.mode}
+                        type="button"
+                        onClick={() => update({ brandingMode: item.mode })}
+                        className={cn(
+                          "flex flex-col items-start rounded-input border p-3 text-left transition-colors",
+                          selected
+                            ? "border-primary bg-primary-soft/50"
+                            : "border-border bg-surface hover:bg-surface-muted",
+                        )}
+                      >
+                        <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-text">
+                          {item.icon}
+                          {item.title}
+                        </span>
+                        <span className="mt-1 text-xs leading-relaxed text-text-muted">
+                          {item.desc}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {settings.brandingMode === "logo" ? (
+                <div className="mt-4 space-y-3 rounded-input border border-border bg-surface-muted p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      {safeLogoPreviewUrl ? (
+                        <div className="flex h-12 items-center rounded-input border border-border bg-white px-3">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={safeLogoPreviewUrl}
+                            alt="Campaign logo preview"
+                            className="max-h-9 w-auto max-w-[160px] object-contain"
+                          />
+                        </div>
+                      ) : (
+                        <div className="flex h-12 items-center rounded-input border border-dashed border-border-strong bg-surface px-3 text-xs text-text-muted">
+                          No logo chosen
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          void ensureAssets();
+                          setLogoModalOpen(true);
+                        }}
+                      >
+                        <Upload size={14} aria-hidden />
+                        {safeLogoPreviewUrl ? "Change logo" : "Upload or choose logo"}
+                      </Button>
+                      {settings.brandLogoUrl ? (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => update({ brandLogoUrl: "" })}
+                        >
+                          <Trash2 size={14} aria-hidden />
+                          Clear
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div>
+                    <Label htmlFor="sub-logo-url" optional>
+                      Or paste logo image URL
+                    </Label>
+                    <Input
+                      id="sub-logo-url"
+                      type="url"
+                      className="mt-1"
+                      value={settings.brandLogoUrl}
+                      onChange={(e) => update({ brandLogoUrl: e.target.value })}
+                      placeholder="https://example.com/logo.png"
+                    />
+                  </div>
+                </div>
+              ) : null}
             </SettingsSection>
 
             <SettingsSection
@@ -304,6 +498,72 @@ export function SubscribeSettings({
           </div>
         </>
       )}
+
+      <Dialog
+        open={logoModalOpen}
+        onClose={() => (uploadingLogo ? undefined : setLogoModalOpen(false))}
+        title="Choose campaign logo"
+        width="form"
+        dismissible={!uploadingLogo}
+      >
+        <div className="space-y-4">
+          <div className="rounded-input border border-dashed border-border-strong bg-surface-muted p-4 text-center">
+            <p className="text-sm font-medium text-text">
+              Upload a new logo (PNG, JPG, or WebP — also saved to Assets)
+            </p>
+            <label className="mt-3 inline-flex cursor-pointer items-center gap-2 rounded-input bg-primary px-4 py-2 text-sm font-semibold text-on-primary hover:bg-primary-hover">
+              <Upload size={16} aria-hidden />
+              {uploadingLogo ? "Uploading..." : "Choose logo file"}
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="sr-only"
+                disabled={uploadingLogo}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void handleLogoUpload(file);
+                  e.target.value = "";
+                }}
+              />
+            </label>
+          </div>
+
+          <div>
+            <p className="text-sm font-semibold text-text">Or pick from project Assets</p>
+            {loadingAssets ? (
+              <p className="mt-2 text-sm text-text-muted">Loading Assets...</p>
+            ) : imageAssets.length === 0 ? (
+              <p className="mt-2 text-sm text-text-muted">
+                No images in Assets yet. Upload your logo above.
+              </p>
+            ) : (
+              <div className="mt-2 grid max-h-60 grid-cols-3 gap-2 overflow-y-auto pr-1">
+                {imageAssets.map((img) => (
+                  <button
+                    key={img.id}
+                    type="button"
+                    onClick={() => {
+                      update({ brandingMode: "logo", brandLogoUrl: img.url });
+                      setLogoModalOpen(false);
+                    }}
+                    className="group overflow-hidden rounded-input border border-border bg-surface-muted text-left hover:border-primary"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={img.url}
+                      alt={img.alt || img.filename}
+                      className="h-20 w-full bg-white object-contain p-1"
+                    />
+                    <span className="block truncate px-2 py-1 text-[11px] font-medium text-text">
+                      {img.filename}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </Dialog>
     </AppPage>
   );
 }

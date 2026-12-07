@@ -341,4 +341,47 @@ describe("ApiWorkerSender", () => {
     expect(email.html).toContain("Kiprop Bakery");
     expect(email.html).not.toContain("/brand/logo.png");
   });
+
+  it("supports custom logo branding, unbranded emails, and rejects unsafe logo URLs", () => {
+    const withLogo = subscriberCampaignEmail({
+      businessName: "Kiprop Bakery",
+      subject: "Logo edition",
+      bodyHtml: "<p>Fresh croissants.</p>",
+      bodyText: "Fresh croissants.",
+      brandingMode: "logo",
+      brandLogoUrl: "https://cdn.example.com/kiprop-logo.png",
+      unsubscribeUrl: "https://get-on.tech/api/public/unsubscribe?t=abc",
+    });
+    expect(withLogo.html).toContain('src="https://cdn.example.com/kiprop-logo.png"');
+    expect(withLogo.html).toContain("Sent by Kiprop Bakery.");
+
+    const unsafeLogo = subscriberCampaignEmail({
+      businessName: "Kiprop Bakery",
+      subject: "Logo check",
+      bodyHtml: "<p>Test.</p>",
+      bodyText: "Test.",
+      brandingMode: "logo",
+      brandLogoUrl: "javascript:alert(1)",
+      unsubscribeUrl: "https://get-on.tech/api/public/unsubscribe?t=abc",
+    });
+    expect(unsafeLogo.html).not.toContain("javascript:");
+    expect(unsafeLogo.html).toContain("Kiprop Bakery");
+
+    const unbranded = subscriberCampaignEmail({
+      businessName: "Kiprop Bakery",
+      subject: "Plain note",
+      bodyHtml: "<p>Quick reminder for tomorrow.</p>",
+      bodyText: "Quick reminder for tomorrow.",
+      brandingMode: "none",
+      brandLogoUrl: "https://cdn.example.com/kiprop-logo.png",
+      physicalAddress: "14 Kenyatta Ave, Nairobi",
+      unsubscribeUrl: "https://get-on.tech/api/public/unsubscribe?t=abc",
+    });
+    expect(unbranded.html).not.toContain("Kiprop Bakery");
+    expect(unbranded.html).not.toContain("kiprop-logo.png");
+    expect(unbranded.html).not.toContain("/brand/logo.png");
+    expect(unbranded.html).not.toContain("Sent by");
+    expect(unbranded.html).toContain("14 Kenyatta Ave, Nairobi");
+    expect(unbranded.html).toContain("Unsubscribe");
+  });
 });

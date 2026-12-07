@@ -2,7 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { subscriberCampaignEmail } from "@get-on/email";
+import { sanitizeFromName, subscriberCampaignEmail } from "@get-on/email";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getCurrentTeam } from "@/lib/team";
@@ -11,6 +11,7 @@ import { sendEmail } from "@/lib/email/send";
 import { cleanText } from "@/lib/contact/validation";
 import { publicMediaUrl } from "@/lib/media";
 import type {
+  CampaignBrandingMode,
   CampaignRecord,
   SubscribeSettings,
   SubscriberRecord,
@@ -21,7 +22,10 @@ import {
   hasAtLeastOneSubscribeField,
   normalizeEmailValue,
   normalizePhoneValue,
+  parseCampaignBrandingMode,
+  parseCampaignLogoUrl,
   parseSubscribeSettings,
+  resolveAbsoluteMediaUrl,
   serializeSubscribersCsv,
 } from "@/lib/subscribe/validation";
 import {
@@ -117,6 +121,39 @@ export async function saveSubscribeSettingsAction(
   const saved = await updateSubscribeSettings(allowed.admin, projectId, parsed);
   if (!saved) {
     return { ok: false, error: "Could not save form defaults." };
+  }
+  revalidateSubscribeRoutes(projectId);
+  return { ok: true, settings: saved };
+}
+
+export async function saveCampaignBrandingAction(
+  projectId: string,
+  input: {
+    fromName?: string;
+    brandingMode: CampaignBrandingMode;
+    brandLogoUrl?: string;
+  },
+): Promise<{ ok: true; settings: SubscribeSettings } | { ok: false; error: string }> {
+  const allowed = await guardSubscribe(projectId, "site.settings", false);
+  if (!allowed.ok) return allowed;
+
+  const loaded = await loadSubscribeStore(allowed.admin, projectId);
+  if (!loaded) return { ok: false, error: "Website not found." };
+
+  const parsed = parseSubscribeSettings({
+    ...loaded.store.settings,
+    ...(input.fromName !== undefined ? { fromName: input.fromName } : {}),
+    brandingMode: input.brandingMode,
+    ...(input.brandLogoUrl !== undefined ? { brandLogoUrl: input.brandLogoUrl } : {}),
+  });
+
+  if (parsed.brandingMode === "logo" && !parsed.brandLogoUrl) {
+    return { ok: false, error: "Upload or choose a logo image first." };
+  }
+
+  const saved = await updateSubscribeSettings(allowed.admin, projectId, parsed);
+  if (!saved) {
+    return { ok: false, error: "Could not save campaign branding." };
   }
   revalidateSubscribeRoutes(projectId);
   return { ok: true, settings: saved };
@@ -301,6 +338,9 @@ export async function sendSubscribeCampaignAction(
     preheader?: string;
     html: string;
     testEmail?: string;
+    fromName?: string;
+    brandingMode?: CampaignBrandingMode;
+    brandLogoUrl?: string;
   },
 ): Promise<
   | {
@@ -336,7 +376,26 @@ export async function sendSubscribeCampaignAction(
   const loaded = await loadSubscribeStore(allowed.admin, projectId);
   if (!loaded) return { ok: false, error: "Website not found." };
 
-  const senderName = loaded.store.settings.fromName.trim() || loaded.projectName;
+  const overrideFrom =
+    input.fromName !== undefined ? sanitizeFromName(cleanText(input.fromName), 80) : undefined;
+  const senderName =
+    (overrideFrom !== undefined ? overrideFrom : loaded.store.settings.fromName.trim()) ||
+    loaded.projectName;
+
+  const brandingMode =
+    input.brandingMode !== undefined
+      ? parseCampaignBrandingMode(input.brandingMode)
+      : loaded.store.settings.brandingMode;
+  const rawLogoUrl =
+    input.brandLogoUrl !== undefined
+      ? parseCampaignLogoUrl(input.brandLogoUrl)
+      : loaded.store.settings.brandLogoUrl;
+  const brandLogoUrl =
+    brandingMode === "logo" ? resolveAbsoluteMediaUrl(rawLogoUrl, appOrigin) : null;
+
+  if (brandingMode === "logo" && !brandLogoUrl) {
+    return { ok: false, error: "Upload or select a logo image, or switch branding mode." };
+  }
 
   if (input.testEmail !== undefined) {
     const testTo = normalizeEmailValue(input.testEmail);
@@ -351,6 +410,8 @@ export async function sendSubscribeCampaignAction(
       bodyText: compiled.text,
       unsubscribeUrl: `${appOrigin}/api/public/unsubscribe?preview=1`,
       physicalAddress: loaded.address,
+      brandingMode,
+      brandLogoUrl,
     });
     const res = await sendEmail({
       to: testTo,
@@ -407,6 +468,8 @@ export async function sendSubscribeCampaignAction(
           bodyText: compiled.text,
           unsubscribeUrl,
           physicalAddress: loaded.address,
+          brandingMode,
+          brandLogoUrl,
         });
         return sendEmail({
           to: recipient.email,

@@ -34,6 +34,8 @@ export async function PATCH(request: Request, { params }: Params) {
     path?: string;
     isHomepage?: boolean;
     showInMenu?: boolean;
+    seoTitle?: string | null;
+    seoDescription?: string | null;
     position?: number;
     blocks?: unknown[];
   } | null;
@@ -59,6 +61,15 @@ export async function PATCH(request: Request, { params }: Params) {
   }
   if (typeof body.showInMenu === "boolean") {
     updates.show_in_menu = body.showInMenu;
+  }
+  if (body.seoTitle !== undefined) {
+    const cleanSeoTitle = typeof body.seoTitle === "string" ? body.seoTitle.trim().slice(0, 60) : "";
+    updates.seo_title = cleanSeoTitle || null;
+  }
+  if (body.seoDescription !== undefined) {
+    const cleanSeoDesc =
+      typeof body.seoDescription === "string" ? body.seoDescription.trim().slice(0, 160) : "";
+    updates.seo_description = cleanSeoDesc || null;
   }
   if (typeof body.path === "string") {
     const path = slugify(body.path);

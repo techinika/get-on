@@ -255,6 +255,8 @@ describe("subscribe domain & validation", () => {
         submitLabel: "Count me in",
         successMessage: "Welcome aboard!",
         fromName: "Kiprop Bakery",
+        brandingMode: "text",
+        brandLogoUrl: "",
       },
     });
     expect(enabledTask).not.toBe(baseTask);
@@ -286,12 +288,46 @@ describe("subscribe domain & validation", () => {
     }
   });
 
-  it("sanitizes optional fromName inside parseSubscribeSettings", () => {
+  it("sanitizes optional fromName, brandingMode, and brandLogoUrl inside parseSubscribeSettings", () => {
     expect(parseSubscribeSettings(null).fromName).toBe("");
+    expect(parseSubscribeSettings(null).brandingMode).toBe("text");
+    expect(parseSubscribeSettings(null).brandLogoUrl).toBe("");
     expect(
       parseSubscribeSettings({
         fromName: '  Kiprop\r\n"Bakery" <test@evil.com>  ',
       }).fromName,
     ).toBe("Kiprop Bakery test@evil.com");
+
+    expect(
+      parseSubscribeSettings({
+        brandingMode: "logo",
+        brandLogoUrl: "/api/media/logo.png",
+      }),
+    ).toMatchObject({
+      brandingMode: "logo",
+      brandLogoUrl: "/api/media/logo.png",
+    });
+
+    expect(
+      parseSubscribeSettings({
+        brandingMode: "invalid-mode",
+        brandLogoUrl: "javascript:alert(1)",
+      }),
+    ).toMatchObject({
+      brandingMode: "text",
+      brandLogoUrl: "",
+    });
+  });
+
+  it("emits email-consistent inline typography styles when compiling campaign HTML", () => {
+    const compiled = compileCampaignHtml(
+      '<h2>Update</h2><p>Hello world</p><ul><li>Item one</li></ul><hr />',
+      { forEmail: true },
+    );
+    expect(compiled.html).toContain('<h2 style="margin:20px 0 10px;');
+    expect(compiled.html).toContain('<p style="margin:0 0 12px;">');
+    expect(compiled.html).toContain('<ul style="margin:0 0 14px;padding-left:20px;">');
+    expect(compiled.html).toContain('<li style="margin:4px 0;">');
+    expect(compiled.html).toContain('<hr style="border:0;border-top:1px solid #E8DFD0;margin:18px 0;" />');
   });
 });

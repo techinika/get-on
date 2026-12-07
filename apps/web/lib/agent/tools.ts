@@ -21,11 +21,13 @@ import { AI_TASKS } from "@get-on/ai";
 import {
   collectContentBlocks,
   isPageContentV5,
+  pageFromBlocks,
   replaceNode,
   richTextFromPlain,
   richTextToPlain,
   validateContent,
   validateContentV5,
+  type Block,
   type RichNode,
 } from "@get-on/blocks";
 import { PLUGIN_MANIFESTS } from "@get-on/plugins";
@@ -872,9 +874,11 @@ export const improveText: ToolExecutor<ImproveTextInput, { pageId: string; revis
           ? p.text
           : typeof p.subheading === "string"
             ? p.subheading
-            : p.doc
-              ? richTextToPlain(p.doc as RichNode)
-              : "";
+            : typeof p.heading === "string"
+              ? p.heading
+              : p.doc
+                ? richTextToPlain(p.doc as RichNode)
+                : "";
       const result = await runTask("text.improve", {
         teamId: actor.teamId,
         userId: actor.userId,
@@ -891,6 +895,12 @@ export const improveText: ToolExecutor<ImproveTextInput, { pageId: string; revis
           nodeProps.doc = richTextFromPlain(result.text);
         } else if (typeof nodeProps.subheading === "string" && typeof nodeProps.text !== "string") {
           nodeProps.subheading = result.text;
+        } else if (
+          typeof nodeProps.heading === "string" &&
+          typeof nodeProps.text !== "string" &&
+          typeof nodeProps.subheading !== "string"
+        ) {
+          nodeProps.heading = result.text;
         } else {
           nodeProps.text = result.text;
         }
@@ -1010,8 +1020,17 @@ export const updatePageBlocks: ToolExecutor<UpdatePageBlocksInput, { pageId: str
     properties: {
       pageId: JSON_SCHEMA_STRING,
       blocks: {
-        type: "array",
-        items: { type: "object", properties: {}, additionalProperties: true },
+        oneOf: [
+          {
+            type: "array",
+            items: { type: "object", properties: {}, additionalProperties: true },
+          },
+          {
+            type: "object",
+            properties: {},
+            additionalProperties: true,
+          },
+        ],
       },
       expectedRevision: { type: "integer" },
     },
@@ -1105,6 +1124,8 @@ export const createPageSchema = z.object({
   projectId: z.string().uuid(),
   title: z.string().min(1).max(120),
   path: z.string().optional(),
+  seoTitle: z.string().max(120).optional().nullable(),
+  seoDescription: z.string().max(160).optional().nullable(),
 });
 
 export type CreatePageInput = z.infer<typeof createPageSchema>;
@@ -1119,6 +1140,8 @@ export const createPage: ToolExecutor<CreatePageInput, { page: { id: string; tit
       projectId: JSON_SCHEMA_STRING,
       title: JSON_SCHEMA_STRING,
       path: JSON_SCHEMA_STRING,
+      seoTitle: JSON_SCHEMA_STRING,
+      seoDescription: JSON_SCHEMA_STRING,
     },
     required: ["projectId", "title"],
   },
@@ -1172,7 +1195,9 @@ export const createPage: ToolExecutor<CreatePageInput, { page: { id: string; tit
         path,
         position: (maxRow?.position ?? -1) + 1,
         is_homepage: false,
-        blocks: [],
+        blocks: pageFromBlocks([]),
+        seo_title: fields.seoTitle?.trim() ? fields.seoTitle.trim().slice(0, 120) : fields.title.slice(0, 60),
+        seo_description: fields.seoDescription?.trim() ? fields.seoDescription.trim().slice(0, 160) : null,
         updated_by: actor.userId,
       })
       .select("id, title, path")
@@ -1412,23 +1437,41 @@ export const deletePage: ToolExecutor<DeletePageInput, { pageId: string }> = {
 };
 
 export const updateSeoSchema = z.object({
+  projectId: z.string().uuid().optional(),
   pageId: z.string().uuid().optional(),
+  expectedRevision: z.number().int().nonnegative().optional(),
   seoTitle: z.string().max(120).optional().nullable(),
-  seoDescription: z.string().max(155).optional().nullable(),
+  seoDescription: z.string().max(160).optional().nullable(),
+  siteSeoTitle: z.string().max(120).optional().nullable(),
+  siteSeoDescription: z.string().max(160).optional().nullable(),
+  siteTitleFormat: z.string().max(80).optional().nullable(),
 });
 
 export type UpdateSeoInput = z.infer<typeof updateSeoSchema>;
 
-export const updateSeo: ToolExecutor<UpdateSeoInput, { pageId: string | null; seoTitle: string | null; seoDescription: string | null }> = {
+export const updateSeo: ToolExecutor<
+  UpdateSeoInput,
+  {
+    pageId: string | null;
+    projectId: string | null;
+    seoTitle: string | null;
+    seoDescription: string | null;
+  }
+> = {
   name: "update_seo",
-  description: "Update a page's title and description for search engines.",
+  description: "Update a page's or site's title and description for search engines.",
   schema: updateSeoSchema,
   jsonSchema: {
     type: "object",
     properties: {
+      projectId: JSON_SCHEMA_STRING,
       pageId: JSON_SCHEMA_STRING,
+      expectedRevision: { type: "integer" },
       seoTitle: JSON_SCHEMA_STRING,
       seoDescription: JSON_SCHEMA_STRING,
+      siteSeoTitle: JSON_SCHEMA_STRING,
+      siteSeoDescription: JSON_SCHEMA_STRING,
+      siteTitleFormat: JSON_SCHEMA_STRING,
     },
   },
   execute: async (input, ctx) => {
@@ -1440,46 +1483,97 @@ export const updateSeo: ToolExecutor<UpdateSeoInput, { pageId: string | null; se
     const fields = input as UpdateSeoInput;
 
     const supabase = await createClient();
-    if (!fields.pageId) return { ok: false, code: "NOT_FOUND", message: "No page specified." };
-    const { data: page } = await supabase
-      .from("pages")
-      .select("id, project_id, revision")
-      .eq("id", fields.pageId)
-      .maybeSingle();
-    if (!page) return { ok: false, code: "NOT_FOUND", message: "Page not found." };
+    const admin = createAdminClient();
+    const hasSiteUpdates =
+      fields.siteSeoTitle !== undefined ||
+      fields.siteSeoDescription !== undefined ||
+      fields.siteTitleFormat !== undefined;
+    const hasPageUpdates =
+      fields.seoTitle !== undefined || fields.seoDescription !== undefined;
 
-    const updates: Record<string, unknown> = {};
-    if (fields.seoTitle !== undefined) updates.seo_title = fields.seoTitle;
-    if (fields.seoDescription !== undefined) updates.seo_description = fields.seoDescription;
-    if (Object.keys(updates).length === 0) {
+    if (!fields.pageId && !(fields.projectId && hasSiteUpdates)) {
+      return { ok: false, code: "NOT_FOUND", message: "No page or site specified." };
+    }
+
+    let resolvedProjectId = fields.projectId ?? null;
+    if (fields.pageId) {
+      const { data: page } = await supabase
+        .from("pages")
+        .select("id, project_id, revision")
+        .eq("id", fields.pageId)
+        .maybeSingle();
+      if (!page) return { ok: false, code: "NOT_FOUND", message: "Page not found." };
+      resolvedProjectId = String(page.project_id);
+      if (
+        fields.expectedRevision !== undefined &&
+        page.revision !== fields.expectedRevision
+      ) {
+        return {
+          ok: false,
+          code: "REVISION_CONFLICT",
+          message: "The page was changed by someone else. Please reload and try again.",
+        };
+      }
+      if (hasPageUpdates) {
+        const updates: Record<string, unknown> = {};
+        if (fields.seoTitle !== undefined) updates.seo_title = fields.seoTitle;
+        if (fields.seoDescription !== undefined) updates.seo_description = fields.seoDescription;
+        const { error } = await supabase.from("pages").update(updates).eq("id", fields.pageId);
+        if (error) return { ok: false, code: "SAVE_FAILED", message: "We could not save the SEO settings." };
+      }
+    }
+
+    if (resolvedProjectId && hasSiteUpdates) {
+      if (!(await verifyAgentProject(admin, actor.teamId, resolvedProjectId))) {
+        return { ok: false, code: "NOT_FOUND", message: "Website not found." };
+      }
+      const sitePatch: Record<string, unknown> = { project_id: resolvedProjectId };
+      if (fields.siteSeoTitle !== undefined) sitePatch.seo_site_title = fields.siteSeoTitle;
+      if (fields.siteSeoDescription !== undefined) sitePatch.seo_description = fields.siteSeoDescription;
+      if (fields.siteTitleFormat !== undefined) sitePatch.seo_title_format = fields.siteTitleFormat;
+      const { error: siteError } = await supabase
+        .from("project_settings")
+        .upsert(sitePatch, { onConflict: "project_id" });
+      if (siteError) {
+        return { ok: false, code: "SAVE_FAILED", message: "We could not save site SEO settings." };
+      }
+    }
+
+    if (!hasPageUpdates && !hasSiteUpdates) {
       return { ok: false, code: "NOTHING_TO_UPDATE", message: "No SEO fields were provided." };
     }
 
-    const { error } = await supabase.from("pages").update(updates).eq("id", fields.pageId);
-    if (error) return { ok: false, code: "SAVE_FAILED", message: "We could not save the SEO settings." };
-
-    await logActivity({
-      projectId: page.project_id,
-      actorUserId: actor.userId,
-      event: "agent.update_seo",
-      summary: "Assistant updated page SEO",
-      meta: { pageId: fields.pageId },
-    });
-    await recordSecurityEvent({
-      userId: actor.userId,
-      teamId: actor.teamId,
-      category: "account",
-      event: "agent.update_seo",
-      severity: "info",
-      summary: "Assistant updated page SEO",
-      meta: { pageId: fields.pageId },
-      visibleToUser: true,
-    });
-    await broadcastRun(ctx, "page_updated", { pageId: fields.pageId });
+    if (resolvedProjectId) {
+      await logActivity({
+        projectId: resolvedProjectId,
+        actorUserId: actor.userId,
+        event: "agent.update_seo",
+        summary: "Assistant updated SEO settings",
+        meta: { pageId: fields.pageId ?? null },
+      });
+      await recordSecurityEvent({
+        userId: actor.userId,
+        teamId: actor.teamId,
+        category: "account",
+        event: "agent.update_seo",
+        severity: "info",
+        summary: "Assistant updated SEO settings",
+        meta: { pageId: fields.pageId ?? null },
+        visibleToUser: true,
+      });
+    }
+    if (fields.pageId) {
+      await broadcastRun(ctx, "page_updated", { pageId: fields.pageId });
+    }
 
     return {
       ok: true,
-      data: { pageId: fields.pageId, seoTitle: fields.seoTitle ?? null, seoDescription: fields.seoDescription ?? null },
+      data: {
+        pageId: fields.pageId ?? null,
+        projectId: resolvedProjectId,
+        seoTitle: fields.seoTitle ?? null,
+        seoDescription: fields.seoDescription ?? null,
+      },
     };
   },
 };
@@ -1911,6 +2005,7 @@ export const sendReply: ToolExecutor<SendReplyInput, { messageId: string; sent: 
 export const generatePageSchema = z.object({
   projectId: z.string().uuid(),
   brief: z.string().min(1).max(20000),
+  title: z.string().min(1).max(120).optional(),
 });
 
 export type GeneratePageInput = z.infer<typeof generatePageSchema>;
@@ -1921,7 +2016,11 @@ export const generatePage: ToolExecutor<GeneratePageInput, { page: { id: string;
   schema: generatePageSchema,
   jsonSchema: {
     type: "object",
-    properties: { projectId: JSON_SCHEMA_STRING, brief: JSON_SCHEMA_STRING },
+    properties: {
+      projectId: JSON_SCHEMA_STRING,
+      brief: JSON_SCHEMA_STRING,
+      title: JSON_SCHEMA_STRING,
+    },
     required: ["projectId", "brief"],
   },
   execute: async (input, ctx) => {
@@ -1956,15 +2055,32 @@ export const generatePage: ToolExecutor<GeneratePageInput, { page: { id: string;
       return { ok: false, code: result.code, message: result.message };
     }
 
-    const data = result.data as { pages?: Array<{ title: string; blocks: unknown }> } | null;
-    const pageDraft = data?.pages?.[0];
-    if (!pageDraft) {
+    const generatedBlocks = Array.isArray(result.data)
+      ? (result.data as Block[])
+      : null;
+    if (!generatedBlocks || generatedBlocks.length === 0) {
       return { ok: false, code: "AI_BAD_RESULT", message: "The assistant could not generate a page." };
     }
 
+    const heroBlock = generatedBlocks.find((b) => b.type === "hero") ?? generatedBlocks[0];
+    const heroProps = heroBlock?.props ?? {};
+    const inferredTitle =
+      typeof heroProps.eyebrow === "string" && heroProps.eyebrow.trim()
+        ? heroProps.eyebrow.trim()
+        : typeof heroProps.heading === "string" && heroProps.heading.trim()
+          ? heroProps.heading.trim().slice(0, 60)
+          : fields.brief.trim().split(/[.!?\n]/)[0]?.trim().slice(0, 60) || "New Page";
+    const resolvedTitle = (fields.title?.trim() || inferredTitle).slice(0, 120);
+    const inferredSeoDesc =
+      typeof heroProps.subheading === "string" && heroProps.subheading.trim()
+        ? heroProps.subheading.trim().slice(0, 160)
+        : typeof heroProps.text === "string" && heroProps.text.trim()
+          ? heroProps.text.trim().slice(0, 160)
+          : fields.brief.trim().slice(0, 160);
+
     const baseSlug =
       "/" +
-      (pageDraft.title
+      (resolvedTitle
         .trim()
         .toLowerCase()
         .replace(/\s+/g, "-")
@@ -1983,15 +2099,18 @@ export const generatePage: ToolExecutor<GeneratePageInput, { page: { id: string;
       -1,
     );
 
+    const v5Content = pageFromBlocks(generatedBlocks);
     const { data: createdPage, error } = await supabase
       .from("pages")
       .insert({
         project_id: fields.projectId,
-        title: pageDraft.title,
+        title: resolvedTitle,
         path,
         position: maxPosition + 1,
         is_homepage: false,
-        blocks: pageDraft.blocks,
+        blocks: v5Content,
+        seo_title: resolvedTitle.slice(0, 60),
+        seo_description: inferredSeoDesc || null,
         updated_by: actor.userId,
       })
       .select("id, title, path, blocks")

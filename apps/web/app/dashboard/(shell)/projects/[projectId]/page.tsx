@@ -202,8 +202,8 @@ export default async function OverviewPage({ params, searchParams }: Params) {
       ) : query.ai === "failed" ? (
         <InfoBox variant="warning" className="mb-6">
           {query.code
-            ? `${friendlyError(query.code)} We set up a starter page you can edit.`
-            : "We could not write your first page with AI. We set up a starter page you can edit."}
+            ? `${friendlyError(query.code)} We kept your starter pages with default copy so you can edit or retry AI writing.`
+            : "AI writing was unavailable. We kept your starter pages with default copy so you can edit or retry anytime."}
         </InfoBox>
       ) : null}
 

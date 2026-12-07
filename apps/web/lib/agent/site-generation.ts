@@ -4,7 +4,6 @@ import {
 import {
   materializeTemplate,
   requireSystemTemplate,
-  withDefaultImages,
   type Block,
 } from "@get-on/templates";
 import { createClient } from "@/lib/supabase/server";
@@ -304,7 +303,13 @@ export async function createSiteFromBrief(
   const { error: settingsError } = await supabase
     .from("project_settings")
     .upsert(
-      { project_id: project.id, theme: chosen.decision.theme, design_prefs: brief.designPrefs },
+      {
+        project_id: project.id,
+        theme: chosen.decision.theme,
+        design_prefs: brief.designPrefs,
+        seo_site_title: brief.name.slice(0, 60),
+        seo_description: brief.about.trim().slice(0, 160) || null,
+      },
       { onConflict: "project_id" },
     );
   if (settingsError) {
@@ -352,28 +357,6 @@ export async function createSiteFromBrief(
   }
 
   if (!aiResult || !aiResult.ok) {
-    const fallback = generateStarterContent({
-      businessName: brief.name,
-      businessType: brief.businessType,
-      description: brief.about,
-      phone: brief.contact.phone,
-      email: brief.contact.email,
-      address: brief.contact.address,
-      includeContactForm: brief.includeContactForm,
-      includeSubscribeForm: brief.includeSubscribeForm,
-      subscribeFields: brief.subscribeFields,
-    });
-    await supabase.from("pages").delete().eq("project_id", project.id);
-    await supabase.from("pages").insert({
-      project_id: project.id,
-      title: "Home",
-      path: "/",
-      position: 0,
-      is_homepage: true,
-      blocks: withDefaultImages(fallback.blocks, project.id),
-      seo_title: brief.name.slice(0, 60),
-      seo_description: brief.about.slice(0, 155) || null,
-    });
     await logTeamActivity({
       teamId: actor.teamId,
       actor: { userId: actor.userId },

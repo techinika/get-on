@@ -4,6 +4,7 @@ import { getCurrentTeam } from "@/lib/team";
 import { runTask } from "./pipeline";
 import {
   applyTemplateSlots,
+  batchTemplateSlots,
   collectTemplateSlots,
   type PageRow,
 } from "./template-slots";
@@ -81,35 +82,62 @@ export async function fillTemplateTextWithAi(input: {
     };
   }
 
-  const slots = input.compact
-    ? plan.slots.map((slot) => ({ id: slot.id, text: slot.text.slice(0, 80) }))
-    : plan.slots;
-  const existingText = JSON.stringify({ slots });
-  if (existingText.length > 20000) {
-    return {
-      ok: false,
-      code: "AI_TOO_LONG",
-      message: "This template has too much text for AI to rewrite at once.",
-    };
+  const batches = batchTemplateSlots(plan.slots, { compact: input.compact });
+  const replacements = new Map<string, string>();
+  let totalCredits = 0;
+  let succeededBatches = 0;
+  let lastRequestId = "";
+  let firstFailure: TemplateFillActionResult | null = null;
+  const userPrompt = [
+    context,
+    notes ||
+      "Rewrite the sample template text so it fits this business. Use the business facts and writing style.",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  for (let index = 0; index < batches.length; index += 1) {
+    const batch = batches[index]!;
+    const existingText = JSON.stringify({ slots: batch });
+    if (existingText.length > 20000) continue;
+
+    const result = await runTask(input.taskId ?? "template.fill", {
+      teamId: current.team.teamId,
+      userId: current.user.id,
+      projectId: input.projectId,
+      userInput:
+        batches.length > 1
+          ? `${userPrompt}\n\nPart ${index + 1} of ${batches.length}.`
+          : userPrompt,
+      existingText,
+    });
+    if (!result.ok) {
+      if (!firstFailure) firstFailure = result;
+      if (succeededBatches === 0 && ["AI_DISABLED", "AI_PLAN_INACTIVE", "AI_CREDITS", "AI_NOT_CONFIGURED"].includes(result.code)) {
+        return result;
+      }
+      continue;
+    }
+
+    succeededBatches += 1;
+    totalCredits += result.credits;
+    lastRequestId = result.requestId;
+    const draft = result.data as TemplateFillDraft;
+    for (const slot of draft.slots) {
+      replacements.set(slot.id, slot.text);
+    }
   }
 
-  const result = await runTask(input.taskId ?? "template.fill", {
-    teamId: current.team.teamId,
-    userId: current.user.id,
-    projectId: input.projectId,
-    userInput: [
-      context,
-      notes ||
-        "Rewrite the sample template text so it fits this business. Use the business facts and writing style.",
-    ]
-      .filter(Boolean)
-      .join("\n\n"),
-    existingText,
-  });
-  if (!result.ok) return result;
+  if (succeededBatches === 0) {
+    return (
+      firstFailure ?? {
+        ok: false,
+        code: "AI_BAD_RESULT",
+        message: "AI could not rewrite your page text. Try again.",
+      }
+    );
+  }
 
-  const draft = result.data as TemplateFillDraft;
-  const replacements = new Map(draft.slots.map((slot) => [slot.id, slot.text]));
   const applied = applyTemplateSlots(pages, plan, replacements);
 
   for (const page of applied.pages) {
@@ -131,8 +159,8 @@ export async function fillTemplateTextWithAi(input: {
 
   return {
     ok: true,
-    requestId: result.requestId,
-    credits: result.credits,
+    requestId: lastRequestId,
+    credits: totalCredits,
     changed: applied.changed,
   };
 }

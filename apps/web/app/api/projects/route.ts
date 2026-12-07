@@ -249,7 +249,15 @@ export async function POST(request: Request) {
 
     const { data: insertedSettings, error: themeError } = await supabase
       .from("project_settings")
-      .upsert({ project_id: project.id, theme: materialized.theme }, { onConflict: "project_id" })
+      .upsert(
+        {
+          project_id: project.id,
+          theme: materialized.theme,
+          seo_site_title: name.slice(0, 60),
+          seo_description: about.trim().slice(0, 160) || null,
+        },
+        { onConflict: "project_id" },
+      )
       .select("project_id")
       .single();
     if (themeError || !insertedSettings) {
@@ -393,6 +401,8 @@ export async function POST(request: Request) {
           project_id: project.id,
           theme: decision.theme,
           design_prefs: designPrefs,
+          seo_site_title: name.slice(0, 60),
+          seo_description: about.trim().slice(0, 160) || null,
         },
         { onConflict: "project_id" },
       )
@@ -502,38 +512,6 @@ export async function POST(request: Request) {
     }
 
     if (!fill || !fill.ok) {
-      await supabase.from("pages").delete().eq("project_id", project.id);
-      const fallback = generateStarterContent({
-        businessName: name,
-        businessType,
-        description: about,
-        phone: contact.phone ?? "",
-        email: contact.email ?? "",
-        address: contact.address ?? "",
-        includeContactForm,
-        includeSubscribeForm,
-        subscribeFields,
-      });
-      const { error: fallbackError } = await supabase.from("pages").insert({
-        project_id: project.id,
-        title: "Home",
-        path: "/",
-        position: 0,
-        is_homepage: true,
-        blocks: withDefaultImages(fallback.blocks, project.id),
-        seo_title: name.slice(0, 60),
-        seo_description: about.trim().slice(0, 155) || null,
-      });
-      if (fallbackError) {
-        try {
-          await supabase.from("projects").delete().eq("id", project.id);
-        } catch {
-          console.error("[projects] could not roll back a failed website");
-        }
-        const code = extractQuotaErrorCode(fallbackError) ?? "UNKNOWN";
-        return NextResponse.json({ error: code }, { status: quotaErrorStatus(code) });
-      }
-
       invalidateQuickFind(current.team.teamId);
       await logTeamActivity({
         teamId: current.team.teamId,
@@ -593,6 +571,17 @@ export async function POST(request: Request) {
     subscribeFields,
   });
 
+  await supabase
+    .from("project_settings")
+    .upsert(
+      {
+        project_id: project.id,
+        seo_site_title: name.slice(0, 60),
+        seo_description: about.trim().slice(0, 160) || null,
+      },
+      { onConflict: "project_id" },
+    );
+
   const { data: insertedPage, error: pageError } = await supabase
     .from("pages")
     .insert({
@@ -602,6 +591,8 @@ export async function POST(request: Request) {
       position: 0,
       is_homepage: true,
       blocks: withDefaultImages(content.blocks, project.id),
+      seo_title: name.slice(0, 60),
+      seo_description: about.trim().slice(0, 160) || null,
     })
     .select("id")
     .single();

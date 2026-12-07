@@ -18,7 +18,7 @@ import { touchProject } from "@/lib/project-activity";
 import { deleteR2Objects, hasWorkerCredentials, putR2Object } from "@/lib/cloudflare/storage";
 import { publicMediaUrl } from "@/lib/media";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { aiConfig } from "./config";
+import { aiConfig, hasAiProviderCredentials } from "./config";
 import type { AiFlags } from "./guards";
 import {
   checkRateLimits,
@@ -175,6 +175,7 @@ export async function runImageTask(
 
   try {
     if (!config.enabled) throw new AiError("AI_DISABLED");
+    if (!hasAiProviderCredentials(config)) throw new AiError("AI_NOT_CONFIGURED");
 
     const settings = await loadAiSettings(admin);
     if (!settings.enabled) throw new AiError("AI_DISABLED");
@@ -194,6 +195,11 @@ export async function runImageTask(
     if (!input.projectId) {
       throw new AiError("AI_PROVIDER_ERROR", {
         details: { reason: "project_required" },
+      });
+    }
+    if (!hasWorkerCredentials()) {
+      throw new AiError("AI_NOT_CONFIGURED", {
+        details: { reason: "r2_not_configured" },
       });
     }
     await checkRateLimits(admin, input.teamId, input.userId);
@@ -478,6 +484,7 @@ export async function runImageTask(
       return failure(mapped, requestId);
     }
 
+    const derivedAlt = input.prompt.replace(/\s+/g, " ").trim().slice(0, 120);
     const { data: media, error: insertError } = await admin
       .from("media")
       .insert({
@@ -488,7 +495,7 @@ export async function runImageTask(
         size_bytes: processed.info.size,
         width: processed.info.width,
         height: processed.info.height,
-        alt: "",
+        alt: derivedAlt,
         created_by: input.userId,
         ai_generated: true,
         ai_request_id: requestId,

@@ -21,7 +21,7 @@ import {
 } from "@get-on/ai";
 import { PLAN_BY_ID, type PlanId } from "@/lib/plans";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { aiConfig } from "./config";
+import { aiConfig, hasAiProviderCredentials } from "./config";
 import { sanitiseText, scanOutput, type AiFlags } from "./guards";
 import { ensureTeamMonthlyCredits } from "./jobs";
 import { syncTeamPlanCache } from "@/lib/quotas";
@@ -384,6 +384,7 @@ async function runTextTaskWithConfig(
       });
     }
     if (!config.enabled) throw new AiError("AI_DISABLED");
+    if (!hasAiProviderCredentials(config)) throw new AiError("AI_NOT_CONFIGURED");
 
     const settings = await loadAiSettings(admin);
     if (!settings.enabled) throw new AiError("AI_DISABLED");

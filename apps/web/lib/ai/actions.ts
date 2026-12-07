@@ -6,6 +6,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { getCurrentTeam } from "@/lib/team";
 import { runTask, type RunTextTaskResult } from "./pipeline";
 import { runImageTask, type RunImageTaskResult } from "./image-pipeline";
+import { parseSeoSuggestion, summarizePageTextForSeo } from "./seo";
 
 export type AiTextActionResult =
   | RunTextTaskResult
@@ -297,4 +298,97 @@ export async function describeImageWithAi(
       mime: media.mime || object.contentType || "image/jpeg",
     },
   });
+}
+
+export type SuggestPageSeoResult =
+  | { ok: true; seoTitle: string; seoDescription: string; credits: number }
+  | { ok: false; code: string; message: string };
+
+export async function suggestPageSeoWithAi(input: {
+  projectId: string;
+  pageId: string;
+  pageTitle?: string;
+  pagePath?: string;
+}): Promise<SuggestPageSeoResult> {
+  const current = await getCurrentTeam();
+  if (!current) {
+    return { ok: false, code: "AUTH", message: "Please sign in again." };
+  }
+  if (!["owner", "admin", "editor"].includes(current.team.role)) {
+    return {
+      ok: false,
+      code: "FORBIDDEN",
+      message: "Only editors, admins and the owner can use AI here.",
+    };
+  }
+
+  const admin = createAdminClient();
+  const [{ data: project }, { data: page }, { data: settings }] = await Promise.all([
+    admin
+      .from("projects")
+      .select("name, team_id, deleted_at, settings")
+      .eq("id", input.projectId)
+      .maybeSingle(),
+    admin
+      .from("pages")
+      .select("id, title, path, blocks")
+      .eq("id", input.pageId)
+      .eq("project_id", input.projectId)
+      .maybeSingle(),
+    admin
+      .from("project_settings")
+      .select("tagline, seo_site_title, seo_description")
+      .eq("project_id", input.projectId)
+      .maybeSingle(),
+  ]);
+
+  if (!project || project.team_id !== current.team.teamId || project.deleted_at) {
+    return { ok: false, code: "FORBIDDEN", message: "We could not find that website." };
+  }
+  if (!page) {
+    return { ok: false, code: "AI_BAD_RESULT", message: "We could not find that page." };
+  }
+
+  const pageTitle = (input.pageTitle ?? page.title ?? "Home").trim();
+  const pagePath = (input.pagePath ?? page.path ?? "/").trim();
+  const summary = summarizePageTextForSeo(page.blocks, 1400);
+  const projectJson =
+    project.settings && typeof project.settings === "object"
+      ? (project.settings as Record<string, unknown>)
+      : {};
+  const businessType =
+    typeof projectJson.businessType === "string" ? projectJson.businessType : "";
+  const tagline =
+    (settings?.tagline ?? (typeof projectJson.tagline === "string" ? projectJson.tagline : "")) || "";
+
+  const prompt = [
+    `Business: ${project.name}`,
+    businessType ? `Type: ${businessType}` : "",
+    tagline ? `Tagline: ${tagline}` : "",
+    `Page title: ${pageTitle}`,
+    `Page path: ${pagePath}`,
+    summary ? `Page content: ${summary}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const result = await runTask("seo.write", {
+    teamId: current.team.teamId,
+    userId: current.user.id,
+    projectId: input.projectId,
+    userInput: prompt,
+  });
+
+  if (!result.ok) return result;
+  const parsed = parseSeoSuggestion(result.text);
+  const seoTitle = parsed.title || pageTitle.slice(0, 60);
+  const seoDescription =
+    parsed.description || summary.slice(0, 155) || (settings?.seo_description ?? "").slice(0, 155);
+
+  return {
+    ok: true,
+    seoTitle,
+    seoDescription,
+    credits: result.credits,
+  };
 }

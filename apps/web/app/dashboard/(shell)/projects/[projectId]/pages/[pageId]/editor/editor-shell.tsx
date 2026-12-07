@@ -46,6 +46,8 @@ export function EditorShell({
   pageId,
   title,
   initialShowInMenu = true,
+  initialSeoTitle = "",
+  initialSeoDescription = "",
   initialContent,
   revision,
   theme,
@@ -61,6 +63,8 @@ export function EditorShell({
   pageId: string;
   title: string;
   initialShowInMenu?: boolean;
+  initialSeoTitle?: string;
+  initialSeoDescription?: string;
   path: string;
   initialContent: PageContentV5;
   revision: number;
@@ -87,6 +91,8 @@ export function EditorShell({
   const [pageTitle, setPageTitle] = React.useState(title);
   const [pagePath, setPagePath] = React.useState(path);
   const [showInMenu, setShowInMenu] = React.useState(initialShowInMenu);
+  const [seoTitle, setSeoTitle] = React.useState(initialSeoTitle);
+  const [seoDescription, setSeoDescription] = React.useState(initialSeoDescription);
   const [themeState, setThemeState] = React.useState<Theme>(theme);
   const [businessState, setBusinessState] = React.useState<CanvasBusiness>(business);
   const [mediaState, setMediaState] = React.useState<Array<[string, RenderImage]>>(media);
@@ -122,10 +128,18 @@ export function EditorShell({
   }, []);
 
   const handlePageBasicsUpdated = React.useCallback(
-    (patch: { title: string; path: string; showInMenu: boolean }) => {
+    (patch: {
+      title: string;
+      path: string;
+      showInMenu: boolean;
+      seoTitle?: string;
+      seoDescription?: string;
+    }) => {
       setPageTitle(patch.title);
       setPagePath(patch.path);
       setShowInMenu(patch.showInMenu);
+      if (patch.seoTitle !== undefined) setSeoTitle(patch.seoTitle);
+      if (patch.seoDescription !== undefined) setSeoDescription(patch.seoDescription);
       setNavState((prev) => {
         const href = patch.path === "/" || patch.path === "" ? "/" : `/${patch.path.replace(/^\//, "")}`;
         const exists = prev.some((item) => item.pageId === pageId);
@@ -528,6 +542,8 @@ export function EditorShell({
           pageTitle={pageTitle}
           pagePath={pagePath}
           initialShowInMenu={showInMenu}
+          initialSeoTitle={seoTitle}
+          initialSeoDescription={seoDescription}
           navPages={navState}
           theme={themeState}
           business={businessState}

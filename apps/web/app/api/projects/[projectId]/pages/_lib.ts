@@ -3,7 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { getCurrentTeam, planLimits, type CurrentTeam } from "@/lib/team";
 
 export const PAGE_COLUMNS =
-  "id, project_id, title, path, position, is_homepage, show_in_menu, blocks, created_at, updated_at";
+  "id, project_id, title, path, position, is_homepage, show_in_menu, seo_title, seo_description, blocks, created_at, updated_at";
 
 export type ProjectContext = {
   supabase: Awaited<ReturnType<typeof createClient>>;

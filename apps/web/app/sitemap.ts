@@ -18,7 +18,6 @@ export default function sitemap(): MetadataRoute.Sitemap {
     "/templates/category/developer-portfolio",
     "/templates/category/software-company",
     "/billing-policy",
-    "/report",
   ].map((path) => ({
     url: `${base}${path}`,
     lastModified: new Date(),

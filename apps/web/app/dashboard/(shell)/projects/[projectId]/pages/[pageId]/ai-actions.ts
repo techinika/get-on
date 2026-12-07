@@ -2,7 +2,13 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { blockWithIdSchema, migrateContent } from "@get-on/blocks";
+import {
+  blockWithIdSchema,
+  isPageContentV5,
+  migrateContent,
+  smartNodeFromBlock,
+  validateContentV5,
+} from "@get-on/blocks";
 import {
   generateSectionsWithAi,
   writeWithAi,
@@ -71,11 +77,27 @@ export async function appendAiSections(input: {
     .maybeSingle();
   if (!page) return { ok: false, code: "FORBIDDEN" };
 
-  const content = migrateContent(page.blocks);
-  const blocks = [...content.blocks, ...parsed.data.blocks];
+  let nextContent: unknown;
+  if (isPageContentV5(page.blocks)) {
+    const newNodes = parsed.data.blocks.map((block) => smartNodeFromBlock(block));
+    const nextV5 = {
+      ...page.blocks,
+      root: {
+        ...page.blocks.root,
+        children: [...(page.blocks.root.children ?? []), ...newNodes],
+      },
+    };
+    const checked = validateContentV5(nextV5);
+    if (!checked.ok) return { ok: false, code: "AI_BAD_RESULT" };
+    nextContent = nextV5;
+  } else {
+    const content = migrateContent(page.blocks);
+    nextContent = [...content.blocks, ...parsed.data.blocks];
+  }
+
   const { error } = await supabase
     .from("pages")
-    .update({ blocks })
+    .update({ blocks: nextContent })
     .eq("id", parsed.data.pageId)
     .eq("project_id", parsed.data.projectId);
   if (error) return { ok: false, code: "UNKNOWN" };

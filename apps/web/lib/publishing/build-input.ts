@@ -46,6 +46,7 @@ export type SourceSettings = {
   seo_description?: string | null;
   seo_title_format?: string | null;
   social_image_url?: string | null;
+  sitemap_include_images?: boolean | null;
   search_indexing?: boolean | null;
   tagline?: string | null;
   timezone?: string | null;
@@ -320,6 +321,7 @@ function toPublishPage(
     seoTitle: text(page.seo_title),
     seoDescription: text(page.seo_description),
     noindex: Boolean(page.hide_from_search) || !allowIndexing,
+    hideFromSearch: Boolean(page.hide_from_search),
     hidden: Boolean(page.is_hidden),
     showInMenu: page.show_in_menu !== false,
     blocks,
@@ -388,9 +390,12 @@ export function buildSiteInput(args: BuildInputArgs): BuildSiteInput {
       titleFormat: text(settings.seo_title_format),
       twitterHandle: text(settings.twitter_handle),
       allowIndexing,
+      ...(text(settings.social_image_url) ? { socialImage: text(settings.social_image_url) } : {}),
+      ...(settings.sitemap_include_images === false ? { sitemapIncludeImages: false } : {}),
     },
     verification: record(settings.verification) as {
       gscTag?: string;
+      gscFile?: string;
       bing?: string;
     },
     customNotFound: customNotFound(settings.custom_404),

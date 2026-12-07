@@ -84,14 +84,26 @@ export function PagesList({ project, teamName, planName, pageLimit, pages }: Pag
     title: string,
     path?: string,
     showInMenu?: boolean,
+    seoTitle?: string,
+    seoDescription?: string,
   ): Promise<string | null> {
     const snapshot = items;
     const nextPath = path && path !== page.path ? path : page.path;
     const nextShowInMenu = showInMenu ?? page.show_in_menu ?? true;
+    const cleanSeoTitle = seoTitle !== undefined ? seoTitle.trim().slice(0, 60) || null : page.seo_title ?? null;
+    const cleanSeoDesc =
+      seoDescription !== undefined ? seoDescription.trim().slice(0, 160) || null : page.seo_description ?? null;
     setItems(
       items.map((row) =>
         row.id === page.id
-          ? { ...row, title, path: nextPath, show_in_menu: nextShowInMenu }
+          ? {
+              ...row,
+              title,
+              path: nextPath,
+              show_in_menu: nextShowInMenu,
+              seo_title: cleanSeoTitle,
+              seo_description: cleanSeoDesc,
+            }
           : row,
       ),
     );
@@ -99,6 +111,8 @@ export function PagesList({ project, teamName, planName, pageLimit, pages }: Pag
       title,
       ...(path && path !== page.path ? { path } : {}),
       ...(typeof showInMenu === "boolean" ? { showInMenu } : {}),
+      ...(seoTitle !== undefined ? { seoTitle: cleanSeoTitle } : {}),
+      ...(seoDescription !== undefined ? { seoDescription: cleanSeoDesc } : {}),
     });
     if (!result.ok) {
       setItems(snapshot);
@@ -417,6 +431,7 @@ export function PagesList({ project, teamName, planName, pageLimit, pages }: Pag
       <RenamePageDialog
         open={renamePage !== null}
         page={renamePage}
+        projectId={project.id}
         subdomain={project.subdomain}
         onClose={() => setRenameId(null)}
         onRename={rename}

@@ -468,6 +468,93 @@
       font-size: 22px;
     }
   }
+
+  /* Live email-authentic TipTap editor typography matching compiled HTML output */
+  .gs-email-editor-prose {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 15px;
+    line-height: 24px;
+    color: #1f1a17;
+    word-break: break-word;
+  }
+
+  .gs-email-editor-prose > *:first-child {
+    margin-top: 0;
+  }
+
+  .gs-email-editor-prose p {
+    margin: 0 0 12px;
+  }
+
+  .gs-email-editor-prose h2 {
+    margin: 20px 0 10px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 18px;
+    line-height: 1.3;
+    font-weight: 700;
+    color: #1f1a17;
+  }
+
+  .gs-email-editor-prose h3 {
+    margin: 16px 0 8px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 16px;
+    line-height: 1.35;
+    font-weight: 600;
+    color: #1f1a17;
+  }
+
+  .gs-email-editor-prose ul {
+    margin: 0 0 14px;
+    padding-left: 20px;
+    list-style-type: disc;
+  }
+
+  .gs-email-editor-prose ol {
+    margin: 0 0 14px;
+    padding-left: 20px;
+    list-style-type: decimal;
+  }
+
+  .gs-email-editor-prose li {
+    margin: 4px 0;
+  }
+
+  .gs-email-editor-prose li p {
+    margin: 0;
+  }
+
+  .gs-email-editor-prose a {
+    color: #0b6b4f;
+    text-decoration: underline;
+  }
+
+  .gs-email-editor-prose blockquote {
+    margin: 14px 0;
+    padding: 10px 16px;
+    border-left: 3px solid #0b6b4f;
+    background: #f9f6f0;
+    color: #473e36;
+  }
+
+  .gs-email-editor-prose blockquote p:last-child {
+    margin-bottom: 0;
+  }
+
+  .gs-email-editor-prose hr {
+    border: 0;
+    border-top: 1px solid #e8dfd0;
+    margin: 18px 0;
+  }
+
+  .gs-email-editor-prose img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    border-radius: 8px;
+    margin: 14px 0;
+    border: 0;
+  }
 }
 
 /* -------------------------------------------------------------------------

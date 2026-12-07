@@ -91,26 +91,32 @@ function parseInlineToolCalls(rawContent: string): {
   const trimmed = rawContent.trim();
   if (!trimmed) return null;
 
-  const funcTagMatch = trimmed.match(/<function=([a-z0-9_]+)\s*>([\s\S]*?)<\/function>/i);
-  if (funcTagMatch?.[1]) {
-    const rawArgs = (funcTagMatch[2] ?? "").trim();
-    let args: unknown = {};
-    if (rawArgs) {
-      try {
-        args = JSON.parse(rawArgs);
-      } catch {
-        args = { _raw: rawArgs };
+  const funcMatches = Array.from(
+    trimmed.matchAll(/<function=([a-z0-9_]+)\s*>([\s\S]*?)<\/function>/gi),
+  );
+  if (funcMatches.length > 0) {
+    const toolCalls: AgentToolCall[] = funcMatches.map((match) => {
+      const rawArgs = (match[2] ?? "").trim();
+      let args: unknown = {};
+      if (rawArgs) {
+        try {
+          args = JSON.parse(rawArgs);
+        } catch {
+          args = { _raw: rawArgs };
+        }
       }
-    }
+      return {
+        id: crypto.randomUUID(),
+        name: match[1]!,
+        arguments: args,
+      };
+    });
+    const remainingText = trimmed
+      .replace(/<function=[a-z0-9_]+\s*>[\s\S]*?<\/function>/gi, "")
+      .trim();
     return {
-      toolCalls: [
-        {
-          id: crypto.randomUUID(),
-          name: funcTagMatch[1],
-          arguments: args,
-        },
-      ],
-      remainingText: "",
+      toolCalls,
+      remainingText,
     };
   }
 

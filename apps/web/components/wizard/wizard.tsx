@@ -138,6 +138,7 @@ export function Wizard({
   const [submitError, setSubmitError] = React.useState<string | null>(null);
   const [limitReached, setLimitReached] = React.useState(false);
   const [designLooks, setDesignLooks] = React.useState<DesignLookPreview[]>([]);
+  const [designLooksStale, setDesignLooksStale] = React.useState(false);
   const headingRef = React.useRef<HTMLHeadingElement>(null);
   const prevStepRef = React.useRef<number | null>(null);
 
@@ -456,6 +457,7 @@ export function Wizard({
                 prefs={state.designPrefs}
                 brief={state.designBrief}
                 looks={designLooks}
+                looksStale={designLooksStale}
                 selectedIndex={state.designLookIndex}
                 onPrefsChange={(designPrefs) =>
                   setState((prev) => ({ ...prev, designPrefs }))
@@ -464,6 +466,7 @@ export function Wizard({
                   setState((prev) => ({ ...prev, designBrief }))
                 }
                 onLooksChange={setDesignLooks}
+                onLooksStaleChange={setDesignLooksStale}
                 onSelectLook={(designLookIndex, designLookName) =>
                   setState((prev) => ({ ...prev, designLookIndex, designLookName }))
                 }

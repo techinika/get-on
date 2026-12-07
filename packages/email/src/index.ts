@@ -402,6 +402,8 @@ export function button(url: string, label: string): string {
   return `<p style="margin:24px 0;"><a href="${escapeHtml(cleanUrl)}" style="display:inline-block;background:#0B6B4F;color:#FFFFFF;text-decoration:none;font-weight:600;padding:12px 20px;border-radius:8px;">${escapeHtml(label)}</a></p>`;
 }
 
+export type CampaignBrandingMode = "text" | "logo" | "none";
+
 export function emailLayout(input: {
   title: string;
   preheader?: string;
@@ -409,12 +411,19 @@ export function emailLayout(input: {
   footer?: string;
   reason?: string;
   brandName?: string;
+  brandLogoUrl?: string | null;
+  hideBrand?: boolean;
 }): string {
   const appUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://get-on.tech").replace(/\/$/, "");
   const cleanBrand = sanitizeFromName(input.brandName);
-  const headerHtml = cleanBrand
-    ? `<div style="margin-bottom:20px;font-size:15px;font-weight:700;letter-spacing:-0.01em;color:#1F1A17;">${escapeHtml(cleanBrand)}</div>`
-    : `<div style="margin-bottom:20px;"><img src="${escapeHtml(appUrl)}/brand/logo.png" alt="Get-On" height="28" style="display:block;border:0;height:28px;" /></div>`;
+  const cleanLogo = input.brandLogoUrl ? safeUrl(input.brandLogoUrl) : null;
+  const headerHtml = input.hideBrand
+    ? ""
+    : cleanLogo
+      ? `<div style="margin-bottom:20px;"><img src="${escapeHtml(cleanLogo)}" alt="${escapeHtml(cleanBrand || "Logo")}" style="display:block;max-height:44px;width:auto;max-width:220px;border:0;" /></div>`
+      : cleanBrand
+        ? `<div style="margin-bottom:20px;font-size:15px;font-weight:700;letter-spacing:-0.01em;color:#1F1A17;">${escapeHtml(cleanBrand)}</div>`
+        : `<div style="margin-bottom:20px;"><img src="${escapeHtml(appUrl)}/brand/logo.png" alt="Get-On" height="28" style="display:block;border:0;height:28px;" /></div>`;
   const footerHtml = input.footer
     ? `<div style="margin-top:24px;padding-top:16px;border-top:1px solid #E8DFD0;color:#6D635B;font-size:12px;line-height:18px;">${input.footer}</div>`
     : input.reason
@@ -566,13 +575,21 @@ export function subscriberCampaignEmail(input: {
   bodyText: string;
   unsubscribeUrl?: string;
   physicalAddress?: string | null;
+  brandingMode?: CampaignBrandingMode;
+  brandLogoUrl?: string | null;
 }) {
+  const mode: CampaignBrandingMode = input.brandingMode ?? "text";
+  const hideBrand = mode === "none";
+  const cleanBiz = sanitizeFromName(input.businessName);
   const unsub = input.unsubscribeUrl ? safeUrl(input.unsubscribeUrl) : null;
   const address = (input.physicalAddress ?? "").trim();
   const addressHtml = address ? `<p style="margin:0 0 8px;">${escapeHtml(address)}</p>` : "";
+  const sentByPrefix = !hideBrand && cleanBiz ? `Sent by ${escapeHtml(cleanBiz)}. ` : "";
   const unsubHtml = unsub
-    ? `<p style="margin:0;">Sent by ${escapeHtml(input.businessName)}. <a href="${escapeHtml(unsub)}" style="color:#0B6B4F;">Unsubscribe</a></p>`
-    : `<p style="margin:0;">Sent by ${escapeHtml(input.businessName)}.</p>`;
+    ? `<p style="margin:0;">${sentByPrefix}<a href="${escapeHtml(unsub)}" style="color:#0B6B4F;">Unsubscribe</a></p>`
+    : sentByPrefix
+      ? `<p style="margin:0;">${sentByPrefix.trim()}</p>`
+      : "";
   const footer = `${addressHtml}${unsubHtml}`;
   const footerText = [address, unsub ? `Unsubscribe: ${unsub}` : ""].filter(Boolean).join("\n");
 
@@ -582,8 +599,10 @@ export function subscriberCampaignEmail(input: {
       title: input.subject,
       preheader: input.preheader ?? "",
       body: input.bodyHtml,
-      footer,
-      brandName: input.businessName,
+      footer: footer || undefined,
+      brandName: hideBrand ? undefined : cleanBiz || input.businessName,
+      brandLogoUrl: mode === "logo" ? input.brandLogoUrl : undefined,
+      hideBrand,
     }),
     text: `${input.bodyText}${footerText ? `\n\n---\n${footerText}` : ""}`,
   };

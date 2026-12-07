@@ -8,6 +8,8 @@ export type PageRow = {
   position: number;
   is_homepage: boolean;
   show_in_menu?: boolean | null;
+  seo_title?: string | null;
+  seo_description?: string | null;
   blocks: unknown[] | null;
   created_at?: string;
   updated_at?: string;

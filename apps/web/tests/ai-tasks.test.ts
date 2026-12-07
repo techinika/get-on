@@ -63,4 +63,76 @@ describe("AI text task definitions", () => {
     expect(task?.maxChars).toBeLessThanOrEqual(160);
     expect(VISION_TASKS["alt.describe"]?.version).toBe("alt.describe@1");
   });
+
+  it("supports expanded section types including testimonials, pricing, steps, stats, and contact-form", async () => {
+    const { SECTION_TYPES, blocksFromDraft } = await import("@/lib/ai/section-schema");
+    for (const expected of ["testimonials", "pricing", "steps", "stats", "contact-form"] as const) {
+      expect(SECTION_TYPES).toContain(expected);
+    }
+    const built = blocksFromDraft({
+      blocks: [
+        {
+          type: "pricing",
+          eyebrow: "Plans",
+          heading: "Simple pricing",
+          text: "Pick a plan.",
+          items: [{ title: "Starter — $29/mo", text: "Everything to launch." }],
+        },
+        {
+          type: "testimonials",
+          eyebrow: "Reviews",
+          heading: "Loved locally",
+          text: "Real stories",
+          items: [{ title: "Jane D.", text: "Fast and friendly service." }],
+        },
+        {
+          type: "stats",
+          eyebrow: "Proof",
+          heading: "Results",
+          text: "",
+          items: [{ title: "99.9% — Uptime", text: "Measured year-round." }],
+        },
+        {
+          type: "steps",
+          eyebrow: "",
+          heading: "How it works",
+          text: "",
+          items: [{ title: "Book a call", text: "Pick your time." }],
+        },
+        {
+          type: "contact-form",
+          eyebrow: "Reach out",
+          heading: "Message us",
+          text: "We reply in one business day.",
+          items: [],
+        },
+      ],
+    });
+    expect(built.ok).toBe(true);
+    if (built.ok) {
+      expect(built.data.map((b) => b.type)).toEqual([
+        "pricing",
+        "testimonials",
+        "stats",
+        "steps",
+        "contact-form",
+      ]);
+      expect((built.data[0]!.props.items as Array<{ price?: string }>)[0]?.price).toBe("$29/mo");
+      expect((built.data[1]!.props.items as Array<{ quote?: string; author?: string }>)[0]).toEqual({
+        quote: "Fast and friendly service.",
+        author: "Jane D.",
+      });
+      expect((built.data[2]!.props.items as Array<{ value?: string }>)[0]?.value).toBe("99.9%");
+      expect((built.data[3]!.props.items as Array<{ number?: string }>)[0]?.number).toBe("01");
+    }
+  });
+
+  it("parses AI SEO title and description lines safely", async () => {
+    const { parseSeoSuggestion } = await import("@/lib/ai/seo");
+    const parsed = parseSeoSuggestion(
+      'Title: "Artisan Sourdough Bakery | Nairobi"\nDescription: Fresh daily loaves and pastries baked in small batches.',
+    );
+    expect(parsed.title).toBe("Artisan Sourdough Bakery | Nairobi");
+    expect(parsed.description).toBe("Fresh daily loaves and pastries baked in small batches.");
+  });
 });

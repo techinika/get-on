@@ -231,7 +231,14 @@ export async function listEditorMedia(projectId: string): Promise<EditorMediaIte
 }
 
 export type PageBasicsResult =
-  | { ok: true; title?: string; path?: string; showInMenu?: boolean }
+  | {
+      ok: true;
+      title?: string;
+      path?: string;
+      showInMenu?: boolean;
+      seoTitle?: string;
+      seoDescription?: string;
+    }
   | { ok: false; code: string; message: string };
 
 function slugPagePath(input: string): string {
@@ -253,6 +260,8 @@ export async function updatePageBasics(input: {
   title?: string | null;
   path?: string | null;
   showInMenu?: boolean;
+  seoTitle?: string | null;
+  seoDescription?: string | null;
 }): Promise<PageBasicsResult> {
   const current = await getCurrentTeam();
   if (!current) return { ok: false, code: "AUTH", message: "Please sign in again." };
@@ -261,13 +270,24 @@ export async function updatePageBasics(input: {
   }
   const title = input.title == null ? undefined : input.title.trim();
   const path = input.path == null ? undefined : slugPagePath(input.path);
+  const hasSeoTitle = input.seoTitle !== undefined;
+  const hasSeoDesc = input.seoDescription !== undefined;
+  const seoTitle = hasSeoTitle ? String(input.seoTitle ?? "").trim().slice(0, 60) : undefined;
+  const seoDescription = hasSeoDesc ? String(input.seoDescription ?? "").trim().slice(0, 160) : undefined;
+
   if (title !== undefined && title.length === 0) {
     return { ok: false, code: "INVALID", message: "Give the page a title." };
   }
   if (path !== undefined && path !== "/" && !/^\/[a-z0-9-]+$/.test(path)) {
     return { ok: false, code: "INVALID", message: "That page address is not valid." };
   }
-  if (title === undefined && path === undefined && typeof input.showInMenu !== "boolean") {
+  if (
+    title === undefined &&
+    path === undefined &&
+    typeof input.showInMenu !== "boolean" &&
+    !hasSeoTitle &&
+    !hasSeoDesc
+  ) {
     return { ok: true };
   }
 
@@ -283,6 +303,8 @@ export async function updatePageBasics(input: {
   const updates: Record<string, unknown> = {};
   if (title !== undefined) updates.title = title;
   if (typeof input.showInMenu === "boolean") updates.show_in_menu = input.showInMenu;
+  if (hasSeoTitle) updates.seo_title = seoTitle || null;
+  if (hasSeoDesc) updates.seo_description = seoDescription || null;
   if (path !== undefined) {
     if (path !== page.path) {
       const { data: clash } = await supabase
@@ -323,6 +345,8 @@ export async function updatePageBasics(input: {
     ...(title !== undefined ? { title } : {}),
     ...(path !== undefined ? { path } : {}),
     ...(typeof input.showInMenu === "boolean" ? { showInMenu: input.showInMenu } : {}),
+    ...(hasSeoTitle ? { seoTitle: seoTitle ?? "" } : {}),
+    ...(hasSeoDesc ? { seoDescription: seoDescription ?? "" } : {}),
   };
 }
 

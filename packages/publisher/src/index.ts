@@ -65,6 +65,7 @@ export type SiteSettings = {
   showWatermark?: boolean;
   verification?: {
     gscTag?: string;
+    gscFile?: string;
     bing?: string;
     [key: string]: unknown;
   };
@@ -74,6 +75,8 @@ export type SiteSettings = {
     titleFormat?: string;
     twitterHandle?: string;
     allowIndexing?: boolean;
+    socialImage?: string;
+    sitemapIncludeImages?: boolean;
   };
   customNotFound?: {
     title?: string;
@@ -95,6 +98,7 @@ export type PublishPage = {
   seoTitle?: string | null;
   seoDescription?: string | null;
   noindex?: boolean;
+  hideFromSearch?: boolean;
   hidden?: boolean;
   showInMenu?: boolean;
   position?: number;
@@ -978,6 +982,27 @@ function renderSmartBlockHtml(
   }
 
   if (type === "newsletter") {
+    if (ctx.subscribeEnabled) {
+      return renderSubscribeFormHtml(
+        rawId,
+        {
+          ...props,
+          showEmail: true,
+          submitLabel:
+            typeof props.submitLabel === "string" && props.submitLabel.trim()
+              ? props.submitLabel
+              : btn1 || "Subscribe",
+          emailPlaceholder:
+            typeof props.emailPlaceholder === "string" && props.emailPlaceholder.trim()
+              ? props.emailPlaceholder
+              : typeof props.placeholder === "string" && props.placeholder.trim()
+                ? props.placeholder
+                : "you@example.com",
+        },
+        ctx,
+        attrs,
+      );
+    }
     const label = btn1 || "Subscribe";
     const placeholder = typeof props.placeholder === "string" ? props.placeholder : "you@example.com";
     return `<section class="${escapeHtml(sectionClass)}" ${attrs}${layoutAttr}><div class="gs-container"><div class="gs-card" style="max-width:680px;margin-inline:auto;padding:28px">${
@@ -988,7 +1013,7 @@ function renderSmartBlockHtml(
       placeholder,
     )}" class="gs-input" aria-label="Email address"><button type="submit" class="gs-btn">${escapeHtml(
       label,
-    )}</button></form></div></div></section>`;
+    )}</button><p class="gs-form-status" role="status" aria-live="polite"></p></form></div></div></section>`;
   }
 
   const inner: string[] = [];
@@ -1457,8 +1482,11 @@ for(var n=0;n<nls.length;n+=1){
 (function(form){
 form.addEventListener("submit",function(ev){
 ev.preventDefault();
-var btn=form.querySelector('button[type="submit"]');
-if(btn)btn.textContent="Joined";
+var statusEl=form.querySelector(".gs-form-status");
+if(statusEl){
+statusEl.textContent="Subscriptions are not enabled for this site yet.";
+statusEl.setAttribute("data-state","error");
+}
 });
 })(nls[n]);
 }
@@ -1685,11 +1713,21 @@ function formatDocumentTitle(
   pagePath: string,
 ): string {
   const siteName = (settings.seo?.title || settings.businessName).trim();
+  const explicitSeoTitle = (page.seoTitle ?? "").trim();
   const rawPage = (
-    page.seoTitle ||
+    explicitSeoTitle ||
     (pagePath === "/" && settings.seo?.title ? settings.seo.title : page.title) ||
     siteName
   ).trim();
+  if (
+    pagePath === "/" &&
+    !explicitSeoTitle &&
+    (rawPage === siteName ||
+      rawPage.toLowerCase() === "home" ||
+      rawPage.toLowerCase() === "homepage")
+  ) {
+    return siteName;
+  }
   const fmt = settings.seo?.titleFormat?.trim();
   if (!fmt) {
     if (pagePath === "/" && (rawPage.toLowerCase() === "home" || rawPage === siteName)) {
@@ -1705,6 +1743,153 @@ function formatDocumentTitle(
     return siteName;
   }
   return replaced || rawPage;
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&apos;");
+}
+
+function collectFaqItemsFromPage(page: PublishPage): Array<{ question: string; answer: string }> {
+  const out: Array<{ question: string; answer: string }> = [];
+  const pushItems = (items: unknown) => {
+    if (!Array.isArray(items)) return;
+    for (const item of items) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      const q = String(rec.question ?? rec.title ?? rec.name ?? "").trim();
+      const a = String(rec.answer ?? rec.text ?? "").trim();
+      if (q && a) out.push({ question: q, answer: a });
+    }
+  };
+  if (isPageContentV5(page.blocks)) {
+    const walk = (node: ContentNode) => {
+      if (node.type === "smart" && node.props?.kind === "faq") {
+        pushItems(node.props.items);
+      } else if (node.type === "accordion" && Array.isArray(node.children)) {
+        for (const child of node.children) {
+          if (child.type === "accordion-item") {
+            const q = String(child.props?.title ?? "").trim();
+            const a = String(child.props?.text ?? "").trim();
+            if (q && a) out.push({ question: q, answer: a });
+          }
+        }
+      }
+      if (Array.isArray(node.children)) {
+        for (const child of node.children) walk(child);
+      }
+    };
+    walk(page.blocks.root);
+  } else {
+    for (const blk of collectContentBlocks(page.blocks)) {
+      if (blk.type === "faq") {
+        pushItems(blk.props?.items);
+      }
+    }
+  }
+  return out.slice(0, 20);
+}
+
+function collectPageImageIds(page: PublishPage): string[] {
+  const seen = new Set<string>();
+  const addId = (val: unknown) => {
+    if (typeof val === "string" && val.trim()) seen.add(val.trim());
+  };
+  const walkObj = (val: unknown): void => {
+    if (Array.isArray(val)) {
+      for (const item of val) walkObj(item);
+      return;
+    }
+    if (!val || typeof val !== "object") return;
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (k === "imageId" || k === "photoId" || k === "beforeId" || k === "afterId") {
+        addId(v);
+      } else if (k === "imageIds" && Array.isArray(v)) {
+        for (const id of v) addId(id);
+      } else {
+        walkObj(v);
+      }
+    }
+  };
+  walkObj(page.blocks);
+  return Array.from(seen);
+}
+
+function buildJsonLd(input: {
+  settings: SiteSettings;
+  page: PublishPage;
+  pagePath: string;
+  canonical: string;
+  siteOrigin: string;
+  logoAbsoluteUrl: string | null;
+  ogImageUrl: string | null;
+}): string | null {
+  const graph: Array<Record<string, unknown>> = [];
+  const siteName = (input.settings.seo?.title || input.settings.businessName).trim();
+  const desc = (
+    input.page.seoDescription ||
+    input.page.description ||
+    input.settings.seo?.description ||
+    input.settings.tagline ||
+    ""
+  ).trim();
+
+  if (input.pagePath === "/") {
+    const website: Record<string, unknown> = {
+      "@type": "WebSite",
+      name: siteName,
+      url: input.siteOrigin,
+    };
+    if (desc) website.description = desc;
+    graph.push(website);
+
+    const orgType = input.settings.address || input.settings.phone ? "LocalBusiness" : "Organization";
+    const org: Record<string, unknown> = {
+      "@type": orgType,
+      name: input.settings.businessName,
+      url: input.siteOrigin,
+    };
+    if (desc) org.description = desc;
+    if (input.logoAbsoluteUrl) org.logo = input.logoAbsoluteUrl;
+    if (input.ogImageUrl) org.image = input.ogImageUrl;
+    if (input.settings.phone) org.telephone = input.settings.phone;
+    if (input.settings.email) org.email = input.settings.email;
+    if (input.settings.address) org.address = input.settings.address;
+    const sameAs = (input.settings.socialLinks ?? [])
+      .map((s) => s.url?.trim())
+      .filter((u): u is string => Boolean(u && /^https?:\/\//i.test(u)));
+    if (sameAs.length > 0) org.sameAs = sameAs;
+    graph.push(org);
+  }
+
+  const faqItems = collectFaqItemsFromPage(input.page);
+  if (faqItems.length > 0) {
+    graph.push({
+      "@type": "FAQPage",
+      url: input.canonical,
+      mainEntity: faqItems.map((item) => ({
+        "@type": "Question",
+        name: item.question,
+        acceptedAnswer: {
+          "@type": "Answer",
+          text: item.answer,
+        },
+      })),
+    });
+  }
+
+  if (graph.length === 0) return null;
+  const payload = JSON.stringify({
+    "@context": "https://schema.org",
+    "@graph": graph,
+  })
+    .replaceAll("</", "<\\/")
+    .replaceAll("<", "\\u003c");
+  return `<script type="application/ld+json">${payload}</script>`;
 }
 
 export function renderHtml(input: {
@@ -1834,13 +2019,25 @@ export function renderHtml(input: {
 
   const twitterRaw = input.settings.seo?.twitterHandle?.trim() ?? "";
   const twitterHandle = twitterRaw ? (twitterRaw.startsWith("@") ? twitterRaw : `@${twitterRaw}`) : "";
+  const canonicalOrigin = (() => {
+    try {
+      return new URL(input.canonical).origin;
+    } catch {
+      return "";
+    }
+  })();
+  const logoAbsUrl =
+    input.logoUrl && canonicalOrigin ? `${canonicalOrigin}${input.logoUrl}` : input.logoUrl;
+  const ogImage = input.ogImageUrl?.trim() || "";
   const ogMeta = [
     `<meta property="og:type" content="website">`,
     `<meta property="og:title" content="${title}">`,
     `<meta property="og:description" content="${desc}">`,
     `<meta property="og:url" content="${escapeHtml(input.canonical)}">`,
     `<meta property="og:site_name" content="${escapeHtml(input.settings.seo?.title || input.settings.businessName)}">`,
-    `<meta name="twitter:card" content="summary">`,
+    ogImage ? `<meta property="og:image" content="${escapeHtml(ogImage)}">` : "",
+    `<meta name="twitter:card" content="${ogImage ? "summary_large_image" : "summary"}">`,
+    ogImage ? `<meta name="twitter:image" content="${escapeHtml(ogImage)}">` : "",
     twitterHandle ? `<meta name="twitter:site" content="${escapeHtml(twitterHandle)}">` : "",
     input.settings.themeColor
       ? `<meta name="theme-color" content="${escapeHtml(input.settings.themeColor)}">`
@@ -1848,6 +2045,15 @@ export function renderHtml(input: {
   ]
     .filter(Boolean)
     .join("\n");
+  const jsonLdTag = buildJsonLd({
+    settings: input.settings,
+    page: input.page,
+    pagePath: input.pagePath,
+    canonical: input.canonical,
+    siteOrigin: canonicalOrigin || input.canonical,
+    logoAbsoluteUrl: logoAbsUrl,
+    ogImageUrl: ogImage || null,
+  });
 
   const rhythm = input.settings.theme?.design?.rhythm ?? "even";
   const headerStyle = input.settings.theme?.header?.style ?? "classic";
@@ -1869,7 +2075,7 @@ export function renderHtml(input: {
 <link rel="canonical" href="${escapeHtml(input.canonical)}">
 ${ogMeta}
 ${verificationMeta}
-${fontsUrl ? `<link rel="stylesheet" href="${escapeHtml(fontsUrl)}">` : ""}
+${jsonLdTag ? `${jsonLdTag}\n` : ""}${fontsUrl ? `<link rel="stylesheet" href="${escapeHtml(fontsUrl)}">` : ""}
 ${input.page.noindex ? '<meta name="robots" content="noindex">' : ""}
 <style data-gs="1">${css}</style>${gaHeadTag}${scriptTag}
 </head>
@@ -1944,6 +2150,7 @@ export function buildSite(input: BuildSiteInput): {
   };
 
   const imageMap = new Map<string, { src: string; alt?: string }>();
+  const firstRasterImageIds: string[] = [];
   for (const img of input.images ?? []) {
     const mime = img.mime || img.contentType || "image/webp";
     const ext = extForMime(mime);
@@ -1954,6 +2161,9 @@ export function buildSite(input: BuildSiteInput): {
       size: img.bytes.byteLength,
     };
     imageMap.set(img.id, { src: `/${filePath}`, alt: img.alt ?? "" });
+    if (!mime.toLowerCase().startsWith("video/")) {
+      firstRasterImageIds.push(img.id);
+    }
   }
 
   let logoUrl: string | null = null;
@@ -1976,7 +2186,24 @@ export function buildSite(input: BuildSiteInput): {
       pageId: p.id,
     }));
 
-  const host = input.primaryHost || `${input.siteId}.${input.rootDomain || "get-on.tech"}`;
+  const host = input.primaryHost || `${input.subdomain || input.siteId}.${input.rootDomain || "get-on.tech"}`;
+  const resolveOgImageUrl = (page: PublishPage): string | null => {
+    const configured = input.settings.seo?.socialImage?.trim() ?? "";
+    if (configured) {
+      const matched = imageMap.get(configured);
+      if (matched) return `https://${host}${matched.src}`;
+      if (/^https?:\/\//i.test(configured)) return configured;
+      if (configured.startsWith("/")) return `https://${host}${configured}`;
+    }
+    const pageImgId = collectPageImageIds(page).find((id) => firstRasterImageIds.includes(id));
+    const chosenId = pageImgId ?? firstRasterImageIds[0];
+    if (chosenId) {
+      const entry = imageMap.get(chosenId);
+      if (entry) return `https://${host}${entry.src}`;
+    }
+    return null;
+  };
+
   const activePlugins = [
     ...(input.activePlugins ?? []),
     ...(input.forms?.enabled && !(input.activePlugins ?? []).includes("contact") ? ["contact"] : []),
@@ -1986,14 +2213,20 @@ export function buildSite(input: BuildSiteInput): {
   const normalizedPlugins = normalizeThirdPartyPlugins(input.thirdPartyPlugins, encoder);
   Object.assign(files, normalizedPlugins.files);
 
+  const allowIndexing = input.settings.seo?.allowIndexing !== false;
+  const sitemapIncludeImages = input.settings.seo?.sitemapIncludeImages !== false;
+  const builtDateIso = (input.builtAt ?? new Date()).toISOString();
+  const sitemapUrls: string[] = [];
+
   for (const page of input.pages) {
     if (page.hidden) continue;
     const cleanSlug = page.slug.replace(/^\/+|\/+$/g, "");
     const outPath = cleanSlug ? `${cleanSlug}/index.html` : "index.html";
+    const canonical = `https://${host}${cleanSlug ? `/${cleanSlug}` : "/"}`;
     const html = renderHtml({
       settings: input.settings,
       page,
-      canonical: `https://${host}${cleanSlug ? `/${cleanSlug}` : "/"}`,
+      canonical,
       css,
       scriptSrc: `/${scriptPath}`,
       activePlugins,
@@ -2001,7 +2234,7 @@ export function buildSite(input: BuildSiteInput): {
       nav,
       images: imageMap,
       logoUrl,
-      ogImageUrl: null,
+      ogImageUrl: resolveOgImageUrl(page),
       contactEnabled,
       pagePath: cleanSlug ? `/${cleanSlug}` : "/",
       collectedForms: forms,
@@ -2011,6 +2244,63 @@ export function buildSite(input: BuildSiteInput): {
       body: bytes,
       contentType: "text/html; charset=utf-8",
       size: bytes.byteLength,
+    };
+
+    if (allowIndexing && !page.hideFromSearch && !page.noindex) {
+      const imageTags: string[] = [];
+      if (sitemapIncludeImages) {
+        for (const id of collectPageImageIds(page)) {
+          if (!firstRasterImageIds.includes(id)) continue;
+          const img = imageMap.get(id);
+          if (!img) continue;
+          const caption = img.alt?.trim();
+          imageTags.push(
+            `<image:image><image:loc>${escapeXml(`https://${host}${img.src}`)}</image:loc>${
+              caption ? `<image:title>${escapeXml(caption)}</image:title>` : ""
+            }</image:image>`,
+          );
+        }
+      }
+      sitemapUrls.push(
+        `  <url><loc>${escapeXml(canonical)}</loc><lastmod>${escapeXml(builtDateIso)}</lastmod>${imageTags.join("")}</url>`,
+      );
+    }
+  }
+
+  const imageXmlns =
+    sitemapIncludeImages && sitemapUrls.some((u) => u.includes("<image:image>"))
+      ? ' xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"'
+      : "";
+  const sitemapXml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"${imageXmlns}>\n${sitemapUrls.join(
+    "\n",
+  )}\n</urlset>\n`;
+  const sitemapBytes = encoder.encode(sitemapXml);
+  files["sitemap.xml"] = {
+    body: sitemapBytes,
+    contentType: "application/xml; charset=utf-8",
+    size: sitemapBytes.byteLength,
+  };
+
+  const robotsTxt = allowIndexing
+    ? `User-agent: *\nAllow: /\n\nSitemap: https://${host}/sitemap.xml\n`
+    : `User-agent: *\nDisallow: /\n`;
+  const robotsBytes = encoder.encode(robotsTxt);
+  files["robots.txt"] = {
+    body: robotsBytes,
+    contentType: "text/plain; charset=utf-8",
+    size: robotsBytes.byteLength,
+  };
+
+  const rawGscFile =
+    typeof input.settings.verification?.gscFile === "string"
+      ? input.settings.verification.gscFile.trim()
+      : "";
+  if (/^google[a-z0-9_-]{4,48}\.html$/i.test(rawGscFile)) {
+    const verifyBytes = encoder.encode(`google-site-verification: ${rawGscFile}`);
+    files[rawGscFile] = {
+      body: verifyBytes,
+      contentType: "text/html; charset=utf-8",
+      size: verifyBytes.byteLength,
     };
   }
 

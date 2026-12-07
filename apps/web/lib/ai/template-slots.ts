@@ -125,8 +125,10 @@ const MAX_BY_KEY: Record<string, number> = {
   category: 30,
 };
 
-const MAX_SLOTS = 80;
-const MAX_TOTAL_CHARS = 16000;
+const DEFAULT_MAX_SLOTS = 500;
+const DEFAULT_MAX_TOTAL_CHARS = 100000;
+export const DEFAULT_BATCH_MAX_SLOTS = 45;
+export const DEFAULT_BATCH_MAX_CHARS = 12000;
 
 function maxFor(key: string): number {
   return MAX_BY_KEY[key] ?? 300;
@@ -150,13 +152,14 @@ function walk(
   plan: TemplateFillPlan,
   total: { chars: number },
   includeEmpty: boolean,
+  limits: { maxSlots: number; maxTotalChars: number },
 ): void {
   if (SKIP_KEYS.has(key)) return;
   if (typeof value === "string") {
-    if (plan.slots.length >= MAX_SLOTS) return;
+    if (plan.slots.length >= limits.maxSlots) return;
     if (!isText(value, includeEmpty)) return;
     const text = value.trim();
-    if (total.chars + text.length > MAX_TOTAL_CHARS) return;
+    if (total.chars + text.length > limits.maxTotalChars) return;
     const id = `${blockId}:${path.join(".")}`;
     if (plan.refs.has(id)) return;
     plan.slots.push({ id, text });
@@ -172,23 +175,27 @@ function walk(
   }
   if (Array.isArray(value)) {
     value.forEach((item, index) =>
-      walk(item, [...path, index], key, pageId, blockId, plan, total, includeEmpty),
+      walk(item, [...path, index], key, pageId, blockId, plan, total, includeEmpty, limits),
     );
     return;
   }
   if (value && typeof value === "object") {
     for (const [childKey, child] of Object.entries(value)) {
-      walk(child, [...path, childKey], childKey, pageId, blockId, plan, total, includeEmpty);
+      walk(child, [...path, childKey], childKey, pageId, blockId, plan, total, includeEmpty, limits);
     }
   }
 }
 
 export function collectTemplateSlots(
   pages: PageRow[],
-  options: { includeEmpty?: boolean } = {},
+  options: { includeEmpty?: boolean; maxSlots?: number; maxTotalChars?: number } = {},
 ): TemplateFillPlan {
   const plan: TemplateFillPlan = { slots: [], refs: new Map() };
   const total = { chars: 0 };
+  const limits = {
+    maxSlots: options.maxSlots ?? DEFAULT_MAX_SLOTS,
+    maxTotalChars: options.maxTotalChars ?? DEFAULT_MAX_TOTAL_CHARS,
+  };
   for (const page of pages) {
     const content = migrateContent(page.blocks);
     for (const block of content.blocks) {
@@ -201,10 +208,56 @@ export function collectTemplateSlots(
         block && typeof block === "object"
           ? (block as { props?: unknown }).props
           : null;
-      walk(props, ["props"], "props", page.id, id, plan, total, options.includeEmpty === true);
+      walk(
+        props,
+        ["props"],
+        "props",
+        page.id,
+        id,
+        plan,
+        total,
+        options.includeEmpty === true,
+        limits,
+      );
     }
   }
   return plan;
+}
+
+export function batchTemplateSlots(
+  slots: TemplateSlot[],
+  options: {
+    compact?: boolean;
+    maxSlotsPerBatch?: number;
+    maxCharsPerBatch?: number;
+  } = {},
+): TemplateSlot[][] {
+  const maxSlots = Math.max(1, options.maxSlotsPerBatch ?? DEFAULT_BATCH_MAX_SLOTS);
+  const maxChars = Math.max(500, options.maxCharsPerBatch ?? DEFAULT_BATCH_MAX_CHARS);
+  const batches: TemplateSlot[][] = [];
+  let current: TemplateSlot[] = [];
+  let currentChars = 0;
+
+  for (const slot of slots) {
+    const prepared: TemplateSlot = options.compact
+      ? { id: slot.id, text: slot.text.slice(0, 80) }
+      : slot;
+    const approxEntryChars = prepared.id.length + prepared.text.length + 16;
+    if (
+      current.length > 0 &&
+      (current.length >= maxSlots || currentChars + approxEntryChars > maxChars)
+    ) {
+      batches.push(current);
+      current = [];
+      currentChars = 0;
+    }
+    current.push(prepared);
+    currentChars += approxEntryChars;
+  }
+  if (current.length > 0) {
+    batches.push(current);
+  }
+  return batches;
 }
 
 function setAtPath(

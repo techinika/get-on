@@ -162,16 +162,26 @@ export function applyWizardDesignToPages(
   if (withDesign.length === 0) {
     const home = pages.find((page) => page.isHome) ?? pages[0];
     if (home) {
-      return [
-        {
-          ...home,
-          blocks: home.blocks.filter(
-            (block) =>
-              (options.includeContactForm || !isContactForm(block)) &&
-              (options.includeSubscribeForm || !isSubscribeForm(block)),
-          ),
-        },
-      ];
+      let blocks = home.blocks.filter(
+        (block) =>
+          (options.includeContactForm || !isContactForm(block)) &&
+          (options.includeSubscribeForm || !isSubscribeForm(block)),
+      );
+      if (
+        options.includeContactForm &&
+        options.contactBlock &&
+        !blocks.some(isContactForm)
+      ) {
+        blocks = [...blocks, options.contactBlock];
+      }
+      if (
+        options.includeSubscribeForm &&
+        options.subscribeBlock &&
+        !blocks.some(isSubscribeForm)
+      ) {
+        blocks = [...blocks, options.subscribeBlock];
+      }
+      return [{ ...home, blocks }];
     }
   }
   return withDesign;

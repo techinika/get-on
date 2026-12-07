@@ -49,10 +49,11 @@ export function aiConfig(): AiConfig {
   const apiToken = process.env.CF_AI_API_TOKEN ?? "";
   const explicitProvider = (process.env.AI_PROVIDER ?? "").trim().toLowerCase();
   const hasWorkersCreds = Boolean((workerUrl && workerSecret) || (accountId && apiToken));
+  const isProd = process.env.NODE_ENV === "production";
   const provider: AiProviderName =
     explicitProvider === "fake"
       ? "fake"
-      : explicitProvider === "workers-ai" || hasWorkersCreds
+      : explicitProvider === "workers-ai" || hasWorkersCreds || isProd
         ? "workers-ai"
         : "fake";
 
@@ -69,4 +70,12 @@ export function aiConfig(): AiConfig {
     dailyCapCredits: integer(process.env.AI_DAILY_CAP_CREDITS, 50000),
     usdPerNeuron: number(process.env.AI_USD_PER_NEURON, 0.000011),
   };
+}
+
+export function hasAiProviderCredentials(config: AiConfig = aiConfig()): boolean {
+  if (config.provider === "fake") return true;
+  return Boolean(
+    (config.workerUrl?.trim() && config.workerSecret?.trim()) ||
+      (config.accountId.trim() && config.apiToken.trim()),
+  );
 }

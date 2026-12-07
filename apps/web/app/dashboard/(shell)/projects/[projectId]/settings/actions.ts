@@ -286,13 +286,25 @@ export async function saveSearchSettings(
   const description = clean(formData.get("site-desc"), 160);
   const titleFormat = clean(formData.get("title-format"), 40) || "{page} | {site}";
   const twitterHandle = clean(formData.get("twitter"), 40);
+  const socialImageUrl = clean(formData.get("social-image-url"), 500);
   const indexing = formData.get("indexing") === "true";
+
+  if (
+    socialImageUrl &&
+    !/^(https?:\/\/|\/|[0-9a-f-]{36}$)/i.test(socialImageUrl)
+  ) {
+    return {
+      ok: false,
+      error: "Choose a picture from your library or enter a valid https:// web address.",
+    };
+  }
 
   const { error } = await updateSettings(supabase, projectId, {
     seo_site_title: title || null,
     seo_description: description || null,
     seo_title_format: titleFormat,
     twitter_handle: twitterHandle || null,
+    social_image_url: socialImageUrl || null,
     search_indexing: indexing,
   });
   if (error) return { ok: false, error: "We could not save that. Please try again." };
@@ -325,8 +337,25 @@ export async function saveSitemapSettings(
   const bing = clean(formData.get("bing"), 40);
   const includeImages = formData.get("include-images") === "true";
 
+  if (gscFile && !/^google[a-z0-9_-]{4,48}\.html$/i.test(gscFile)) {
+    return {
+      ok: false,
+      error: "Google's file name should look like google1234567890abcdef.html.",
+    };
+  }
+
+  const { data: existingSettings } = await supabase
+    .from("project_settings")
+    .select("verification")
+    .eq("project_id", projectId)
+    .maybeSingle();
+  const prevVerification =
+    existingSettings?.verification && typeof existingSettings.verification === "object"
+      ? (existingSettings.verification as Record<string, unknown>)
+      : {};
+
   const { error } = await updateSettings(supabase, projectId, {
-    verification: { gscTag, gscFile, bing },
+    verification: { ...prevVerification, gscTag, gscFile, bing },
     sitemap_include_images: includeImages,
   });
   if (error) return { ok: false, error: "We could not save that. Please try again." };

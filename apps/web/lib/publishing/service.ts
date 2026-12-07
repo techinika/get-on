@@ -156,7 +156,7 @@ async function loadSite(
       supabase
         .from("project_settings")
         .select(
-          "theme, show_watermark, stats_enabled, seo_site_title, seo_description, seo_title_format, social_image_url, search_indexing, tagline, timezone, theme_color, twitter_handle, address_parts, verification, maintenance, custom_404, ga",
+          "theme, show_watermark, stats_enabled, seo_site_title, seo_description, seo_title_format, social_image_url, sitemap_include_images, search_indexing, tagline, timezone, theme_color, twitter_handle, address_parts, verification, maintenance, custom_404, ga",
         )
         .eq("project_id", projectId)
         .maybeSingle(),
@@ -299,6 +299,8 @@ export async function publishProject(
 
   try {
     const wantedImages = usedImageIds(pages);
+    const socialImg = typeof settings?.social_image_url === "string" ? settings.social_image_url.trim() : "";
+    if (socialImg) wantedImages.add(socialImg);
     const builtin = await builtinTemplateImages(pages);
     const usedMedia = [
       ...media.filter((item) => wantedImages.has(item.id)),

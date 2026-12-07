@@ -2,6 +2,7 @@ import { sanitizeFromName } from "@get-on/email";
 import { cleanText } from "@/lib/contact/validation";
 import {
   SUBSCRIBE_SETTINGS_DEFAULTS,
+  type CampaignBrandingMode,
   type SubscribeDesign,
   type SubscribeFieldConfig,
   type SubscribeLayout,
@@ -25,6 +26,8 @@ const VALID_DESIGNS = new Set<SubscribeDesign>([
   "dark",
 ]);
 
+const VALID_BRANDING_MODES = new Set<CampaignBrandingMode>(["text", "logo", "none"]);
+
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const PHONE_DIGIT_RE = /\d/g;
 
@@ -44,16 +47,51 @@ export function hasAtLeastOneSubscribeField(config: Partial<SubscribeFieldConfig
   return Boolean(config.showName || config.showEmail || config.showPhone);
 }
 
-export function parseSubscribeLayout(value: unknown, fallback: SubscribeLayout = SUBSCRIBE_SETTINGS_DEFAULTS.defaultLayout): SubscribeLayout {
+export function parseSubscribeLayout(
+  value: unknown,
+  fallback: SubscribeLayout = SUBSCRIBE_SETTINGS_DEFAULTS.defaultLayout,
+): SubscribeLayout {
   return typeof value === "string" && VALID_LAYOUTS.has(value as SubscribeLayout)
     ? (value as SubscribeLayout)
     : fallback;
 }
 
-export function parseSubscribeDesign(value: unknown, fallback: SubscribeDesign = SUBSCRIBE_SETTINGS_DEFAULTS.defaultDesign): SubscribeDesign {
+export function parseSubscribeDesign(
+  value: unknown,
+  fallback: SubscribeDesign = SUBSCRIBE_SETTINGS_DEFAULTS.defaultDesign,
+): SubscribeDesign {
   return typeof value === "string" && VALID_DESIGNS.has(value as SubscribeDesign)
     ? (value as SubscribeDesign)
     : fallback;
+}
+
+export function parseCampaignBrandingMode(
+  value: unknown,
+  fallback: CampaignBrandingMode = SUBSCRIBE_SETTINGS_DEFAULTS.brandingMode,
+): CampaignBrandingMode {
+  return typeof value === "string" && VALID_BRANDING_MODES.has(value as CampaignBrandingMode)
+    ? (value as CampaignBrandingMode)
+    : fallback;
+}
+
+export function safeCampaignMediaUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return trimmed.slice(0, 1024);
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString().slice(0, 1024);
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function parseCampaignLogoUrl(value: unknown): string {
+  if (typeof value !== "string") return "";
+  return safeCampaignMediaUrl(value) ?? "";
 }
 
 export function parseSubscribeSettings(value: unknown): SubscribeSettings {
@@ -77,6 +115,9 @@ export function parseSubscribeSettings(value: unknown): SubscribeSettings {
       ? sanitizeFromName(cleanText(raw.fromName), 80)
       : SUBSCRIBE_SETTINGS_DEFAULTS.fromName;
 
+  const brandingMode = parseCampaignBrandingMode(raw.brandingMode);
+  const brandLogoUrl = parseCampaignLogoUrl(raw.brandLogoUrl);
+
   return {
     ...fields,
     defaultLayout: parseSubscribeLayout(raw.defaultLayout),
@@ -84,6 +125,8 @@ export function parseSubscribeSettings(value: unknown): SubscribeSettings {
     submitLabel,
     successMessage,
     fromName,
+    brandingMode,
+    brandLogoUrl,
   };
 }
 
@@ -346,7 +389,7 @@ function escapeHtmlText(value: string): string {
 function safeCampaignHttpUrl(rawUrl: string): string | null {
   const trimmed = rawUrl.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith("/")) return trimmed;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return trimmed;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === "https:" || parsed.protocol === "http:" || parsed.protocol === "mailto:") {
@@ -358,7 +401,17 @@ function safeCampaignHttpUrl(rawUrl: string): string | null {
   return null;
 }
 
-function resolveAbsoluteMediaUrl(rawUrl: string, appOrigin?: string): string | null {
+export function resolveAbsoluteMediaUrl(rawUrl: string, appOrigin?: string): string | null {
+  const safe = safeCampaignMediaUrl(rawUrl);
+  if (!safe) return null;
+  if (safe.startsWith("/")) {
+    const base = (appOrigin || process.env.NEXT_PUBLIC_SITE_URL || "https://get-on.tech").replace(/\/+$/, "");
+    return `${base}${safe}`;
+  }
+  return safe;
+}
+
+function resolveCampaignLinkUrl(rawUrl: string, appOrigin?: string): string | null {
   const safe = safeCampaignHttpUrl(rawUrl);
   if (!safe) return null;
   if (safe.startsWith("/")) {
@@ -392,6 +445,90 @@ const ALLOWED_INLINE_TAGS = new Set([
   "hr",
 ]);
 
+function sanitizeCampaignInlineFragment(
+  fragment: string,
+  options: { appOrigin?: string; forEmail: boolean },
+): string {
+  const forEmail = options.forEmail;
+  return fragment.replace(/<\/?([a-zA-Z0-9-]+)([^>]*)>/g, (full, rawTag: string, attrs: string) => {
+    const tag = rawTag.toLowerCase();
+    const isClosing = full.startsWith("</");
+
+    if (tag === "a") {
+      if (isClosing) return "</a>";
+      const href = resolveCampaignLinkUrl(readAttr(attrs, "href"), options.appOrigin);
+      if (!href) return '<a href="#">';
+      return `<a href="${escapeAttr(href)}" target="_blank" rel="noopener noreferrer" style="color:#0B6B4F;text-decoration:underline;">`;
+    }
+    if (tag === "img") {
+      if (isClosing) return "";
+      const src = resolveAbsoluteMediaUrl(readAttr(attrs, "src"), options.appOrigin);
+      if (!src) return "";
+      const alt = cleanText(readAttr(attrs, "alt")).slice(0, 200);
+      return `<img src="${escapeAttr(src)}" alt="${escapeAttr(alt)}" style="display:block;max-width:100%;height:auto;border-radius:8px;margin:14px 0;border:0;" />`;
+    }
+    if (!forEmail && tag === "video") {
+      if (isClosing) return "</video>";
+      const src = resolveAbsoluteMediaUrl(readAttr(attrs, "src"), options.appOrigin);
+      if (!src) return "";
+      return `<video src="${escapeAttr(src)}" controls playsinline>`;
+    }
+
+    if (!ALLOWED_INLINE_TAGS.has(tag)) return "";
+    if (isClosing) return `</${tag}>`;
+    if (tag === "br") return "<br />";
+    if (tag === "hr") {
+      return forEmail
+        ? '<hr style="border:0;border-top:1px solid #E8DFD0;margin:18px 0;" />'
+        : "<hr />";
+    }
+    if (tag === "blockquote") {
+      return '<blockquote style="margin:14px 0;padding:10px 16px;border-left:3px solid #0B6B4F;background:#F9F6F0;color:#473E36;">';
+    }
+    if (forEmail) {
+      if (tag === "p") return '<p style="margin:0 0 12px;">';
+      if (tag === "h2") {
+        return '<h2 style="margin:20px 0 10px;font-size:18px;line-height:1.3;font-weight:700;color:#1F1A17;">';
+      }
+      if (tag === "h3") {
+        return '<h3 style="margin:16px 0 8px;font-size:16px;line-height:1.35;font-weight:600;color:#1F1A17;">';
+      }
+      if (tag === "ul") return '<ul style="margin:0 0 14px;padding-left:20px;">';
+      if (tag === "ol") return '<ol style="margin:0 0 14px;padding-left:20px;">';
+      if (tag === "li") return '<li style="margin:4px 0;">';
+    }
+    return `<${tag}>`;
+  });
+}
+
+function renderMediaEmbedCard(
+  type: "youtube-embed" | "uploaded-video",
+  attrs: string,
+  options: { appOrigin?: string; forEmail: boolean },
+): string {
+  const forEmail = options.forEmail;
+  if (type === "youtube-embed") {
+    const videoId = readAttr(attrs, "data-video-id");
+    if (!YOUTUBE_ID_RE.test(videoId)) return "";
+    const title = cleanText(readAttr(attrs, "data-title")) || "Watch YouTube video";
+    const watchUrl = youtubeWatchUrl(videoId);
+    const thumbUrl = youtubeThumbnailUrl(videoId);
+    if (forEmail) {
+      return `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:18px 0;border:1px solid #E8DFD0;border-radius:10px;overflow:hidden;background:#F9F6F0;"><tr><td><a href="${escapeAttr(watchUrl)}" target="_blank" rel="noopener noreferrer" style="display:block;text-decoration:none;"><img src="${escapeAttr(thumbUrl)}" alt="${escapeAttr(title)}" style="display:block;width:100%;max-height:320px;object-fit:cover;border:0;" /></a></td></tr><tr><td style="padding:12px 16px;"><p style="margin:0 0 6px;font-weight:600;color:#1F1A17;">${escapeHtmlText(title)}</p><p style="margin:0;"><a href="${escapeAttr(watchUrl)}" target="_blank" rel="noopener noreferrer" style="color:#0B6B4F;font-weight:600;text-decoration:none;">&#9654; Watch video on YouTube</a></p></td></tr></table>`;
+    }
+    return `<div data-type="youtube-embed" data-video-id="${escapeAttr(videoId)}" data-title="${escapeAttr(title)}"><a href="${escapeAttr(watchUrl)}" target="_blank" rel="noopener noreferrer"><img src="${escapeAttr(thumbUrl)}" alt="${escapeAttr(title)}" /><p>${escapeHtmlText(title)}</p></a></div>`;
+  }
+
+  const rawSrc = readAttr(attrs, "data-src");
+  const src = resolveAbsoluteMediaUrl(rawSrc, options.appOrigin);
+  if (!src) return "";
+  const title = cleanText(readAttr(attrs, "data-title")) || "Watch uploaded video";
+  if (forEmail) {
+    return `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:18px 0;border:1px solid #E8DFD0;border-radius:10px;background:#F9F6F0;"><tr><td style="padding:16px;"><p style="margin:0 0 6px;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#0B6B4F;">Video message</p><p style="margin:0 0 12px;font-weight:600;color:#1F1A17;">${escapeHtmlText(title)}</p><a href="${escapeAttr(src)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:#0B6B4F;color:#FFFFFF;text-decoration:none;font-weight:600;padding:10px 18px;border-radius:8px;">Watch video</a></td></tr></table>`;
+  }
+  return `<div data-type="uploaded-video" data-src="${escapeAttr(src)}" data-title="${escapeAttr(title)}"><video src="${escapeAttr(src)}" controls></video><p>${escapeHtmlText(title)}</p></div>`;
+}
+
 /**
  * Strict allowlist sanitizer & email-safe HTML compiler for rich campaign designer content.
  * Strips scripts, iframes, styles, and event handlers, and converts YouTube/video blocks
@@ -406,81 +543,41 @@ export function compileCampaignHtml(
     .replace(/<(script|style|iframe|object|embed|form|input|textarea|select|button)[^>]*>[\s\S]*?<\/\1>/gi, "")
     .replace(/<(script|style|iframe|object|embed|meta|link|base)[^>]*\/?>/gi, "");
 
-  // Replace uploaded custom video blocks & YouTube embed blocks with safe rendered cards
-  const withMediaCards = cleaned
-    .replace(/<div([^>]*data-type=["']youtube-embed["'][^>]*)>(?:[\s\S]*?)<\/div>/gi, (_m, attrs: string) => {
-      const videoId = readAttr(attrs, "data-video-id");
-      if (!YOUTUBE_ID_RE.test(videoId)) return "";
-      const title = cleanText(readAttr(attrs, "data-title")) || "Watch YouTube video";
-      const watchUrl = youtubeWatchUrl(videoId);
-      const thumbUrl = youtubeThumbnailUrl(videoId);
-      if (forEmail) {
-        return `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:18px 0;border:1px solid #E8DFD0;border-radius:10px;overflow:hidden;background:#F9F6F0;"><tr><td><a href="${escapeAttr(watchUrl)}" target="_blank" rel="noopener noreferrer" style="display:block;text-decoration:none;"><img src="${escapeAttr(thumbUrl)}" alt="${escapeAttr(title)}" style="display:block;width:100%;max-height:320px;object-fit:cover;border:0;" /></a></td></tr><tr><td style="padding:12px 16px;"><p style="margin:0 0 6px;font-weight:600;color:#1F1A17;">${escapeHtmlText(title)}</p><p style="margin:0;"><a href="${escapeAttr(watchUrl)}" target="_blank" rel="noopener noreferrer" style="color:#0B6B4F;font-weight:600;text-decoration:none;">▶ Watch video on YouTube</a></p></td></tr></table>`;
-      }
-      return `<div data-type="youtube-embed" data-video-id="${escapeAttr(videoId)}" data-title="${escapeAttr(title)}"><a href="${escapeAttr(watchUrl)}" target="_blank" rel="noopener noreferrer"><img src="${escapeAttr(thumbUrl)}" alt="${escapeAttr(title)}" /><p>${escapeHtmlText(title)}</p></a></div>`;
-    })
-    .replace(/<div([^>]*data-type=["']uploaded-video["'][^>]*)>(?:[\s\S]*?)<\/div>/gi, (_m, attrs: string) => {
-      const rawSrc = readAttr(attrs, "data-src");
-      const src = resolveAbsoluteMediaUrl(rawSrc, options.appOrigin);
-      if (!src) return "";
-      const title = cleanText(readAttr(attrs, "data-title")) || "Watch uploaded video";
-      if (forEmail) {
-        return `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:18px 0;border:1px solid #E8DFD0;border-radius:10px;background:#F9F6F0;"><tr><td style="padding:16px;"><p style="margin:0 0 6px;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#0B6B4F;">Video message</p><p style="margin:0 0 12px;font-weight:600;color:#1F1A17;">${escapeHtmlText(title)}</p><a href="${escapeAttr(src)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:#0B6B4F;color:#FFFFFF;text-decoration:none;font-weight:600;padding:10px 18px;border-radius:8px;">Watch video</a></td></tr></table>`;
-      }
-      return `<div data-type="uploaded-video" data-src="${escapeAttr(src)}" data-title="${escapeAttr(title)}"><video src="${escapeAttr(src)}" controls></video><p>${escapeHtmlText(title)}</p></div>`;
-    });
+  const mediaRe =
+    /<div([^>]*data-type=["'](youtube-embed|uploaded-video)["'][^>]*)>(?:[\s\S]*?)<\/div>/gi;
+  const parts: string[] = [];
+  let cursor = 0;
+  let match: RegExpExecArray | null;
 
-  // Walk tags for final strict allowlist cleanup
-  const sanitized = withMediaCards.replace(/<\/?([a-zA-Z0-9-]+)([^>]*)>/g, (full, rawTag: string, attrs: string) => {
-    const tag = rawTag.toLowerCase();
-    const isClosing = full.startsWith("</");
+  while ((match = mediaRe.exec(cleaned)) !== null) {
+    if (match.index > cursor) {
+      parts.push(
+        sanitizeCampaignInlineFragment(cleaned.slice(cursor, match.index), {
+          appOrigin: options.appOrigin,
+          forEmail,
+        }),
+      );
+    }
+    const cardType = match[2]!.toLowerCase() as "youtube-embed" | "uploaded-video";
+    parts.push(
+      renderMediaEmbedCard(cardType, match[1] ?? "", {
+        appOrigin: options.appOrigin,
+        forEmail,
+      }),
+    );
+    cursor = match.index + match[0].length;
+  }
 
-    if (tag === "a") {
-      if (isClosing) return "</a>";
-      const href = resolveAbsoluteMediaUrl(readAttr(attrs, "href"), options.appOrigin);
-      if (!href) return '<a href="#">';
-      return `<a href="${escapeAttr(href)}" target="_blank" rel="noopener noreferrer" style="color:#0B6B4F;text-decoration:underline;">`;
-    }
-    if (tag === "img") {
-      if (isClosing) return "";
-      const src = resolveAbsoluteMediaUrl(readAttr(attrs, "src"), options.appOrigin);
-      if (!src) return "";
-      const alt = cleanText(readAttr(attrs, "alt")).slice(0, 200);
-      return `<img src="${escapeAttr(src)}" alt="${escapeAttr(alt)}" style="display:block;max-width:100%;height:auto;border-radius:8px;margin:14px 0;border:0;" />`;
-    }
-    if (forEmail && (tag === "table" || tag === "tr" || tag === "td")) {
-      if (isClosing) return `</${tag}>`;
-      // Preserve our generated card tables safely (strip any unknown event attrs)
-      const style = readAttr(attrs, "style");
-      const width = tag === "table" ? readAttr(attrs, "width") : "";
-      return `<${tag}${tag === "table" ? ' role="presentation" cellspacing="0" cellpadding="0"' : ""}${width ? ` width="${escapeAttr(width)}"` : ""}${style ? ` style="${escapeAttr(style)}"` : ""}>`;
-    }
-    if (!forEmail && tag === "div") {
-      if (isClosing) return "</div>";
-      const dt = readAttr(attrs, "data-type");
-      if (dt === "youtube-embed" || dt === "uploaded-video") {
-        const videoId = readAttr(attrs, "data-video-id");
-        const src = resolveAbsoluteMediaUrl(readAttr(attrs, "data-src"), options.appOrigin);
-        const title = cleanText(readAttr(attrs, "data-title"));
-        return `<div data-type="${escapeAttr(dt)}"${videoId ? ` data-video-id="${escapeAttr(videoId)}"` : ""}${src ? ` data-src="${escapeAttr(src)}"` : ""}${title ? ` data-title="${escapeAttr(title)}"` : ""}>`;
-      }
-      return "";
-    }
-    if (!forEmail && tag === "video") {
-      if (isClosing) return "</video>";
-      const src = resolveAbsoluteMediaUrl(readAttr(attrs, "src"), options.appOrigin);
-      if (!src) return "";
-      return `<video src="${escapeAttr(src)}" controls playsinline>`;
-    }
+  if (cursor < cleaned.length) {
+    parts.push(
+      sanitizeCampaignInlineFragment(cleaned.slice(cursor), {
+        appOrigin: options.appOrigin,
+        forEmail,
+      }),
+    );
+  }
 
-    if (!ALLOWED_INLINE_TAGS.has(tag)) return "";
-    if (isClosing) return `</${tag}>`;
-    if (tag === "br" || tag === "hr") return `<${tag} />`;
-    if (tag === "blockquote") {
-      return '<blockquote style="margin:14px 0;padding:10px 16px;border-left:3px solid #0B6B4F;background:#F9F6F0;color:#473E36;">';
-    }
-    return `<${tag}>`;
-  });
+  const sanitized = parts.join("");
 
   const plainText = sanitized
     .replace(/<br\s*\/?>/gi, "\n")

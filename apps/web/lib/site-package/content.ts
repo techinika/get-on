@@ -482,6 +482,11 @@ export async function buildWebsiteZip(
   planId: string,
 ): Promise<WebsiteZipResult> {
   const wanted = usedImageIds(source.pages);
+  const socialImg =
+    source.settings && typeof (source.settings as { social_image_url?: unknown }).social_image_url === "string"
+      ? ((source.settings as { social_image_url: string }).social_image_url).trim()
+      : "";
+  if (socialImg) wanted.add(socialImg);
   const builtin = await builtinTemplateImages(source.pages);
   const media = [
     ...source.media.filter((item) => wanted.has(item.id)),

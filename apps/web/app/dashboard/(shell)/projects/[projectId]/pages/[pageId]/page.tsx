@@ -48,7 +48,7 @@ export default async function PageEditorPage({ params }: Params) {
         .maybeSingle(),
       supabase
         .from("pages")
-        .select("id, project_id, title, path, blocks, revision, show_in_menu")
+        .select("id, project_id, title, path, blocks, revision, show_in_menu, seo_title, seo_description")
         .eq("id", pageId)
         .eq("project_id", projectId)
         .maybeSingle(),
@@ -68,6 +68,8 @@ export default async function PageEditorPage({ params }: Params) {
         blocks: unknown;
         revision?: number;
         show_in_menu?: boolean | null;
+        seo_title?: string | null;
+        seo_description?: string | null;
       }
     | null;
   if (!page || !project) {
@@ -159,6 +161,8 @@ export default async function PageEditorPage({ params }: Params) {
         pageId={pageId}
         title={page.title}
         initialShowInMenu={page.show_in_menu !== false}
+        initialSeoTitle={page.seo_title ?? ""}
+        initialSeoDescription={page.seo_description ?? ""}
         initialContent={migrateV4ToV5(page.blocks)}
         revision={Number(page.revision ?? 0)}
         theme={theme}

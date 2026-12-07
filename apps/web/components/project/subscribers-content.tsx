@@ -524,7 +524,9 @@ export function SubscribersContent({
             <CampaignDesigner
               projectId={projectId}
               projectName={projectName}
-              senderName={settings.fromName || projectName}
+              initialFromName={settings.fromName}
+              initialBrandingMode={settings.brandingMode}
+              initialBrandLogoUrl={settings.brandLogoUrl}
               activeEmailSubscribersCount={activeEmailSubscribers.length}
               phoneOnlyCount={phoneOnlyCount}
               campaigns={campaigns}

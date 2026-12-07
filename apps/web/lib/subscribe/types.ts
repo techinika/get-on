@@ -18,12 +18,16 @@ export type SubscribeFieldConfig = {
   showPhone: boolean;
 };
 
+export type CampaignBrandingMode = "text" | "logo" | "none";
+
 export type SubscribeSettings = SubscribeFieldConfig & {
   defaultLayout: SubscribeLayout;
   defaultDesign: SubscribeDesign;
   submitLabel: string;
   successMessage: string;
   fromName: string;
+  brandingMode: CampaignBrandingMode;
+  brandLogoUrl: string;
 };
 
 export type SubscriberStatus = "active" | "unsubscribed";
@@ -123,6 +127,8 @@ export const SUBSCRIBE_SETTINGS_DEFAULTS: SubscribeSettings = {
   submitLabel: "Subscribe",
   successMessage: "You're subscribed! Thanks for joining.",
   fromName: "",
+  brandingMode: "text",
+  brandLogoUrl: "",
 };
 
 export const SUBSCRIBE_CAMPAIGN_TEMPLATES: CampaignTemplate[] = [

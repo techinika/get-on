@@ -10,6 +10,16 @@ export function runSeoChecks(input: Record<string, unknown>): SeoCheck[] {
   const checks: SeoCheck[] = [];
   const siteTitle = String(input.siteTitle || "").trim();
   const siteDescription = String(input.siteDescription || "").trim();
+  const socialImageUrl = String(input.socialImageUrl || "").trim();
+  const pages = Array.isArray(input.pages)
+    ? (input.pages as Array<{
+        title?: string | null;
+        seoTitle?: string | null;
+        seoDescription?: string | null;
+        isHidden?: boolean;
+      }>)
+    : [];
+
   checks.push({
     id: "site_title",
     title: "Website title is set",
@@ -22,6 +32,27 @@ export function runSeoChecks(input: Record<string, unknown>): SeoCheck[] {
     title: "Website description is set",
     status: siteDescription ? "ok" : "missing",
     detail: siteDescription ? undefined : "Add a website description in Search appearance.",
+    fixHref: "search",
+  });
+  if (pages.length > 0) {
+    const visible = pages.filter((p) => !p.isHidden);
+    const missingDescs = visible.filter((p) => !(p.seoDescription ?? "").trim()).length;
+    checks.push({
+      id: "page_descriptions",
+      title: "Pages have meta descriptions",
+      status: missingDescs === 0 ? "ok" : "warn",
+      detail:
+        missingDescs > 0
+          ? `${missingDescs} page${missingDescs === 1 ? "" : "s"} using fallback description.`
+          : undefined,
+      fixHref: "pages",
+    });
+  }
+  checks.push({
+    id: "social_image",
+    title: "Social sharing image is set",
+    status: socialImageUrl ? "ok" : "tip",
+    detail: socialImageUrl ? undefined : "Add an og:image in Search appearance for better link previews.",
     fixHref: "search",
   });
   const allowIndexing = input.allowIndexing !== false;

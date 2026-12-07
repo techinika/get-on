@@ -25,7 +25,7 @@ export default function robots(): MetadataRoute.Robots {
         "/mfa/setup",
         "/onboarding/",
         "/confirm-recipient",
-        "/templates/[slug]/preview/",
+        "/templates/*/preview/",
         "/frame/",
       ],
     },
