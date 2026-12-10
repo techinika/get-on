@@ -73,7 +73,6 @@ export async function verifySnsEnvelope(
   envelope: SnsEnvelope,
   fetchImpl: typeof fetch = fetch,
 ): Promise<boolean> {
-  if (envelope.Type === "UnsubscribeConfirmation") return true;
   if (!envelope.Signature || !envelope.SigningCertURL) return false;
   const certUrl = certificateUrl(envelope.SigningCertURL);
   if (!certUrl) return false;
@@ -97,7 +96,7 @@ export async function verifySnsEnvelope(
 }
 
 export function topicMatches(envelope: SnsEnvelope): boolean {
-  const expected = process.env.SES_SNS_TOPIC_ARN;
-  if (!expected) return true;
+  const expected = process.env.SES_SNS_TOPIC_ARN?.trim();
+  if (!expected) return false;
   return envelope.TopicArn === expected;
 }

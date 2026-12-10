@@ -10,6 +10,15 @@ import { materializeTemplate, requireSystemTemplate } from "@get-on/templates";
 import { templatesForPlan } from "@/lib/templates/catalog";
 import { parseTheme } from "@/lib/publishing/build-input";
 import { touchProject } from "@/lib/project-activity";
+import { parseDesignPrefs } from "@/lib/ai/design-prefs";
+import {
+  mergeDesignPrefsWithTuning,
+  parsePromptTuning,
+  resolveGenerationParams,
+  type PromptTuningConfig,
+} from "@/lib/ai/prompt-tuning";
+import { STRUCTURED_TASKS, TEXT_TASKS } from "@/lib/ai/tasks";
+import { nextDemotedHomePath } from "@/lib/pages/homepage";
 
 export type EditorTemplateItem = {
   slug: string;
@@ -143,8 +152,13 @@ export type EditorAiSectionsResult =
 export async function generateEditorSections(input: {
   projectId: string;
   brief: string;
+  tuningOverride?: PromptTuningConfig;
 }): Promise<EditorAiSectionsResult> {
-  const result = await generateSectionsWithAi({ projectId: input.projectId, brief: input.brief });
+  const result = await generateSectionsWithAi({
+    projectId: input.projectId,
+    brief: input.brief,
+    ...(input.tuningOverride ? { tuningOverride: input.tuningOverride } : {}),
+  });
   if (!result.ok) return { ok: false, code: result.code, message: result.message };
   const blocks = Array.isArray(result.data) ? result.data : [];
   const nodes: ContentNode[] = [];
@@ -161,8 +175,13 @@ export async function generateEditorSections(input: {
 export async function generateEditorPage(input: {
   projectId: string;
   brief: string;
+  tuningOverride?: PromptTuningConfig;
 }): Promise<EditorAiSectionsResult> {
-  const result = await generatePageWithAi({ projectId: input.projectId, brief: input.brief });
+  const result = await generatePageWithAi({
+    projectId: input.projectId,
+    brief: input.brief,
+    ...(input.tuningOverride ? { tuningOverride: input.tuningOverride } : {}),
+  });
   if (!result.ok) return { ok: false, code: result.code, message: result.message };
   const blocks = Array.isArray(result.data) ? result.data : [];
   const nodes: ContentNode[] = [];
@@ -184,6 +203,7 @@ export async function improveEditorText(input: {
   projectId: string;
   text: string;
   instruction: string;
+  tuningOverride?: PromptTuningConfig;
 }): Promise<EditorAiTextResult> {
   const text = input.text.trim();
   if (text.length === 0) {
@@ -194,9 +214,238 @@ export async function improveEditorText(input: {
     taskId: "text.improve",
     text: `${input.instruction.trim()}\n\n${text}`,
     existingText: text,
+    ...(input.tuningOverride ? { tuningOverride: input.tuningOverride } : {}),
   });
   if (!result.ok) return { ok: false, code: result.code, message: result.message };
   return { ok: true, text: result.text.trim(), credits: result.credits };
+}
+
+export type SavePromptTuningResult =
+  | { ok: true; tuning: PromptTuningConfig }
+  | { ok: false; code: string; message: string };
+
+export async function saveEditorPromptTuning(input: {
+  projectId: string;
+  tuning: PromptTuningConfig;
+}): Promise<SavePromptTuningResult> {
+  const current = await getCurrentTeam();
+  if (!current) return { ok: false, code: "AUTH", message: "Please sign in again." };
+  if (!["owner", "admin", "editor"].includes(current.team.role)) {
+    return {
+      ok: false,
+      code: "FORBIDDEN",
+      message: "Only editors, admins and the owner can save AI prompt tuning.",
+    };
+  }
+
+  const supabase = await createClient();
+  const { data: project } = await supabase
+    .from("projects")
+    .select("id, settings, deleted_at")
+    .eq("id", input.projectId)
+    .eq("team_id", current.team.teamId)
+    .maybeSingle();
+  if (!project || project.deleted_at) {
+    return { ok: false, code: "NOT_FOUND", message: "We could not find that website." };
+  }
+
+  const normalized = parsePromptTuning(input.tuning);
+
+  const { data: settingsRow } = await supabase
+    .from("project_settings")
+    .select("brand_voice, design_prefs")
+    .eq("project_id", input.projectId)
+    .maybeSingle();
+
+  const existingBrandVoice =
+    settingsRow?.brand_voice && typeof settingsRow.brand_voice === "object"
+      ? (settingsRow.brand_voice as Record<string, unknown>)
+      : {};
+  const nextBrandVoice: Record<string, unknown> = {
+    ...existingBrandVoice,
+    promptTuning: normalized,
+  };
+  const nextDesignPrefs = mergeDesignPrefsWithTuning(
+    parseDesignPrefs(settingsRow?.design_prefs),
+    normalized,
+  );
+
+  const { error: settingsErr } = await supabase.from("project_settings").upsert(
+    {
+      project_id: input.projectId,
+      brand_voice: nextBrandVoice,
+      design_prefs: nextDesignPrefs,
+    },
+    { onConflict: "project_id" },
+  );
+  if (settingsErr) {
+    return {
+      ok: false,
+      code: "UNKNOWN",
+      message: "Could not save prompt tuning settings. Try again.",
+    };
+  }
+
+  const projectSettings =
+    project.settings && typeof project.settings === "object"
+      ? (project.settings as Record<string, unknown>)
+      : {};
+  const nextTemplateSlug =
+    normalized.archetype && normalized.archetype !== "auto"
+      ? normalized.archetype
+      : null;
+  if (nextTemplateSlug !== (typeof projectSettings.templateSlug === "string" ? projectSettings.templateSlug : null)) {
+    const nextProjectSettings: Record<string, unknown> = { ...projectSettings };
+    if (nextTemplateSlug) {
+      nextProjectSettings.templateSlug = nextTemplateSlug;
+    } else {
+      delete nextProjectSettings.templateSlug;
+    }
+    await supabase
+      .from("projects")
+      .update({ settings: nextProjectSettings })
+      .eq("id", input.projectId)
+      .eq("team_id", current.team.teamId);
+  }
+
+  await touchProject(supabase, input.projectId);
+  revalidatePath(`/dashboard/projects/${input.projectId}`);
+  revalidatePath(`/dashboard/projects/${input.projectId}/pages`);
+  revalidatePath(`/dashboard/projects/${input.projectId}/settings`, "layout");
+  revalidatePath(`/dashboard/projects/${input.projectId}/settings/writing`);
+  return { ok: true, tuning: normalized };
+}
+
+export type TestPromptTuningResult =
+  | {
+      ok: true;
+      mode: "section" | "page" | "copy";
+      nodes: ContentNode[];
+      text: string;
+      credits: number;
+      requestId: string;
+      effectiveParams: {
+        temperature: number;
+        maxOutputTokens: number;
+        archetype: string;
+        modelPreference: PromptTuningConfig["modelPreference"];
+      };
+    }
+  | { ok: false; code: string; message: string };
+
+export async function testEditorPromptTuning(input: {
+  projectId: string;
+  mode: "section" | "page" | "copy";
+  brief: string;
+  tuning: PromptTuningConfig;
+}): Promise<TestPromptTuningResult> {
+  const current = await getCurrentTeam();
+  if (!current) return { ok: false, code: "AUTH", message: "Please sign in again." };
+  if (!["owner", "admin", "editor"].includes(current.team.role)) {
+    return {
+      ok: false,
+      code: "FORBIDDEN",
+      message: "Only editors, admins and the owner can test AI generation.",
+    };
+  }
+
+  const cleanBrief = input.brief.trim();
+  if (cleanBrief.length === 0) {
+    return {
+      ok: false,
+      code: "AI_TOO_LONG",
+      message: "Write a short prompt brief to test first.",
+    };
+  }
+  if (cleanBrief.length > 4000) {
+    return {
+      ok: false,
+      code: "AI_TOO_LONG",
+      message: "Keep the test brief under 4,000 characters.",
+    };
+  }
+
+  const parsedTuning = parsePromptTuning(input.tuning);
+  const taskDef =
+    input.mode === "section"
+      ? STRUCTURED_TASKS["section.generate"]!
+      : input.mode === "page"
+        ? STRUCTURED_TASKS["page.generate"]!
+        : TEXT_TASKS["text.write"]!;
+  const resolved = resolveGenerationParams(parsedTuning, {
+    taskId: taskDef.taskId,
+    temperature: taskDef.temperature,
+    maxOutputTokens: taskDef.maxOutputTokens,
+    expectedOutputTokens: taskDef.expectedOutputTokens,
+    requirement: taskDef.requirement,
+  });
+
+  if (input.mode === "copy") {
+    const res = await writeWithAi({
+      projectId: input.projectId,
+      taskId: "text.write",
+      text: cleanBrief,
+      tuningOverride: parsedTuning,
+    });
+    if (!res.ok) return { ok: false, code: res.code, message: res.message };
+    return {
+      ok: true,
+      mode: "copy",
+      nodes: [],
+      text: res.text.trim(),
+      credits: res.credits,
+      requestId: res.requestId,
+      effectiveParams: {
+        temperature: resolved.temperature,
+        maxOutputTokens: resolved.maxOutputTokens,
+        archetype: parsedTuning.archetype,
+        modelPreference: parsedTuning.modelPreference,
+      },
+    };
+  }
+
+  const genRes =
+    input.mode === "section"
+      ? await generateSectionsWithAi({
+          projectId: input.projectId,
+          brief: cleanBrief,
+          tuningOverride: parsedTuning,
+        })
+      : await generatePageWithAi({
+          projectId: input.projectId,
+          brief: cleanBrief,
+          tuningOverride: parsedTuning,
+        });
+  if (!genRes.ok) return { ok: false, code: genRes.code, message: genRes.message };
+
+  const blocks = Array.isArray(genRes.data) ? genRes.data : [];
+  const nodes: ContentNode[] = [];
+  for (const block of blocks) {
+    const parsedBlock = blockSchema.safeParse(block);
+    if (parsedBlock.success) nodes.push(smartNodeFromBlock(parsedBlock.data));
+  }
+  if (nodes.length === 0) {
+    return {
+      ok: false,
+      code: "AI_BAD_RESULT",
+      message: "AI did not return a usable section block. Adjust constraints and retry.",
+    };
+  }
+
+  return {
+    ok: true,
+    mode: input.mode,
+    nodes,
+    text: "",
+    credits: genRes.credits,
+    requestId: genRes.requestId,
+    effectiveParams: {
+      temperature: resolved.temperature,
+      maxOutputTokens: resolved.maxOutputTokens,
+      archetype: parsedTuning.archetype,
+      modelPreference: parsedTuning.modelPreference,
+    },
+  };
 }
 
 
@@ -306,7 +555,8 @@ export async function updatePageBasics(input: {
   if (hasSeoTitle) updates.seo_title = seoTitle || null;
   if (hasSeoDesc) updates.seo_description = seoDescription || null;
   if (path !== undefined) {
-    if (path !== page.path) {
+    const isPromotingToRoot = path === "/" && !page.is_homepage;
+    if (path !== page.path && !isPromotingToRoot) {
       const { data: clash } = await supabase
         .from("pages")
         .select("id")
@@ -319,17 +569,33 @@ export async function updatePageBasics(input: {
       }
     }
     updates.path = path;
-    if (path === "/" && !page.is_homepage) {
+    if (isPromotingToRoot) {
       updates.is_homepage = true;
-      const { data: currentHome } = await supabase
+      const { data: projectPages, error: listError } = await supabase
         .from("pages")
-        .select("id")
-        .eq("project_id", input.projectId)
-        .eq("is_homepage", true)
-        .neq("id", input.pageId)
-        .maybeSingle();
-      if (currentHome) {
-        await supabase.from("pages").update({ is_homepage: false, path: "/home" }).eq("id", currentHome.id);
+        .select("id, path, is_homepage")
+        .eq("project_id", input.projectId);
+      if (listError || !projectPages) {
+        return { ok: false, code: "UNKNOWN", message: "The previous homepage could not be updated." };
+      }
+      const taken = new Set(
+        projectPages
+          .filter((p) => p.id !== input.pageId && !p.is_homepage)
+          .map((p) => String(p.path)),
+      );
+      for (const prevHome of projectPages.filter(
+        (p) => (p.is_homepage || p.path === "/") && p.id !== input.pageId,
+      )) {
+        const demotedPath = nextDemotedHomePath(taken);
+        taken.add(demotedPath);
+        const { error: demoteError } = await supabase
+          .from("pages")
+          .update({ is_homepage: false, path: demotedPath })
+          .eq("id", prevHome.id)
+          .eq("project_id", input.projectId);
+        if (demoteError) {
+          return { ok: false, code: "UNKNOWN", message: "The previous homepage could not be updated." };
+        }
       }
     }
   }

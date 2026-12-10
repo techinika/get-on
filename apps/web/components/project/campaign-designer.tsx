@@ -1024,9 +1024,19 @@ export function CampaignDesigner({
                 className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-1 last:pb-0"
               >
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-semibold text-text">{item.subject}</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="truncate text-sm font-semibold text-text">{item.subject}</p>
+                    {item.status === "sending" ? (
+                      <span className="text-xs font-medium text-primary">Sending…</span>
+                    ) : item.status === "partial" ? (
+                      <span className="text-xs font-medium text-warning">Partial delivery</span>
+                    ) : null}
+                  </div>
                   <p className="mt-0.5 text-xs text-text-muted tabular-nums">
-                    Sent {new Date(item.sentAt).toLocaleString()} · {item.sentCount} delivered
+                    {item.status === "sending"
+                      ? `Started ${new Date(item.sentAt).toLocaleString()}`
+                      : `Sent ${new Date(item.sentAt).toLocaleString()}`}{" "}
+                    · {item.sentCount} of {item.recipientCount} delivered
                     {item.failedCount > 0 ? ` · ${item.failedCount} failed` : ""}
                   </p>
                 </div>

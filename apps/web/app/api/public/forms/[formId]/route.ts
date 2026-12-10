@@ -33,7 +33,7 @@ type SubmissionResult =
 async function logSubmission(
   admin: ReturnType<typeof createAdminClient>,
   input: {
-    projectId: string;
+    projectId: string | null;
     formId: string;
     result: SubmissionResult;
     reason?: string;
@@ -43,16 +43,20 @@ async function logSubmission(
   },
 ): Promise<void> {
   const started = input.durationMs ?? 0;
-  await admin.from("form_submission_log").insert({
-    project_id: input.projectId,
-    form_id: input.formId,
-    result: input.result,
-    reason: input.reason ?? null,
-    spam_score: input.spamScore ?? 0,
-    duration_ms: started,
-    host_kind: input.hostKind ?? null,
-    trace_id: randomUUID(),
-  });
+  try {
+    await admin.from("form_submission_log").insert({
+      project_id: input.projectId,
+      form_id: input.formId,
+      result: input.result,
+      reason: input.reason ?? null,
+      spam_score: input.spamScore ?? 0,
+      duration_ms: started,
+      host_kind: input.hostKind ?? null,
+      trace_id: randomUUID(),
+    });
+  } catch {
+    // Logging failure must not mask the form response status.
+  }
 }
 
 function json(status: number, body: Record<string, unknown> = { ok: false }) {
@@ -74,7 +78,7 @@ export async function POST(
   const { formId } = await context.params;
   if (!FORM_ID_RE.test(formId)) {
     await logSubmission(createAdminClient(), {
-      projectId: "",
+      projectId: null,
       formId,
       result: "not_found",
       reason: "bad_form_id",
@@ -86,7 +90,7 @@ export async function POST(
   const contentType = request.headers.get("content-type") ?? "";
   if (!contentType.toLowerCase().startsWith("application/x-www-form-urlencoded")) {
     await logSubmission(createAdminClient(), {
-      projectId: "",
+      projectId: null,
       formId,
       result: "error",
       reason: "unsupported_content_type",
@@ -113,7 +117,7 @@ export async function POST(
     (await verifyWorkerRequest(secret, { ts, host, ip, bodyHash, sig }));
   if (!signatureOk) {
     await logSubmission(createAdminClient(), {
-      projectId: "",
+      projectId: null,
       formId,
       result: "unauthorised",
       reason: "bad_worker_signature",
@@ -131,7 +135,7 @@ export async function POST(
     : parseHost(host, config.localRootDomain);
   if (!parsedHost.ok) {
     await logSubmission(createAdminClient(), {
-      projectId: "",
+      projectId: null,
       formId,
       result: "not_found",
       reason: "unknown_host",
@@ -175,7 +179,7 @@ export async function POST(
     project.review_state === "pending"
   ) {
     await logSubmission(createAdminClient(), {
-      projectId: "",
+      projectId: null,
       formId,
       result: "not_found",
       reason: "project_not_published",

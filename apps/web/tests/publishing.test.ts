@@ -88,10 +88,10 @@ describe("publishing config", () => {
 });
 
 describe("site input", () => {
-  it("keeps a known theme and forces light mode", () => {
+  it("keeps a known theme and preserves dark mode", () => {
     expect(
       parseTheme({ palette: "ocean", fontPair: "classic", corners: "round", colorMode: "dark" }),
-    ).toEqual({ palette: "ocean", fontPair: "classic", corners: "round", colorMode: "light" });
+    ).toEqual({ palette: "ocean", fontPair: "classic", corners: "round", colorMode: "dark" });
   });
 
   it("falls back to the default theme", () => {
@@ -766,6 +766,131 @@ describe("publisher v5 & plugin runtime", () => {
     const runtimeJsEntry = Object.entries(built.files).find(([k]) => /^assets\/site-[a-f0-9]+\.js$/.test(k));
     const runtimeJs = new TextDecoder().decode(runtimeJsEntry![1].body);
     expect(runtimeJs).toContain("Subscriptions are not enabled for this site yet.");
+  });
+
+  it("emits branded 404.html, PostalAddress JSON-LD, non-duplicated title, twitter tags, formatted richtext HTML, and #contact anchor", async () => {
+    const { buildSite, assertStyledHtml } = await import("@get-on/publisher");
+    const { pageFromBlocks } = await import("@get-on/blocks");
+
+    const v5RichPage = pageFromBlocks([
+      {
+        id: "hero-1",
+        type: "hero",
+        props: {
+          heading: "Rose Bakery",
+          subheading: "Fresh bread",
+          buttonLabel: "Contact",
+          buttonLink: { type: "anchor", anchor: "contact" },
+        },
+      },
+      {
+        id: "cnt-1",
+        type: "contact-form",
+        props: { heading: "Write to us" },
+      },
+    ]);
+    v5RichPage.root.children!.push({
+      id: "rich-1",
+      type: "richtext",
+      props: {
+        doc: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [
+                { type: "text", text: "Visit ", marks: [{ type: "bold" }] },
+                {
+                  type: "text",
+                  text: "our menu",
+                  marks: [{ type: "link", attrs: { href: "https://example.com/menu" } }],
+                },
+                {
+                  type: "text",
+                  text: " ignored",
+                  marks: [{ type: "link", attrs: { href: "javascript:alert(1)" } }],
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+
+    const input = buildSiteInput({
+      project,
+      projectSettings: {
+        theme: {
+          version: 2,
+          colors: {
+            primary: "#0B6B4F",
+            accent: "#F5A524",
+            background: "#12151B",
+            text: "#F3F4F6",
+            soft: "#1B202A",
+          },
+          colorMode: "dark",
+          header: { style: "centered", sticky: true },
+          footer: { style: "columns" },
+        },
+        seo_site_title: "Rose Bakery",
+        seo_description: "Fresh artisan bread",
+        seo_title_format: "{page} | {site}",
+        address_parts: {
+          street: "123 High St",
+          city: "Nairobi",
+          region: "Nairobi",
+          postal: "00100",
+          country: "KE",
+        },
+        custom_404: {
+          title: "Lost in the bakery",
+          text: "Try our homepage instead.",
+          button: "Back home",
+        },
+      },
+      pages: [
+        {
+          ...page,
+          title: "Home",
+          seo_title: "Rose Bakery — Artisan Sourdough",
+          seo_description: null,
+          blocks: v5RichPage,
+        },
+      ],
+      media: [],
+      imageBytes: new Map(),
+      planId: "starter",
+      publishId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      rootDomain: "get-on.tech",
+      activePlugins: ["contact"],
+    });
+
+    const built = buildSite(input);
+    const html = new TextDecoder().decode(built.files["index.html"]!.body);
+    assertStyledHtml(html);
+
+    expect(html).toContain("<title>Rose Bakery — Artisan Sourdough</title>");
+    expect(html).not.toContain("Rose Bakery — Artisan Sourdough | Rose Bakery");
+    expect(html).toContain('name="twitter:title" content="Rose Bakery — Artisan Sourdough"');
+    expect(html).toContain('name="twitter:description" content="Fresh artisan bread"');
+    expect(html).toContain('id="contact"');
+    expect(html).toContain("<strong>Visit </strong>");
+    expect(html).toContain('<a href="https://example.com/menu" rel="noopener noreferrer">our menu</a>');
+    expect(html).not.toContain("javascript:alert");
+
+    const jsonLdMatch = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/i);
+    expect(jsonLdMatch).toBeTruthy();
+    expect(jsonLdMatch![1]).toContain('"@type":"PostalAddress"');
+    expect(jsonLdMatch![1]).toContain('"addressLocality":"Nairobi"');
+
+    expect(built.files["404.html"]).toBeDefined();
+    const html404 = new TextDecoder().decode(built.files["404.html"]!.body);
+    assertStyledHtml(html404);
+    expect(html404).toContain("Lost in the bakery");
+    expect(html404).toContain("Try our homepage instead.");
+    expect(html404).toContain("Back home");
+    expect(html404).toContain('<meta name="robots" content="noindex">');
   });
 });
 

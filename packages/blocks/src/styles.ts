@@ -360,6 +360,10 @@ export function sanitizeCustomCss(rawCss: string): {
   }
 
   const stripped = rawCss.replace(/\/\*[\s\S]*?\*\//g, "");
+  if (/<|&lt;|\\0*3c/i.test(stripped)) {
+    errors.push('HTML tags and "<" are not allowed in custom CSS.');
+    return { ok: false, css: "", errors };
+  }
   if (/@import\b/i.test(stripped)) errors.push("@import is not allowed in custom CSS.");
   if (/@font-face\b/i.test(stripped)) errors.push("@font-face is not allowed in custom CSS.");
 
@@ -463,7 +467,46 @@ export function compileStyles(
   return { css: chunks.join(""), classes };
 }
 
-const DANGEROUS_TAG_RE = /<(script|iframe|object|embed|style|link|meta|base|form)\b[^>]*>[\s\S]*?<\/\1>|<(script|iframe|object|embed|style|link|meta|base)\b[^>]*\/?>/gi;
+const DANGEROUS_PAIRED_TAG_RE =
+  /<(script|iframe|object|embed|style|link|meta|base|form|svg|math|noscript|template|textarea|title)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+const DANGEROUS_SINGLE_TAG_RE =
+  /<\/?(script|iframe|object|embed|style|link|meta|base|form|svg|math|noscript|template|textarea|title)\b[^>]*\/?>/gi;
+const INLINE_EVENT_HANDLER_RE =
+  /(?:^|[\s/]+|(?<=["']))on[a-z0-9_-]+[\s/]*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+const URL_ATTR_RE =
+  /(\b(?:href|src|action|formaction|poster|xlink:href)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+
+function decodeBasicHtmlEntities(value: string): string {
+  return value
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&#([0-9]+);?/g, (_, dec) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&colon;/gi, ":")
+    .replace(/&tab;/gi, "\t")
+    .replace(/&newline;/gi, "\n")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;|&#39;/gi, "'");
+}
+
+function isUnsafeHtmlUrl(rawValue: string): boolean {
+  const normalized = decodeBasicHtmlEntities(rawValue)
+    .replace(/[\u0000-\u0020\u007f]+/g, "")
+    .trim()
+    .toLowerCase();
+  if (!normalized) return false;
+  if (normalized.startsWith("//") || normalized.startsWith("\\\\")) return true;
+  if (/^(?:javascript|vbscript):/.test(normalized)) return true;
+  if (normalized.startsWith("data:")) {
+    return !/^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[a-z0-9+/=]+$/i.test(normalized);
+  }
+  return false;
+}
 
 export function sanitizeHtml(rawHtml: string): {
   ok: boolean;
@@ -473,19 +516,43 @@ export function sanitizeHtml(rawHtml: string): {
   const errors: string[] = [];
   if (!rawHtml) return { ok: true, html: "", errors: [] };
 
+  let removedTags = false;
+  let removedEvents = false;
+  let removedUrls = false;
   let working = rawHtml;
-  if (DANGEROUS_TAG_RE.test(working)) {
-    errors.push("Unsafe HTML tags were removed.");
-    working = working.replace(DANGEROUS_TAG_RE, "");
+
+  for (let pass = 0; pass < 6; pass += 1) {
+    const before = working;
+
+    const afterPaired = working.replace(DANGEROUS_PAIRED_TAG_RE, () => {
+      removedTags = true;
+      return "";
+    });
+    const afterSingle = afterPaired.replace(DANGEROUS_SINGLE_TAG_RE, () => {
+      removedTags = true;
+      return "";
+    });
+    const afterEvents = afterSingle.replace(INLINE_EVENT_HANDLER_RE, () => {
+      removedEvents = true;
+      return "";
+    });
+    working = afterEvents.replace(
+      URL_ATTR_RE,
+      (full, prefix: string, dq?: string, sq?: string, bare?: string) => {
+        const val = dq ?? sq ?? bare ?? "";
+        if (!isUnsafeHtmlUrl(val)) return full;
+        removedUrls = true;
+        const quote = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
+        return `${prefix}${quote}#${quote}`;
+      },
+    );
+
+    if (working === before) break;
   }
-  if (/\son[a-z]+\s*=/i.test(working)) {
-    errors.push("Inline event handlers are not allowed.");
-    working = working.replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
-  }
-  if (/javascript:|data:\s*text\/html/i.test(working)) {
-    errors.push("Unsafe URL scheme in HTML.");
-    working = working.replace(/(href|src)\s*=\s*(['"])\s*(?:javascript:|data:\s*text\/html)[^'"]*\2/gi, '$1=$2#$2');
-  }
+
+  if (removedTags) errors.push("Unsafe HTML tags were removed.");
+  if (removedEvents) errors.push("Inline event handlers are not allowed.");
+  if (removedUrls) errors.push("Unsafe URL scheme in HTML.");
 
   return {
     ok: errors.length === 0,

@@ -271,6 +271,7 @@ export type ModelRequirement = {
   needsJson?: boolean;
   needsVision?: boolean;
   preferCheap?: boolean;
+  preferQuality?: boolean;
 };
 
 export function modelFor(
@@ -306,6 +307,26 @@ export function modelFor(
       return null;
     }
     return models[0] ?? null;
+  }
+  if (candidates.length > 1) {
+    if (req.preferQuality) {
+      const sorted = candidates.slice().sort((a, b) => {
+        const aFastPenalty = /\bfast\b/i.test(a.id) ? 0 : 1;
+        const bFastPenalty = /\bfast\b/i.test(b.id) ? 0 : 1;
+        if (bFastPenalty !== aFastPenalty) return bFastPenalty - aFastPenalty;
+        if (b.maxOutputTokens !== a.maxOutputTokens) return b.maxOutputTokens - a.maxOutputTokens;
+        return b.contextTokens - a.contextTokens;
+      });
+      return sorted[0] ?? null;
+    }
+    if (req.preferCheap) {
+      const sorted = candidates.slice().sort((a, b) => {
+        const aCost = (a.neuronsPerMInput ?? 250) + (a.neuronsPerMOutput ?? 750);
+        const bCost = (b.neuronsPerMInput ?? 250) + (b.neuronsPerMOutput ?? 750);
+        return aCost - bCost;
+      });
+      return sorted[0] ?? null;
+    }
   }
   return candidates[0] ?? null;
 }
@@ -1027,6 +1048,18 @@ export type RestyleResult = {
   changes: RestyleChange[];
 };
 
+export const DESIGN_CATALOGUE_SUMMARY = [
+  "Design catalogue (use ONLY these IDs):",
+  "- hero layouts: split, centered, fullbleed, editorial, minimal, product-shot, arch, offset-frame, card-over-image, statement, diagonal",
+  "- header styles: classic, centered, split, minimal, overlay",
+  "- footer styles: columns, simple, centered, minimal",
+  "- font feels: modern, friendly, elegant, bold, classic, quirky, techy",
+  "- heading/body font ids: Plus Jakarta Sans, Inter, Figtree, DM Sans, Manrope, Work Sans, Outfit, Sora, Bricolage Grotesque, Syne, Oswald, Playfair Display, Fraunces, Cormorant Garamond, DM Serif Display, Instrument Serif, Lora, Merriweather, Source Serif 4, Space Grotesk, JetBrains Mono",
+  "- density: compact, comfortable, airy | corners: sharp, soft, round",
+  "- rhythm: even, alternate, tinted, bold | buttonShape: square, soft, round, pill | buttonStyle: solid, outline, soft",
+  "- palette moods: warm, cool, earthy, pastel, vibrant, muted, neon, luxury, fresh, natural, playful, corporate",
+].join("\n");
+
 export function parseDesign(raw: string): DesignSpec {
   const lower = raw.toLowerCase();
   const requirements: DesignRequirement[] = [];
@@ -1074,7 +1107,7 @@ export function parseDesign(raw: string): DesignSpec {
     });
   }
 
-  for (const hero of [
+  const HERO_IDS = [
     "split",
     "centered",
     "fullbleed",
@@ -1084,20 +1117,27 @@ export function parseDesign(raw: string): DesignSpec {
     "arch",
     "offset-frame",
     "card-over-image",
+    "statement",
     "diagonal",
-  ]) {
-    if (lower.includes(hero)) {
-      layout.hero = hero;
-      requirements.push({
-        id: `req-hero-${hero}`,
-        kind: "hero",
-        target: "hero",
-        value: hero,
-        strength: "must",
-        source: "explicit",
-      });
-      break;
-    }
+  ];
+  const lowerWithoutHeader = lower.replace(
+    /\b(?:centered|center|minimal|overlay|split)\s+(?:header|nav|navigation)\b/g,
+    "",
+  );
+  const explicitHero = HERO_IDS.find((hero) =>
+    new RegExp(`\\b${hero}\\s+(?:hero|banner|layout)\\b`).test(lower),
+  );
+  const matchedHero = explicitHero ?? HERO_IDS.find((hero) => lowerWithoutHeader.includes(hero));
+  if (matchedHero) {
+    layout.hero = matchedHero;
+    requirements.push({
+      id: `req-hero-${matchedHero}`,
+      kind: "hero",
+      target: "hero",
+      value: matchedHero,
+      strength: "must",
+      source: "explicit",
+    });
   }
 
   if (/\bairy\b/.test(lower)) layout.density = "airy";
@@ -1107,6 +1147,25 @@ export function parseDesign(raw: string): DesignSpec {
   if (/\bround\b|\brounded\b/.test(lower)) layout.corners = "round";
   else if (/\bsharp\b/.test(lower)) layout.corners = "sharp";
   else if (/\bsoft\b/.test(lower)) layout.corners = "soft";
+
+  if (/\bpill button|\bpill-shaped|\bpill\b/.test(lower)) layout.buttonShape = "pill";
+  else if (/\bsquare button/.test(lower)) layout.buttonShape = "square";
+
+  if (/\boutline button|\boutlined button/.test(lower)) layout.buttonStyle = "outline";
+  else if (/\bsolid button/.test(lower)) layout.buttonStyle = "solid";
+
+  if (/\balternate\b|\balternating\b/.test(lower)) layout.rhythm = "alternate";
+  else if (/\btinted\b/.test(lower)) layout.rhythm = "tinted";
+
+  if (/\b(?:centered|center)\s+(?:header|nav|navigation)\b|\b(?:header|nav)\s+centered\b/.test(lower)) {
+    layout.header = "centered";
+  } else if (/\bminimal\s+(?:header|nav|navigation)\b/.test(lower)) {
+    layout.header = "minimal";
+  } else if (/\boverlay\s+(?:header|nav|navigation)\b/.test(lower)) {
+    layout.header = "overlay";
+  } else if (/\bsplit\s+(?:header|nav|navigation)\b/.test(lower)) {
+    layout.header = "split";
+  }
 
   for (const feel of ["elegant", "modern", "techy", "friendly", "bold", "classic", "quirky"] as const) {
     if (lower.includes(feel)) {
@@ -1242,7 +1301,7 @@ export function designLooks(
 export function restyleDesign(
   instruction: string,
   current: CurrentLook,
-  _context: Record<string, unknown> = {},
+  context: Record<string, unknown> = {},
   _prefs: Record<string, unknown> = {},
   interpretedSpec?: DesignSpec,
 ): RestyleResult {
@@ -1266,6 +1325,62 @@ export function restyleDesign(
       to: spec.palette.accent,
     });
   }
+  if (spec.palette.background && spec.palette.background !== current.theme.colors?.background) {
+    nextTheme.colors = { ...nextTheme.colors, background: spec.palette.background };
+    changes.push({
+      area: "colour background",
+      from: current.theme.colors?.background ?? "",
+      to: spec.palette.background,
+    });
+  }
+  if (spec.palette.text && spec.palette.text !== current.theme.colors?.text) {
+    nextTheme.colors = { ...nextTheme.colors, text: spec.palette.text };
+    changes.push({
+      area: "colour text",
+      from: current.theme.colors?.text ?? "",
+      to: spec.palette.text,
+    });
+  }
+  if (spec.palette.soft && spec.palette.soft !== current.theme.colors?.soft) {
+    nextTheme.colors = { ...nextTheme.colors, soft: spec.palette.soft };
+    changes.push({
+      area: "colour surface",
+      from: current.theme.colors?.soft ?? "",
+      to: spec.palette.soft,
+    });
+  }
+
+  const currentMode = current.theme.colorMode ?? "light";
+  if (spec.palette.mode && spec.palette.mode !== "auto" && spec.palette.mode !== currentMode) {
+    nextTheme.colorMode = spec.palette.mode;
+    if (spec.palette.mode === "dark") {
+      if (!spec.palette.background) {
+        nextTheme.colors = {
+          ...nextTheme.colors,
+          background: "#0F172A",
+          text: spec.palette.text ?? "#F8FAFC",
+          soft: spec.palette.soft ?? "#1E293B",
+          muted: "#94A3B8",
+          border: "#334155",
+        };
+      }
+    } else if (!spec.palette.background) {
+      nextTheme.colors = {
+        ...nextTheme.colors,
+        background: "#FFFFFF",
+        text: spec.palette.text ?? "#111827",
+        soft: spec.palette.soft ?? "#F3F4F6",
+        muted: "#4B5563",
+        border: "#E5E7EB",
+      };
+    }
+    changes.push({
+      area: "colour mode",
+      from: currentMode,
+      to: spec.palette.mode,
+    });
+  }
+
   if (spec.layout.density && spec.layout.density !== current.theme.density) {
     nextTheme.density = spec.layout.density;
     changes.push({
@@ -1282,29 +1397,125 @@ export function restyleDesign(
       to: spec.layout.corners,
     });
   }
-  if (spec.fonts.heading?.id && spec.fonts.heading.id !== current.theme.fonts?.heading?.id) {
+  if (spec.layout.rhythm && spec.layout.rhythm !== current.theme.design?.rhythm) {
+    nextTheme.design = { ...nextTheme.design, rhythm: spec.layout.rhythm };
+    changes.push({
+      area: "section rhythm",
+      from: current.theme.design?.rhythm ?? "",
+      to: spec.layout.rhythm,
+    });
+  }
+  if (
+    spec.layout.buttonShape &&
+    spec.layout.buttonShape !== (current.theme.design?.buttonShape ?? current.theme.buttons?.shape)
+  ) {
+    nextTheme.design = { ...nextTheme.design, buttonShape: spec.layout.buttonShape };
+    nextTheme.buttons = { ...nextTheme.buttons, shape: spec.layout.buttonShape };
+    changes.push({
+      area: "button shape",
+      from: current.theme.design?.buttonShape ?? current.theme.buttons?.shape ?? "",
+      to: spec.layout.buttonShape,
+    });
+  }
+  if (
+    spec.layout.buttonStyle &&
+    spec.layout.buttonStyle !== (current.theme.buttons?.style ?? current.theme.design?.buttonStyle)
+  ) {
+    nextTheme.buttons = { ...nextTheme.buttons, style: spec.layout.buttonStyle };
+    nextTheme.design = { ...nextTheme.design, buttonStyle: spec.layout.buttonStyle };
+    changes.push({
+      area: "button style",
+      from: current.theme.buttons?.style ?? current.theme.design?.buttonStyle ?? "",
+      to: spec.layout.buttonStyle,
+    });
+  }
+
+  const currentHeaderStyle = current.header?.style ?? current.theme.header?.style ?? "classic";
+  if (spec.layout.header && spec.layout.header !== currentHeaderStyle) {
+    nextTheme.header = { ...nextTheme.header, style: spec.layout.header };
+    changes.push({
+      area: "header layout",
+      from: currentHeaderStyle,
+      to: spec.layout.header,
+    });
+  }
+
+  const currentFooterStyle = current.footer?.style ?? current.theme.footer?.style ?? "columns";
+  if (spec.layout.footer && spec.layout.footer !== currentFooterStyle) {
+    nextTheme.footer = { ...nextTheme.footer, style: spec.layout.footer };
+    changes.push({
+      area: "footer layout",
+      from: currentFooterStyle,
+      to: spec.layout.footer,
+    });
+  }
+
+  let resolvedHeadingId = spec.fonts.heading?.id;
+  if (!resolvedHeadingId && spec.fonts.feel) {
+    const currentHeadingEntry = FONT_CATALOGUE.find(
+      (f) => f.id === current.theme.fonts?.heading?.id,
+    );
+    if (currentHeadingEntry?.feel !== spec.fonts.feel) {
+      resolvedHeadingId = FONT_CATALOGUE.find((f) => f.feel === spec.fonts.feel)?.id;
+    }
+  }
+  if (resolvedHeadingId && resolvedHeadingId !== current.theme.fonts?.heading?.id) {
     nextTheme.fonts = {
       ...nextTheme.fonts,
-      heading: { id: spec.fonts.heading.id, weight: 700 },
+      heading: { id: resolvedHeadingId, weight: spec.fonts.heading?.weight ?? 700 },
       body: nextTheme.fonts?.body ?? { id: "Inter", weight: 400 },
     };
     changes.push({
       area: "heading font",
       from: current.theme.fonts?.heading?.id ?? "",
-      to: spec.fonts.heading.id,
+      to: resolvedHeadingId,
     });
   }
+
+  if (spec.fonts.body?.id && spec.fonts.body.id !== current.theme.fonts?.body?.id) {
+    nextTheme.fonts = {
+      ...nextTheme.fonts,
+      heading: nextTheme.fonts?.heading ?? { id: "Plus Jakarta Sans", weight: 700 },
+      body: { id: spec.fonts.body.id, weight: spec.fonts.body.weight ?? 400 },
+    };
+    changes.push({
+      area: "body font",
+      from: current.theme.fonts?.body?.id ?? "",
+      to: spec.fonts.body.id,
+    });
+  }
+
+  const resolvedHeroLayout = spec.layout.hero ?? current.heroLayout;
+  if (spec.layout.hero && spec.layout.hero !== current.heroLayout) {
+    changes.push({
+      area: "hero layout",
+      from: current.heroLayout,
+      to: spec.layout.hero,
+    });
+  }
+
+  const preservedArchetype =
+    typeof context.archetype === "string" && context.archetype.trim()
+      ? context.archetype.trim()
+      : typeof current.theme.presetId === "string" && current.theme.presetId.trim()
+        ? current.theme.presetId.trim()
+        : archetypeForBrief({
+            businessName: String(context.businessName ?? ""),
+            businessType:
+              typeof context.businessType === "string" ? context.businessType : undefined,
+          });
 
   return {
     contentChanged: false,
     changes,
     decision: {
-      archetype: "starter",
-      compositionId: "starter-1",
+      archetype: preservedArchetype,
+      compositionId: `${preservedArchetype}-1`,
       theme: nextTheme,
-      heroLayout: spec.layout.hero ?? current.heroLayout,
-      heroProps: current.heroProps ?? { layout: current.heroLayout },
-      header: nextTheme.header ?? { style: "classic" },
+      heroLayout: resolvedHeroLayout,
+      heroProps: { ...(current.heroProps ?? {}), layout: resolvedHeroLayout },
+      header: nextTheme.header ?? current.header ?? { style: "classic" },
+      footer: nextTheme.footer ?? current.footer,
       sectionPlan: current.sectionPlan,
       pages: current.pages,
       report: {

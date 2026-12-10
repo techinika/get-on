@@ -29,8 +29,14 @@ async function readPublicFile(src: string): Promise<Uint8Array | null> {
  */
 export async function builtinTemplateImages(
   pages: SourcePage[],
+  extraIds?: Iterable<string>,
 ): Promise<{ media: SourceMedia[]; bytes: Map<string, Uint8Array> }> {
   const wanted = usedImageIds(pages);
+  if (extraIds) {
+    for (const id of extraIds) {
+      if (id.trim()) wanted.add(id.trim());
+    }
+  }
   const media: SourceMedia[] = [];
   const bytes = new Map<string, Uint8Array>();
 

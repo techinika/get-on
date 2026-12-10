@@ -191,7 +191,7 @@ export function SiteFooter({
             {socialLinks.length > 0 ? (
               <div style={{ display: "flex", gap: 12, marginTop: 8 }}>
                 {socialLinks.map((link) => (
-                  <a key={link.url} href={link.url} rel="noopener noreferrer">
+                  <a key={`${link.network}-${link.url}`} href={sanitizeLinkUrl(link.url)} rel="noopener noreferrer">
                     {link.network}
                   </a>
                 ))}
@@ -201,7 +201,7 @@ export function SiteFooter({
           {nav.length > 0 ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               {nav.map((item) => (
-                <a key={`${item.href}-${item.label}`} href={item.href}>
+                <a key={`${item.href}-${item.label}`} href={sanitizeLinkUrl(item.href)}>
                   {item.label}
                 </a>
               ))}
@@ -215,7 +215,7 @@ export function SiteFooter({
         ) : null}
         {reportHref ? (
           <p style={{ marginTop: 12, fontSize: "0.75rem", opacity: 0.7 }}>
-            <a href={reportHref}>Report abuse</a>
+            <a href={sanitizeLinkUrl(reportHref)}>Report abuse</a>
           </p>
         ) : null}
       </div>
@@ -223,16 +223,45 @@ export function SiteFooter({
   );
 }
 
-function resolveLinkHref(link: unknown, ctx?: RenderContext): string {
-  if (typeof link === "string" && link.trim()) return link.trim();
+export function sanitizeLinkUrl(raw: unknown): string {
+  if (typeof raw !== "string") return "#";
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f]+/g, "").trim();
+  if (!cleaned) return "#";
+  if (cleaned.startsWith("//") || cleaned.startsWith("\\\\")) return "#";
+  if (cleaned.startsWith("/")) {
+    return cleaned.startsWith("//") || cleaned.includes("\\") ? "#" : cleaned;
+  }
+  if (cleaned.startsWith("#")) return cleaned;
+  if (/^(https?:|mailto:|tel:)/i.test(cleaned)) {
+    if (/^https?:/i.test(cleaned)) {
+      try {
+        const parsed = new URL(cleaned);
+        if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "#";
+      } catch {
+        return "#";
+      }
+    }
+    return cleaned;
+  }
+  return "#";
+}
+
+export function resolveLinkHref(link: unknown, ctx?: RenderContext): string {
+  if (typeof link === "string") return sanitizeLinkUrl(link);
   if (!link || typeof link !== "object") return "#";
   const rec = link as Record<string, unknown>;
-  if (rec.type === "url" && typeof rec.url === "string") return rec.url;
-  if (rec.type === "email" && typeof rec.email === "string") return `mailto:${rec.email}`;
-  if (rec.type === "phone" && typeof rec.phone === "string") return `tel:${rec.phone}`;
-  if (rec.type === "anchor" && typeof rec.anchor === "string") return `#${rec.anchor}`;
+  if (rec.type === "url" && typeof rec.url === "string") return sanitizeLinkUrl(rec.url);
+  if (rec.type === "email" && typeof rec.email === "string") {
+    return sanitizeLinkUrl(`mailto:${rec.email.trim()}`);
+  }
+  if (rec.type === "phone" && typeof rec.phone === "string") {
+    return sanitizeLinkUrl(`tel:${rec.phone.trim()}`);
+  }
+  if (rec.type === "anchor" && typeof rec.anchor === "string") {
+    return sanitizeLinkUrl(`#${rec.anchor.trim().replace(/^#/, "")}`);
+  }
   if (rec.type === "page" && typeof rec.pageId === "string" && ctx?.getPageHref) {
-    return ctx.getPageHref(rec.pageId);
+    return sanitizeLinkUrl(ctx.getPageHref(rec.pageId));
   }
   return "#";
 }
@@ -372,6 +401,7 @@ const SmartBlock = React.memo(function SmartBlock({
 
     return (
       <section
+        id="contact"
         className="gs-section gs-section--soft"
         data-gs-node={nodeId}
         data-gs-block={type}

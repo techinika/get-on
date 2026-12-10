@@ -190,8 +190,25 @@ export const updateCreateSiteBrief: ToolExecutor<
       businessType: JSON_SCHEMA_STRING,
       about: JSON_SCHEMA_STRING,
       style: JSON_SCHEMA_STRING,
+      designPrefs: JSON_SCHEMA_OBJECT,
+      contact: {
+        type: "object",
+        properties: {
+          phone: JSON_SCHEMA_STRING,
+          email: JSON_SCHEMA_STRING,
+          address: JSON_SCHEMA_STRING,
+        },
+      },
       includeContactForm: { type: "boolean" },
       includeSubscribeForm: { type: "boolean" },
+      subscribeFields: {
+        type: "object",
+        properties: {
+          showName: { type: "boolean" },
+          showEmail: { type: "boolean" },
+          showPhone: { type: "boolean" },
+        },
+      },
     },
   },
   execute: async (input, ctx) => {
@@ -547,7 +564,21 @@ export const getPage: ToolExecutor<z.infer<typeof getPageSchema>, { page: { id: 
 
 export const getSiteSettingsSchema = z.object({});
 
-export const getSiteSettings: ToolExecutor<z.infer<typeof getSiteSettingsSchema>, { seoTitle: string | null; seoDescription: string | null; tagline: string | null; published: boolean; domain: string | null } | null> = {
+export const getSiteSettings: ToolExecutor<
+  z.infer<typeof getSiteSettingsSchema>,
+  {
+    seoTitle: string | null;
+    seoDescription: string | null;
+    seoTitleFormat: string | null;
+    searchIndexing: boolean;
+    socialImageUrl: string | null;
+    sitemapIncludeImages: boolean;
+    twitterHandle: string | null;
+    tagline: string | null;
+    published: boolean;
+    domain: string | null;
+  } | null
+> = {
   name: "get_site_settings",
   description: "Return the current website's SEO settings and publishing status.",
   schema: getSiteSettingsSchema,
@@ -573,7 +604,9 @@ export const getSiteSettings: ToolExecutor<z.infer<typeof getSiteSettingsSchema>
         .maybeSingle(),
       admin
         .from("project_settings")
-        .select("seo_site_title, seo_description, tagline")
+        .select(
+          "seo_site_title, seo_description, seo_title_format, search_indexing, social_image_url, sitemap_include_images, twitter_handle, tagline",
+        )
         .eq("project_id", pid)
         .maybeSingle(),
     ]);
@@ -602,6 +635,20 @@ export const getSiteSettings: ToolExecutor<z.infer<typeof getSiteSettingsSchema>
       data: {
         seoTitle,
         seoDescription,
+        seoTitleFormat:
+          typeof projectSettings?.seo_title_format === "string"
+            ? projectSettings.seo_title_format
+            : "{page} | {site}",
+        searchIndexing: projectSettings?.search_indexing !== false,
+        socialImageUrl:
+          typeof projectSettings?.social_image_url === "string"
+            ? projectSettings.social_image_url
+            : null,
+        sitemapIncludeImages: projectSettings?.sitemap_include_images !== false,
+        twitterHandle:
+          typeof projectSettings?.twitter_handle === "string"
+            ? projectSettings.twitter_handle
+            : null,
         tagline,
         published: row.status === "published",
         domain: (row.primary_host ?? null) as string | null,
@@ -1167,17 +1214,41 @@ export const createPage: ToolExecutor<CreatePageInput, { page: { id: string; tit
       return { ok: false, code: "LIMIT_PAGES_REACHED", message: "You have reached your plan's page limit." };
     }
 
-    const slugify = (input: string) =>
-      "/" + input.trim().toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
-    const path = fields.path ? slugify(fields.path) : slugify(fields.title) || "/";
+    const slugify = (raw: string) => {
+      const slug = raw
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, "-")
+        .replace(/[^a-z0-9-]/g, "-")
+        .replace(/-+/g, "-")
+        .replace(/^-|-$/g, "");
+      return slug ? `/${slug}` : "";
+    };
+    let path = fields.path ? slugify(fields.path) || "/" : slugify(fields.title) || "/page";
 
-    const { data: existing } = await supabase
-      .from("pages")
-      .select("id")
-      .eq("project_id", fields.projectId)
-      .eq("path", path)
-      .maybeSingle();
-    if (existing) return { ok: false, code: "PAGE_PATH_TAKEN", message: "That page path is already taken." };
+    if (fields.path) {
+      const { data: existing } = await supabase
+        .from("pages")
+        .select("id")
+        .eq("project_id", fields.projectId)
+        .eq("path", path)
+        .maybeSingle();
+      if (existing) return { ok: false, code: "PAGE_PATH_TAKEN", message: "That page path is already taken." };
+    } else {
+      const { data: existingPages } = await supabase
+        .from("pages")
+        .select("path")
+        .eq("project_id", fields.projectId);
+      const taken = new Set((existingPages ?? []).map((p) => String(p.path)));
+      if (taken.has(path)) {
+        const base = path;
+        let suffix = 2;
+        while (taken.has(`${base}-${suffix}`)) {
+          suffix += 1;
+        }
+        path = `${base}-${suffix}`;
+      }
+    }
 
     const { data: maxRow } = await supabase
       .from("pages")
@@ -1267,9 +1338,21 @@ export const reorderPages: ToolExecutor<ReorderPagesInput, { projectId: string }
     }
     const fields = input as ReorderPagesInput;
 
+    const admin = createAdminClient();
+    if (!(await verifyAgentProject(admin, actor.teamId, fields.projectId))) {
+      return { ok: false, code: "NOT_FOUND", message: "Website not found." };
+    }
+
     const supabase = await createClient();
     for (const order of fields.pageOrders) {
-      await supabase.from("pages").update({ position: order.position }).eq("id", order.id).eq("project_id", fields.projectId);
+      const { error: updateError } = await supabase
+        .from("pages")
+        .update({ position: order.position })
+        .eq("id", order.id)
+        .eq("project_id", fields.projectId);
+      if (updateError) {
+        return { ok: false, code: "REORDER_FAILED", message: "We could not reorder the pages." };
+      }
     }
 
     await logActivity({
@@ -1449,6 +1532,13 @@ export const updateSeoSchema = z.object({
 
 export type UpdateSeoInput = z.infer<typeof updateSeoSchema>;
 
+function normalizeSeoField(value: string | null | undefined, max: number): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const cleaned = value.replace(/[\r\n]+/g, " ").trim().slice(0, max);
+  return cleaned || null;
+}
+
 export const updateSeo: ToolExecutor<
   UpdateSeoInput,
   {
@@ -1456,6 +1546,7 @@ export const updateSeo: ToolExecutor<
     projectId: string | null;
     seoTitle: string | null;
     seoDescription: string | null;
+    revision?: number;
   }
 > = {
   name: "update_seo",
@@ -1481,21 +1572,27 @@ export const updateSeo: ToolExecutor<
       return { ok: false, code: "FORBIDDEN", message: "Only editors, admins and the owner can update SEO." };
     }
     const fields = input as UpdateSeoInput;
+    const nextSeoTitle = normalizeSeoField(fields.seoTitle, 60);
+    const nextSeoDescription = normalizeSeoField(fields.seoDescription, 160);
+    const nextSiteTitle = normalizeSeoField(fields.siteSeoTitle, 60);
+    const nextSiteDescription = normalizeSeoField(fields.siteSeoDescription, 160);
+    const nextSiteTitleFormat = normalizeSeoField(fields.siteTitleFormat, 40);
 
     const supabase = await createClient();
     const admin = createAdminClient();
     const hasSiteUpdates =
-      fields.siteSeoTitle !== undefined ||
-      fields.siteSeoDescription !== undefined ||
-      fields.siteTitleFormat !== undefined;
+      nextSiteTitle !== undefined ||
+      nextSiteDescription !== undefined ||
+      nextSiteTitleFormat !== undefined;
     const hasPageUpdates =
-      fields.seoTitle !== undefined || fields.seoDescription !== undefined;
+      nextSeoTitle !== undefined || nextSeoDescription !== undefined;
 
     if (!fields.pageId && !(fields.projectId && hasSiteUpdates)) {
       return { ok: false, code: "NOT_FOUND", message: "No page or site specified." };
     }
 
     let resolvedProjectId = fields.projectId ?? null;
+    let nextRevision: number | undefined;
     if (fields.pageId) {
       const { data: page } = await supabase
         .from("pages")
@@ -1504,9 +1601,10 @@ export const updateSeo: ToolExecutor<
         .maybeSingle();
       if (!page) return { ok: false, code: "NOT_FOUND", message: "Page not found." };
       resolvedProjectId = String(page.project_id);
+      const currentRevision = Number(page.revision ?? 0);
       if (
         fields.expectedRevision !== undefined &&
-        page.revision !== fields.expectedRevision
+        currentRevision !== fields.expectedRevision
       ) {
         return {
           ok: false,
@@ -1515,11 +1613,28 @@ export const updateSeo: ToolExecutor<
         };
       }
       if (hasPageUpdates) {
-        const updates: Record<string, unknown> = {};
-        if (fields.seoTitle !== undefined) updates.seo_title = fields.seoTitle;
-        if (fields.seoDescription !== undefined) updates.seo_description = fields.seoDescription;
-        const { error } = await supabase.from("pages").update(updates).eq("id", fields.pageId);
+        const bumped = currentRevision + 1;
+        const updates: Record<string, unknown> = { revision: bumped };
+        if (nextSeoTitle !== undefined) updates.seo_title = nextSeoTitle;
+        if (nextSeoDescription !== undefined) updates.seo_description = nextSeoDescription;
+        const { data: updatedPage, error } = await supabase
+          .from("pages")
+          .update(updates)
+          .eq("id", fields.pageId)
+          .eq("revision", currentRevision)
+          .select("revision")
+          .maybeSingle();
         if (error) return { ok: false, code: "SAVE_FAILED", message: "We could not save the SEO settings." };
+        if (!updatedPage) {
+          return {
+            ok: false,
+            code: "REVISION_CONFLICT",
+            message: "The page was changed while saving SEO. Please reload and try again.",
+          };
+        }
+        nextRevision = Number(updatedPage.revision ?? bumped);
+      } else {
+        nextRevision = currentRevision;
       }
     }
 
@@ -1528,9 +1643,11 @@ export const updateSeo: ToolExecutor<
         return { ok: false, code: "NOT_FOUND", message: "Website not found." };
       }
       const sitePatch: Record<string, unknown> = { project_id: resolvedProjectId };
-      if (fields.siteSeoTitle !== undefined) sitePatch.seo_site_title = fields.siteSeoTitle;
-      if (fields.siteSeoDescription !== undefined) sitePatch.seo_description = fields.siteSeoDescription;
-      if (fields.siteTitleFormat !== undefined) sitePatch.seo_title_format = fields.siteTitleFormat;
+      if (nextSiteTitle !== undefined) sitePatch.seo_site_title = nextSiteTitle;
+      if (nextSiteDescription !== undefined) sitePatch.seo_description = nextSiteDescription;
+      if (nextSiteTitleFormat !== undefined && nextSiteTitleFormat !== null) {
+        sitePatch.seo_title_format = nextSiteTitleFormat;
+      }
       const { error: siteError } = await supabase
         .from("project_settings")
         .upsert(sitePatch, { onConflict: "project_id" });
@@ -1571,8 +1688,9 @@ export const updateSeo: ToolExecutor<
       data: {
         pageId: fields.pageId ?? null,
         projectId: resolvedProjectId,
-        seoTitle: fields.seoTitle ?? null,
-        seoDescription: fields.seoDescription ?? null,
+        seoTitle: nextSeoTitle ?? null,
+        seoDescription: nextSeoDescription ?? null,
+        ...(nextRevision !== undefined ? { revision: nextRevision } : {}),
       },
     };
   },

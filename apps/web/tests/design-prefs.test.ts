@@ -149,5 +149,58 @@ describe("restyle with an interpreted spec", () => {
     expect(result.decision.sectionPlan).toEqual(current.sectionPlan);
     expect(result.decision.pages).toEqual(["Home"]);
     expect(result.changes.some((item) => item.area === "colour primary")).toBe(true);
+    expect(result.decision.theme.colorMode).toBe("dark");
+    expect(result.decision.theme.colors?.background).toBe("#0F172A");
+  });
+
+  it("applies header, footer, font feel, rhythm, and hero layout during restyleDesign", () => {
+    const current: CurrentLook = {
+      theme: {
+        corners: "soft",
+        colors: {
+          primary: "#0f766e",
+          accent: "#f59e0b",
+          background: "#ffffff",
+          text: "#111827",
+          soft: "#f3f4f6",
+        },
+        colorMode: "light",
+        header: { style: "classic" },
+        footer: { style: "simple" },
+        design: { rhythm: "even", buttonShape: "soft" },
+        fonts: {
+          heading: { id: "Manrope", weight: 700 },
+          body: { id: "Inter", weight: 400 },
+          scale: "comfortable",
+        },
+      },
+      heroLayout: "split",
+      heroProps: { layout: "split" },
+      sectionPlan: [{ type: "hero", source: "template" }],
+      pages: ["Home"],
+    };
+
+    const spec = parseDesign(
+      "Centered header with pill buttons, alternating sections, elegant fonts, editorial hero.",
+    );
+    spec.layout.footer = "columns";
+    const result = restyleDesign(
+      "Centered header with pill buttons, alternating sections, elegant fonts, editorial hero.",
+      current,
+      {},
+      {},
+      spec,
+    );
+
+    expect(result.decision.theme.header?.style).toBe("centered");
+    expect(result.decision.theme.footer?.style).toBe("columns");
+    expect(result.decision.theme.design?.rhythm).toBe("alternate");
+    expect(result.decision.theme.design?.buttonShape).toBe("pill");
+    expect(result.decision.heroLayout).toBe("editorial");
+    expect(result.decision.heroProps?.layout).toBe("editorial");
+    expect(result.changes.some((c) => c.area === "header layout")).toBe(true);
+    expect(result.changes.some((c) => c.area === "footer layout")).toBe(true);
+    expect(result.changes.some((c) => c.area === "section rhythm")).toBe(true);
+    expect(result.changes.some((c) => c.area === "hero layout")).toBe(true);
   });
 });

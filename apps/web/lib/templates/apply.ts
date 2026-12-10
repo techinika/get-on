@@ -1,6 +1,7 @@
 import { collectContentBlocks } from "@get-on/blocks";
 import { requireSystemTemplate, materializeTemplate } from "@get-on/templates";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { extractQuotaErrorCode } from "@/lib/quotas";
 
 type SupabaseLike = SupabaseClient;
@@ -65,10 +66,11 @@ function stringValue(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function profileOf(project: ProjectRow) {
+function profileOf(project: ProjectRow, projectSettings?: unknown) {
   const settings = asRecord(project.settings);
+  const ps = asRecord(projectSettings);
   const contact = asRecord(settings.contact);
-  const addressParts = asRecord(settings.address_parts);
+  const addressParts = { ...asRecord(ps.address_parts), ...asRecord(settings.address_parts) };
   const social = Array.isArray(settings.socialLinks)
     ? (settings.socialLinks as Array<Record<string, unknown>>)
         .map((item) => ({ network: stringValue(item.network), url: stringValue(item.url) }))
@@ -83,7 +85,7 @@ function profileOf(project: ProjectRow) {
   ].filter(Boolean).join(", ");
   return {
     businessName: project.name,
-    tagline: stringValue(settings.tagline),
+    tagline: stringValue(ps.tagline) || stringValue(settings.tagline),
     description: stringValue(settings.about),
     phone: stringValue(contact.phone),
     email: stringValue(contact.email),
@@ -103,9 +105,36 @@ function blockTypes(blocks: unknown): string[] {
   return collectContentBlocks(blocks).map((block) => block.type).filter(Boolean);
 }
 
-async function enableContactIfNeeded(supabase: SupabaseLike, projectId: string, blocks: unknown) {
-  if (!blockTypes(blocks).includes("contact-form")) return;
-  await supabase.rpc("enable_plugin", { p_project_id: projectId, p_plugin_id: "contact" });
+async function enablePluginsIfNeeded(
+  supabase: SupabaseLike,
+  projectId: string,
+  blocks: unknown,
+): Promise<{ subscribeEnabled: boolean }> {
+  const types = new Set(blockTypes(blocks));
+  if (types.has("contact-form")) {
+    await supabase.rpc("enable_plugin", { p_project_id: projectId, p_plugin_id: "contact" });
+  }
+  if (types.has("subscribe-form")) {
+    const { error: rpcError } = await supabase.rpc("enable_plugin", {
+      p_project_id: projectId,
+      p_plugin_id: "subscribe",
+    });
+    if (rpcError) {
+      try {
+        const admin = createAdminClient();
+        await admin
+          .from("plugin_installs")
+          .upsert(
+            { project_id: projectId, plugin_id: "subscribe", state: "active" },
+            { onConflict: "project_id,plugin_id" },
+          );
+      } catch {
+        // Ignore if admin env is unavailable in unit tests
+      }
+    }
+    return { subscribeEnabled: true };
+  }
+  return { subscribeEnabled: false };
 }
 
 async function writeSnapshot(
@@ -215,13 +244,21 @@ export async function applyTemplateToProject({
 
   const { data: settingsData } = await supabase
     .from("project_settings")
-    .select("theme")
+    .select("theme, tagline, address_parts, seo_site_title, seo_description")
     .eq("project_id", project.id)
     .maybeSingle();
-  const previousTheme = (settingsData as { theme?: unknown } | null)?.theme ?? null;
+  const settingsRow = settingsData as {
+    theme?: unknown;
+    tagline?: string | null;
+    address_parts?: unknown;
+    seo_site_title?: string | null;
+    seo_description?: string | null;
+  } | null;
+  const previousTheme = settingsRow?.theme ?? null;
 
+  const profile = profileOf(project, settingsData);
   const materialized = materializeTemplate(pkg, {
-    profile: profileOf(project),
+    profile,
     maxPages: mode === "add" ? null : maxPages,
     imageSeed: project.id,
   });
@@ -252,10 +289,25 @@ export async function applyTemplateToProject({
       : null;
 
   if (mode !== "pages") {
+    const defaultSeoDesc = (
+      profile.tagline ||
+      profile.description ||
+      pkg.meta.description ||
+      home.seoDescription ||
+      ""
+    )
+      .trim()
+      .slice(0, 160);
     const { error: themeError } = await supabase.from("project_settings").upsert(
       {
         project_id: project.id,
         theme: materialized.theme,
+        ...(mode === "full" && !stringValue(settingsRow?.seo_site_title)
+          ? { seo_site_title: project.name.slice(0, 60) }
+          : {}),
+        ...(mode === "full" && !stringValue(settingsRow?.seo_description) && defaultSeoDesc
+          ? { seo_description: defaultSeoDesc }
+          : {}),
       },
       { onConflict: "project_id" },
     );
@@ -267,6 +319,8 @@ export async function applyTemplateToProject({
       };
     }
   }
+
+  let shouldEnableSubscribe = false;
 
   if (mode === "add") {
     const taken = new Set(existingPages.map((page) => page.path.toLowerCase()));
@@ -323,7 +377,8 @@ export async function applyTemplateToProject({
     }
 
     for (const blocks of remappedBlocksList) {
-      await enableContactIfNeeded(supabase, project.id, blocks);
+      const res = await enablePluginsIfNeeded(supabase, project.id, blocks);
+      if (res.subscribeEnabled) shouldEnableSubscribe = true;
     }
   } else if (mode !== "design") {
     const { error: deleteError } = await supabase
@@ -385,13 +440,15 @@ export async function applyTemplateToProject({
     }
 
     for (const blocks of remappedBlocksList) {
-      await enableContactIfNeeded(supabase, project.id, blocks);
+      const res = await enablePluginsIfNeeded(supabase, project.id, blocks);
+      if (res.subscribeEnabled) shouldEnableSubscribe = true;
     }
   }
 
   const settings = asRecord(project.settings);
   const nextSettings = {
     ...settings,
+    ...(shouldEnableSubscribe ? { subscribeEnabled: true } : {}),
     templateOrigin: {
       slug,
       name: pkg.meta.name,

@@ -17,6 +17,7 @@ import {
   Lock,
   Plus,
   Search,
+  SlidersHorizontal,
   Sparkles,
   SplitSquareVertical,
   Trash2,
@@ -45,6 +46,7 @@ import {
   type SmartSubLayer,
 } from "@/lib/editor/registry";
 import type { SubscribeSettings } from "@/lib/subscribe/types";
+import type { PromptTuningConfig } from "@/lib/ai/prompt-tuning";
 import {
   getTreeIndex,
   useEditorStore,
@@ -97,10 +99,14 @@ export const LeftPanel = React.memo(function LeftPanel({
   projectId,
   activePlugins = [],
   subscribeDefaults,
+  promptTuning,
+  onOpenTuning,
 }: {
   projectId: string;
   activePlugins?: string[];
   subscribeDefaults?: SubscribeSettings;
+  promptTuning?: PromptTuningConfig;
+  onOpenTuning?: () => void;
 }) {
   const tab = useEditorStore((state) => state.leftTab);
   const setTab = useEditorStore((state) => state.setLeftTab);
@@ -181,7 +187,13 @@ export const LeftPanel = React.memo(function LeftPanel({
         </button>
       </div>
       {tab === "add" ? (
-        <AddTab projectId={projectId} activePlugins={activePlugins} subscribeDefaults={subscribeDefaults} />
+        <AddTab
+          projectId={projectId}
+          activePlugins={activePlugins}
+          subscribeDefaults={subscribeDefaults}
+          promptTuning={promptTuning}
+          onOpenTuning={onOpenTuning}
+        />
       ) : tab === "patterns" ? (
         <PatternsTab activePlugins={activePlugins} subscribeDefaults={subscribeDefaults} />
       ) : (
@@ -195,10 +207,14 @@ const AddTab = React.memo(function AddTab({
   projectId,
   activePlugins,
   subscribeDefaults,
+  promptTuning,
+  onOpenTuning,
 }: {
   projectId: string;
   activePlugins: string[];
   subscribeDefaults?: SubscribeSettings;
+  promptTuning?: PromptTuningConfig;
+  onOpenTuning?: () => void;
 }) {
   const insert = useEditorStore((state) => state.insert);
   const insertNodeAt = useEditorStore((state) => state.insertNodeAt);
@@ -214,7 +230,11 @@ const AddTab = React.memo(function AddTab({
     if (brief.trim().length === 0 || busy) return;
     setBusy(true);
     setMessage(null);
-    const result = await generateEditorSections({ projectId, brief: brief.trim() });
+    const result = await generateEditorSections({
+      projectId,
+      brief: brief.trim(),
+      ...(promptTuning ? { tuningOverride: promptTuning } : {}),
+    });
     setBusy(false);
     if (!result.ok) {
       setMessage(result.message);
@@ -258,7 +278,19 @@ const AddTab = React.memo(function AddTab({
             <Sparkles size={16} strokeWidth={1.75} aria-hidden />
           </span>
           <span className="text-sm font-semibold text-accent-text">Describe a section</span>
-          {credits != null ? <span className="ml-auto text-[11px] text-accent-text">{credits} credits</span> : null}
+          {credits != null ? (
+            <span className="ml-auto text-[11px] tabular-nums text-accent-text">{credits} credits</span>
+          ) : onOpenTuning ? (
+            <button
+              type="button"
+              onClick={onOpenTuning}
+              className="ml-auto flex h-7 items-center gap-1 rounded-input px-1.5 text-[11px] font-semibold text-accent-text hover:bg-surface/70"
+              title="Tune AI archetype and generation parameters"
+            >
+              <SlidersHorizontal size={12} aria-hidden />
+              Tune
+            </button>
+          ) : null}
         </div>
         <input
           value={brief}

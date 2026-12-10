@@ -1,4 +1,4 @@
-import { collectContentBlocks } from "@get-on/blocks";
+import { collectContentBlocks, richTextToPlain, type RichNode } from "@get-on/blocks";
 
 export function parseSeoSuggestion(raw: string): {
   title?: string;
@@ -43,16 +43,30 @@ export function summarizePageTextForSeo(blocks: unknown, limit = 1600): string {
   const extracted = collectContentBlocks(blocks);
   for (const blk of extracted) {
     const props = (blk.props ?? {}) as Record<string, unknown>;
-    for (const key of ["eyebrow", "heading", "subheading", "text"]) {
+    for (const key of ["eyebrow", "heading", "subheading", "title", "text"]) {
       const val = typeof props[key] === "string" ? props[key].trim() : "";
       if (val) parts.push(val);
     }
+    if (props.doc && typeof props.doc === "object") {
+      const richPlain = richTextToPlain(props.doc as RichNode).trim();
+      if (richPlain) parts.push(richPlain);
+    }
+    if (props.rich && typeof props.rich === "object") {
+      const inlinePlain = richTextToPlain(props.rich as RichNode).trim();
+      const rawText = typeof props.text === "string" ? props.text.trim() : "";
+      if (inlinePlain && inlinePlain !== rawText) parts.push(inlinePlain);
+    }
     if (Array.isArray(props.items)) {
       for (const item of props.items.slice(0, 5)) {
+        if (typeof item === "string") {
+          const clean = item.trim();
+          if (clean) parts.push(clean);
+          continue;
+        }
         if (!item || typeof item !== "object") continue;
         const rec = item as Record<string, unknown>;
         const t = String(rec.title ?? rec.question ?? rec.name ?? "").trim();
-        const b = String(rec.text ?? rec.answer ?? "").trim();
+        const b = String(rec.text ?? rec.answer ?? rec.quote ?? "").trim();
         if (t) parts.push(t);
         if (b) parts.push(b);
       }

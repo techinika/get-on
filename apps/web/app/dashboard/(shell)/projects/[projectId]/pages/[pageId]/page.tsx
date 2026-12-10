@@ -17,6 +17,8 @@ import { AiSectionComposer } from "./ai-section-composer";
 import { PageTextEditor, type PageTextField } from "./page-text-editor";
 import { collectTemplateSlots, type PageRow } from "@/lib/ai/template-slots";
 import { extractSubscribeData, loadProjectActivePluginIds } from "@/lib/subscribe/store";
+import { parseDesignPrefs } from "@/lib/ai/design-prefs";
+import { extractRawPromptTuning, parsePromptTuning } from "@/lib/ai/prompt-tuning";
 
 type Params = { params: Promise<{ projectId: string; pageId: string }> };
 
@@ -54,7 +56,7 @@ export default async function PageEditorPage({ params }: Params) {
         .maybeSingle(),
       supabase
         .from("project_settings")
-        .select("theme, tagline, address_parts")
+        .select("theme, tagline, address_parts, brand_voice, design_prefs")
         .eq("project_id", projectId)
         .maybeSingle(),
     ]);
@@ -81,12 +83,19 @@ export default async function PageEditorPage({ params }: Params) {
     theme?: unknown;
     tagline?: string | null;
     address_parts?: Record<string, unknown> | null;
+    brand_voice?: Record<string, unknown> | null;
+    design_prefs?: Record<string, unknown> | null;
   } | null) ?? null;
   const theme = parseTheme(settingsRecord?.theme);
   const projectSettings =
     project.settings && typeof project.settings === "object"
       ? (project.settings as Record<string, unknown>)
       : {};
+  const { rawTuning } = extractRawPromptTuning(settingsRecord?.brand_voice);
+  const initialPromptTuning = parsePromptTuning(rawTuning, {
+    designPrefs: parseDesignPrefs(settingsRecord?.design_prefs),
+    templateSlug: typeof projectSettings.templateSlug === "string" ? projectSettings.templateSlug : null,
+  });
   const contact = projectSettings.contact as
     | { phone?: string; email?: string; address?: string }
     | undefined;
@@ -182,6 +191,7 @@ export default async function PageEditorPage({ params }: Params) {
         path={String(page.path ?? "")}
         activePlugins={activePlugins}
         subscribeDefaults={subscribeDefaults}
+        initialPromptTuning={initialPromptTuning}
       />
     );
   }

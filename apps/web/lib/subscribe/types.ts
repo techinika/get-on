@@ -56,6 +56,7 @@ export type CampaignRecord = {
   recipientCount: number;
   sentCount: number;
   failedCount: number;
+  status?: "sending" | "sent" | "partial";
 };
 
 export type SubscribeDataStore = {

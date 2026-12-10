@@ -3,7 +3,10 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import {
+  collectContentBlocks,
+  isPageContentV5,
   migrateContent,
+  replaceNode,
   resolveThemeColors,
   type Theme,
 } from "@get-on/blocks";
@@ -130,8 +133,8 @@ async function loadLook(
   const pageRows = pages ?? [];
   const home =
     pageRows.find((page) => page.path === "/") ?? pageRows[0] ?? null;
-  const content = migrateContent(home?.blocks);
-  const hero = heroFrom(content.blocks);
+  const contentBlocks = collectContentBlocks(home?.blocks);
+  const hero = heroFrom(contentBlocks);
   const theme = themeFrom(settings.theme);
   const settingsJson =
     settings.settings && typeof settings.settings === "object"
@@ -145,7 +148,7 @@ async function loadLook(
       heroProps: hero.props,
       header: theme.header,
       footer: theme.footer,
-      sectionPlan: sectionPlan(content.blocks),
+      sectionPlan: sectionPlan(contentBlocks),
       pages: pageRows.map((page) => page.title || page.path || "Page"),
     },
     settings: settingsJson,
@@ -425,28 +428,50 @@ export async function applyDesignRestyle(input: {
       .eq("path", "/")
       .maybeSingle();
     if (home) {
-      const content = migrateContent(home.blocks);
-      let changed = false;
-      const blocks = content.blocks.map((block) => {
-        if (!block || typeof block !== "object") return block;
-        if ((block as Record<string, unknown>).type !== "hero") return block;
-        changed = true;
-        const props =
-          (block as Record<string, unknown>).props &&
-          typeof (block as Record<string, unknown>).props === "object"
-            ? ((block as Record<string, unknown>).props as Record<string, unknown>)
-            : {};
-        return {
-          ...(block as Record<string, unknown>),
-          props: { ...props, layout: preview.hero_layout },
-        };
-      });
-      if (changed) {
-        await supabase
-          .from("pages")
-          .update({ blocks })
-          .eq("id", home.id)
-          .eq("project_id", preview.project_id);
+      if (isPageContentV5(home.blocks)) {
+        const blocks = collectContentBlocks(home.blocks).filter(
+          (item) => item.type === "hero" && item.id,
+        );
+        let nextRoot = home.blocks.root;
+        let changed = false;
+        for (const heroNode of blocks) {
+          nextRoot = replaceNode(nextRoot, heroNode.id, (node) => ({
+            ...node,
+            props: { ...(node.props ?? {}), layout: preview.hero_layout },
+          }));
+          changed = true;
+        }
+        if (changed) {
+          await supabase
+            .from("pages")
+            .update({ blocks: { ...home.blocks, root: nextRoot } })
+            .eq("id", home.id)
+            .eq("project_id", preview.project_id);
+        }
+      } else {
+        const content = migrateContent(home.blocks);
+        let changed = false;
+        const blocks = content.blocks.map((block) => {
+          if (!block || typeof block !== "object") return block;
+          if ((block as Record<string, unknown>).type !== "hero") return block;
+          changed = true;
+          const props =
+            (block as Record<string, unknown>).props &&
+            typeof (block as Record<string, unknown>).props === "object"
+              ? ((block as Record<string, unknown>).props as Record<string, unknown>)
+              : {};
+          return {
+            ...(block as Record<string, unknown>),
+            props: { ...props, layout: preview.hero_layout },
+          };
+        });
+        if (changed) {
+          await supabase
+            .from("pages")
+            .update({ blocks })
+            .eq("id", home.id)
+            .eq("project_id", preview.project_id);
+        }
       }
     }
   }

@@ -149,7 +149,39 @@ export function parseTheme(value: unknown): Theme {
     const buttons = record(theme.buttons);
     const cards = record(theme.cards);
     const header = record(theme.header);
+    const footer = record(theme.footer);
     const design = record(theme.design);
+    const headerStyle = typeof header.style === "string" && header.style.trim() ? header.style.trim() : undefined;
+    const footerStyle = typeof footer.style === "string" && footer.style.trim() ? footer.style.trim() : undefined;
+    const designOut: NonNullable<Theme["design"]> = {
+      rhythm:
+        design.rhythm === "alternate" ||
+        design.rhythm === "tinted" ||
+        design.rhythm === "bold" ||
+        design.rhythm === "even"
+          ? design.rhythm
+          : "even",
+      buttonShape: BUTTON_SHAPES.has(String(design.buttonShape ?? buttons.shape))
+        ? ((design.buttonShape ?? buttons.shape) as "square" | "soft" | "round" | "pill")
+        : "soft",
+      ...(BUTTON_STYLES.has(String(design.buttonStyle))
+        ? { buttonStyle: design.buttonStyle as NonNullable<Theme["design"]>["buttonStyle"] }
+        : {}),
+      ...(BUTTON_SIZES.has(String(design.buttonSize))
+        ? { buttonSize: design.buttonSize as NonNullable<Theme["design"]>["buttonSize"] }
+        : {}),
+      ...(CARD_STYLES.has(String(design.cardStyle))
+        ? { cardStyle: design.cardStyle as NonNullable<Theme["design"]>["cardStyle"] }
+        : {}),
+      ...(design.imageStyle === "rounded" ||
+      design.imageStyle === "sharp" ||
+      design.imageStyle === "arch" ||
+      design.imageStyle === "offset" ||
+      design.imageStyle === "circle"
+        ? { imageStyle: design.imageStyle }
+        : {}),
+      ...(design.align === "left" || design.align === "center" ? { align: design.align } : {}),
+    };
     return {
       version: 2,
       colors: hasColors
@@ -175,22 +207,16 @@ export function parseTheme(value: unknown): Theme {
           ? (fonts.scale as NonNullable<Theme["fonts"]>["scale"])
           : "comfortable",
       },
-      header:
-        typeof header.style === "string" && header.style.trim()
-          ? { style: header.style.trim() }
-          : undefined,
-      design: {
-        rhythm:
-          design.rhythm === "alternate" ||
-          design.rhythm === "tinted" ||
-          design.rhythm === "bold" ||
-          design.rhythm === "even"
-            ? design.rhythm
-            : "even",
-        buttonShape: BUTTON_SHAPES.has(String(design.buttonShape ?? buttons.shape))
-          ? ((design.buttonShape ?? buttons.shape) as "square" | "soft" | "round" | "pill")
-          : "soft",
-      },
+      ...(headerStyle || typeof header.sticky === "boolean"
+        ? {
+            header: {
+              ...(headerStyle ? { style: headerStyle } : {}),
+              ...(typeof header.sticky === "boolean" ? { sticky: header.sticky } : {}),
+            },
+          }
+        : {}),
+      ...(footerStyle ? { footer: { style: footerStyle } } : {}),
+      design: designOut,
       buttons: {
         shape: BUTTON_SHAPES.has(String(buttons.shape))
           ? (buttons.shape as NonNullable<Theme["buttons"]>["shape"])
@@ -215,7 +241,7 @@ export function parseTheme(value: unknown): Theme {
       density: DENSITIES.has(String(theme.density))
         ? (theme.density as Theme["density"])
         : "comfortable",
-      colorMode: "light",
+      colorMode: theme.colorMode === "dark" ? "dark" : "light",
     };
   }
 
@@ -229,7 +255,7 @@ export function parseTheme(value: unknown): Theme {
     corners: CORNERS.has(String(theme.corners))
       ? (theme.corners as Theme["corners"])
       : "soft",
-    colorMode: "light",
+    colorMode: theme.colorMode === "dark" ? "dark" : "light",
   };
 }
 
@@ -347,6 +373,7 @@ export function buildSiteInput(args: BuildInputArgs): BuildSiteInput {
     if (!bytes) continue;
     images.push({
       id: media.id,
+      path: media.path,
       bytes,
       alt: media.alt ?? undefined,
       width: media.width ?? undefined,
@@ -356,12 +383,20 @@ export function buildSiteInput(args: BuildInputArgs): BuildSiteInput {
   }
 
   const addressParts = record(settings.address_parts);
+  const structuredAddress = {
+    street: text(addressParts.street as string | undefined),
+    city: text(addressParts.city as string | undefined),
+    region: text(addressParts.region as string | undefined),
+    postal: text(addressParts.postal as string | undefined),
+    country: text(addressParts.country as string | undefined),
+  };
+  const hasStructuredAddress = Object.values(structuredAddress).some(Boolean);
   const formattedAddress = [
-    text(addressParts.street as string | undefined),
-    text(addressParts.city as string | undefined),
-    text(addressParts.region as string | undefined),
-    text(addressParts.postal as string | undefined),
-    text(addressParts.country as string | undefined),
+    structuredAddress.street,
+    structuredAddress.city,
+    structuredAddress.region,
+    structuredAddress.postal,
+    structuredAddress.country,
   ]
     .filter(Boolean)
     .join(", ");
@@ -381,6 +416,7 @@ export function buildSiteInput(args: BuildInputArgs): BuildSiteInput {
     phone: text(contact.phone),
     email: text(contact.email),
     address: text(contact.address) ?? (formattedAddress || undefined),
+    ...(hasStructuredAddress ? { addressParts: structuredAddress } : {}),
     hours: text(projectJson.hours),
     businessType: text(projectJson.businessType),
     socialLinks: socialLinks(projectJson.socialLinks),

@@ -53,11 +53,16 @@ function cleanSubscriberRecord(raw: unknown): SubscriberRecord | null {
   };
 }
 
-function cleanCampaignRecord(raw: unknown): CampaignRecord | null {
+export function cleanCampaignRecord(raw: unknown): CampaignRecord | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
   const subject = typeof r.subject === "string" ? r.subject.trim() : "";
   if (!subject) return null;
+  const rawStatus = r.status;
+  const status: CampaignRecord["status"] =
+    rawStatus === "sending" || rawStatus === "partial" || rawStatus === "sent"
+      ? rawStatus
+      : undefined;
   return {
     id: typeof r.id === "string" && r.id ? r.id : randomUUID(),
     templateId: typeof r.templateId === "string" ? r.templateId : null,
@@ -69,6 +74,7 @@ function cleanCampaignRecord(raw: unknown): CampaignRecord | null {
     recipientCount: Number.isFinite(Number(r.recipientCount)) ? Number(r.recipientCount) : 0,
     sentCount: Number.isFinite(Number(r.sentCount)) ? Number(r.sentCount) : 0,
     failedCount: Number.isFinite(Number(r.failedCount)) ? Number(r.failedCount) : 0,
+    ...(status ? { status } : {}),
   };
 }
 
@@ -535,6 +541,24 @@ export async function appendCampaignRecord(
     ...current,
     campaigns: [campaign, ...current.campaigns].slice(0, MAX_CAMPAIGNS),
   }));
+}
+
+export async function updateCampaignRecord(
+  supabase: AnySupabase,
+  projectId: string,
+  campaignId: string,
+  patch: Partial<Pick<CampaignRecord, "sentCount" | "failedCount" | "status" | "sentAt">>,
+): Promise<CampaignRecord | null> {
+  let updated: CampaignRecord | null = null;
+  await saveSubscribeStore(supabase, projectId, (current) => ({
+    ...current,
+    campaigns: current.campaigns.map((item) => {
+      if (item.id !== campaignId) return item;
+      updated = { ...item, ...patch };
+      return updated;
+    }),
+  }));
+  return updated;
 }
 
 function unsubscribeSecret(): string {

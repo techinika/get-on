@@ -27,6 +27,9 @@ function sanitizeKey(key: string): string | null {
 
 export async function POST(request: Request) {
   const secret = process.env.WORKER_SHARED_SECRET ?? process.env.FORM_TOKEN_SECRET ?? "";
+  if (!secret) {
+    return NextResponse.json({ error: "STATS_NOT_CONFIGURED" }, { status: 503 });
+  }
   const tsHeader = request.headers.get("x-gs-ts") ?? "";
   const sigHeader = request.headers.get("x-gs-sig") ?? "";
   const hostHeader = request.headers.get("x-gs-host") ?? "";
@@ -44,7 +47,7 @@ export async function POST(request: Request) {
     bodyHash,
     sig: sigHeader,
   }).catch(() => false);
-  if (secret && !ok) {
+  if (!ok) {
     return NextResponse.json({ error: "NOT_AUTHENTICATED" }, { status: 403 });
   }
 
@@ -94,7 +97,14 @@ export async function POST(request: Request) {
   const siteId = typeof payload.siteId === "string" ? payload.siteId : null;
   const projectId = typeof payload.projectId === "string" ? payload.projectId : siteId;
   const pathStr = typeof payload.path === "string" ? payload.path.slice(0, 500) : "/";
-  const dateStr = payload.date ? new Date(String(payload.date)).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
+  let dateStr = new Date().toISOString().slice(0, 10);
+  if (payload.date !== undefined && payload.date !== null && payload.date !== "") {
+    const parsedDate = new Date(String(payload.date));
+    if (Number.isNaN(parsedDate.getTime())) {
+      return NextResponse.json({ error: "INVALID_DATE" }, { status: 400 });
+    }
+    dateStr = parsedDate.toISOString().slice(0, 10);
+  }
   const visitorHashStr = typeof payload.visitorHash === "string" ? payload.visitorHash.slice(0, 128) : null;
 
   if (!projectId) {
@@ -113,32 +123,52 @@ export async function POST(request: Request) {
     });
 
     if (rpcError) {
-      const { data: existing } = await admin
-        .from("site_stats_daily")
-        .select("views, visitors")
-        .eq("project_id", projectId)
-        .eq("day", dateStr)
-        .maybeSingle();
-
-      if (existing) {
-        await admin
+      console.warn("[stats/ingest] record_stats_event RPC unavailable, using CAS fallback", rpcError);
+      let saved = false;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const { data: existing } = await admin
           .from("site_stats_daily")
-          .update({
-            views: Number(existing.views ?? 0) + 1,
-            visitors: Number(existing.visitors ?? 0) + (visitorHashStr ? 1 : 0),
-          })
+          .select("views, visitors")
           .eq("project_id", projectId)
-          .eq("day", dateStr);
-      } else {
-        const { error: insertError } = await admin.from("site_stats_daily").insert({
-          project_id: projectId,
-          day: dateStr,
-          views: 1,
-          visitors: visitorHashStr ? 1 : 0,
-        });
-        if (insertError) {
-          return NextResponse.json({ error: "STATS_INGEST_FAILED" }, { status: 500 });
+          .eq("day", dateStr)
+          .maybeSingle();
+
+        if (existing) {
+          const prevViews = Number(existing.views ?? 0);
+          const prevVisitors = Number(existing.visitors ?? 0);
+          const { data: updated, error: updateError } = await admin
+            .from("site_stats_daily")
+            .update({
+              views: prevViews + 1,
+              visitors: prevVisitors + (visitorHashStr ? 1 : 0),
+            })
+            .eq("project_id", projectId)
+            .eq("day", dateStr)
+            .eq("views", prevViews)
+            .select("views")
+            .maybeSingle();
+          if (!updateError && updated) {
+            saved = true;
+            break;
+          }
+        } else {
+          const { error: insertError } = await admin.from("site_stats_daily").insert({
+            project_id: projectId,
+            day: dateStr,
+            views: 1,
+            visitors: visitorHashStr ? 1 : 0,
+          });
+          if (!insertError) {
+            saved = true;
+            break;
+          }
+          if (insertError.code !== "23505") {
+            return NextResponse.json({ error: "STATS_INGEST_FAILED" }, { status: 500 });
+          }
         }
+      }
+      if (!saved) {
+        return NextResponse.json({ error: "STATS_INGEST_FAILED" }, { status: 500 });
       }
     }
   } catch {

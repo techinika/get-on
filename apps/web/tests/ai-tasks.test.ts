@@ -135,4 +135,58 @@ describe("AI text task definitions", () => {
     expect(parsed.title).toBe("Artisan Sourdough Bakery | Nairobi");
     expect(parsed.description).toBe("Fresh daily loaves and pastries baked in small batches.");
   });
+
+  it("extracts V5 PageContentV5 text for SEO suggestions and uses safe button links when contact-form is absent", async () => {
+    const { pageFromBlocks } = await import("@get-on/blocks");
+    const { summarizePageTextForSeo } = await import("@/lib/ai/seo");
+    const { blocksFromDraft } = await import("@/lib/ai/section-schema");
+    const { DESIGN_CATALOGUE_SUMMARY } = await import("@get-on/ai");
+
+    const v5 = pageFromBlocks([]);
+    v5.root.children!.push(
+      { id: "h1", type: "heading", props: { text: "Artisan Pastry Shop", level: 1 } },
+      {
+        id: "r1",
+        type: "richtext",
+        props: {
+          doc: {
+            type: "doc",
+            content: [
+              { type: "paragraph", content: [{ type: "text", text: "Croissants baked at dawn." }] },
+            ],
+          },
+        },
+      },
+      { id: "l1", type: "list", props: { items: ["Gluten-free loaves", "Single-origin espresso"] } },
+    );
+
+    const seoSummary = summarizePageTextForSeo(v5);
+    expect(seoSummary).toContain("Artisan Pastry Shop");
+    expect(seoSummary).toContain("Croissants baked at dawn.");
+    expect(seoSummary).toContain("Gluten-free loaves");
+
+    const builtNoForm = blocksFromDraft({
+      blocks: [
+        { type: "hero", eyebrow: "", heading: "Hello", text: "Sub", items: [] },
+      ],
+    });
+    expect(builtNoForm.ok).toBe(true);
+    if (builtNoForm.ok) {
+      expect(builtNoForm.data[0]!.props.buttonLink).toEqual({ type: "url", url: "/contact" });
+    }
+
+    expect(DESIGN_CATALOGUE_SUMMARY).toContain("Design catalogue (use ONLY these IDs)");
+    expect(TEXT_TASKS["design.restyle"]?.rules ?? STRUCTURED_TASKS["design.interpret"]?.rules).toContain(
+      "Design catalogue (use ONLY these IDs)",
+    );
+
+    const { assistantTools } = await import("@/lib/agent/tools");
+    const briefSchema = assistantTools.update_create_site_brief!.jsonSchema as {
+      properties: Record<string, unknown>;
+    };
+    const briefProps = briefSchema.properties;
+    expect(briefProps.designPrefs).toBeDefined();
+    expect(briefProps.contact).toBeDefined();
+    expect(briefProps.subscribeFields).toBeDefined();
+  });
 });

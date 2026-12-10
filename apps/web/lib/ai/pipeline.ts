@@ -43,6 +43,13 @@ import {
   type TaskConfig,
 } from "./tasks";
 import {
+  DEFAULT_PROMPT_TUNING,
+  compileTuningInstructions,
+  parsePromptTuning,
+  resolveGenerationParams,
+  type PromptTuningConfig,
+} from "./prompt-tuning";
+import {
   extractSubscribeData,
   isSubscribePluginEnabled,
 } from "@/lib/subscribe/store";
@@ -58,6 +65,7 @@ export type RunTextTaskInput = {
   existingText?: string;
   idempotencyKey?: string;
   image?: { base64: string; mime: string };
+  tuningOverride?: PromptTuningConfig;
 };
 
 export type RunTextTaskSuccess = {
@@ -451,8 +459,25 @@ async function runTextTaskWithConfig(
       }).catch(() => undefined);
     }
 
-    const models = await loadAiModels(admin);
-    const model = modelFor(task.purpose, task.requirement, models);
+    const [models, brand] = await Promise.all([
+      loadAiModels(admin),
+      loadBrandContext(admin, input.projectId ?? null),
+    ]);
+    const effectiveTuning = input.tuningOverride
+      ? parsePromptTuning(input.tuningOverride, {
+          designPrefs: brand.designPrefs,
+          templateSlug: brand.templateSlug,
+        })
+      : (brand.promptTuning ?? DEFAULT_PROMPT_TUNING);
+    const tunedParams = resolveGenerationParams(effectiveTuning, {
+      taskId: task.taskId,
+      temperature: "temperature" in task ? task.temperature : undefined,
+      maxOutputTokens: task.maxOutputTokens,
+      expectedOutputTokens: task.expectedOutputTokens,
+      requirement: task.requirement,
+    });
+
+    const model = modelFor(task.purpose, tunedParams.requirement, models);
     if (!model) {
       throw new AiError("AI_PROVIDER_ERROR", {
         details: { reason: "no_model" },
@@ -468,29 +493,36 @@ async function runTextTaskWithConfig(
       : null;
     const fallbackModel =
       fallbackCandidate &&
-      (!task.requirement.needsVision || fallbackCandidate.supportsVision)
+      (!tunedParams.requirement.needsVision || fallbackCandidate.supportsVision)
         ? fallbackCandidate
         : null;
     const guard = modelFor("guard", {}, models);
 
     const maxOutputTokens = Math.min(
-      task.maxOutputTokens,
-      model.maxOutputTokens > 0 ? model.maxOutputTokens : task.maxOutputTokens,
+      tunedParams.maxOutputTokens,
+      model.maxOutputTokens > 0 ? model.maxOutputTokens : tunedParams.maxOutputTokens,
     );
     const maxPromptTokens = Math.max(
       256,
       model.contextTokens - maxOutputTokens - 512,
     );
-    const brand = await loadBrandContext(admin, input.projectId ?? null);
+    const skillsContext =
+      effectiveTuning.archetype && effectiveTuning.archetype !== "auto"
+        ? { ...brand, templateSlug: effectiveTuning.archetype }
+        : brand;
     const skills: SkillBlock[] = await loadSkills(
       admin,
       task.taskId,
-      brand,
+      skillsContext,
       settings.defaultLanguage,
     );
+    const tuningAddendum = compileTuningInstructions(effectiveTuning);
+    const taskRulesWithTuning = tuningAddendum
+      ? `${task.rules}\n\n${tuningAddendum}`
+      : task.rules;
     const composed = composePrompt({
       taskId: task.taskId,
-      taskRules: task.rules,
+      taskRules: taskRulesWithTuning,
       taskVersion: task.version,
       skills,
       brandVoice: brand.brandVoice,
@@ -516,7 +548,7 @@ async function runTextTaskWithConfig(
     const estimateInputTokens = task.kind === "vision" ? inputTokens + 1000 : inputTokens;
     const estimate = estimateCredits({
       inputTokens: estimateInputTokens,
-      expectedOutputTokens: task.expectedOutputTokens,
+      expectedOutputTokens: tunedParams.expectedOutputTokens,
       model,
       creditNeurons: settings.creditNeurons,
     });
@@ -640,10 +672,10 @@ async function runTextTaskWithConfig(
         });
       }
       const targetMaxOut = Math.min(
-        activeTask.maxOutputTokens,
+        tunedParams.maxOutputTokens,
         targetModel.maxOutputTokens > 0
           ? targetModel.maxOutputTokens
-          : activeTask.maxOutputTokens,
+          : tunedParams.maxOutputTokens,
       );
 
       if (activeTask.kind === "text") {
@@ -651,7 +683,7 @@ async function runTextTaskWithConfig(
           modelId: targetModel.modelId,
           messages: composed.messages,
           maxTokens: targetMaxOut,
-          temperature: activeTask.temperature,
+          temperature: tunedParams.temperature,
           timeoutMs: callTimeoutMs,
           metadata,
         });
@@ -693,7 +725,7 @@ async function runTextTaskWithConfig(
               modelId: targetModel.modelId,
               messages,
               maxTokens: targetMaxOut,
-              temperature: activeTask.temperature,
+              temperature: tunedParams.temperature,
               timeoutMs: callTimeoutMs,
               metadata,
               jsonSchema: activeTask.jsonSchema,
@@ -717,7 +749,7 @@ async function runTextTaskWithConfig(
           modelId: targetModel.modelId,
           messages,
           maxTokens: targetMaxOut,
-          temperature: activeTask.temperature,
+          temperature: tunedParams.temperature,
           timeoutMs: callTimeoutMs,
           metadata,
         });

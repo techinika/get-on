@@ -36,6 +36,7 @@ import {
   loadSubscribeStore,
   removeSubscriber,
   setSubscriberStatus,
+  updateCampaignRecord,
   updateSubscribeSettings,
   upsertSubscriber,
 } from "@/lib/subscribe/store";
@@ -450,65 +451,96 @@ export async function sendSubscribeCampaignAction(
     };
   }
 
-  let sentCount = 0;
-  let failedCount = 0;
-  const BATCH_SIZE = 8;
-
-  for (let i = 0; i < recipients.length; i += BATCH_SIZE) {
-    const batch = recipients.slice(i, i + BATCH_SIZE);
-    const results = await Promise.all(
-      batch.map(async (recipient) => {
-        const token = createUnsubscribeToken(projectId, recipient.id);
-        const unsubscribeUrl = `${appOrigin}/api/public/unsubscribe?t=${encodeURIComponent(token)}`;
-        const rendered = subscriberCampaignEmail({
-          businessName: senderName,
-          subject,
-          preheader,
-          bodyHtml: compiled.html,
-          bodyText: compiled.text,
-          unsubscribeUrl,
-          physicalAddress: loaded.address,
-          brandingMode,
-          brandLogoUrl,
-        });
-        return sendEmail({
-          to: recipient.email,
-          subject: rendered.subject,
-          html: rendered.html,
-          text: rendered.text,
-          fromName: senderName,
-          replyTo: loaded.businessEmail ?? undefined,
-          kind: "subscriber_campaign",
-          stream: "marketing",
-          relatedType: "subscribe_campaign",
-          relatedId: projectId,
-        });
-      }),
-    );
-
-    for (const r of results) {
-      if (r.status === "sent" || r.status === "queued") {
-        sentCount += 1;
-      } else {
-        failedCount += 1;
-      }
-    }
-  }
-
-  const now = new Date().toISOString();
-  const campaign: CampaignRecord = {
-    id: randomUUID(),
+  const campaignId = randomUUID();
+  const startedAt = new Date().toISOString();
+  const initialCampaign: CampaignRecord = {
+    id: campaignId,
     templateId: input.templateId ?? null,
     subject,
     preheader,
     html: compiled.html,
-    createdAt: now,
-    sentAt: now,
+    createdAt: startedAt,
+    sentAt: startedAt,
     recipientCount: recipients.length,
+    sentCount: 0,
+    failedCount: 0,
+    status: "sending",
+  };
+  await appendCampaignRecord(allowed.admin, projectId, initialCampaign);
+
+  let sentCount = 0;
+  let failedCount = 0;
+  const BATCH_SIZE = 8;
+
+  try {
+    for (let i = 0; i < recipients.length; i += BATCH_SIZE) {
+      const batch = recipients.slice(i, i + BATCH_SIZE);
+      try {
+        const results = await Promise.all(
+          batch.map(async (recipient) => {
+            const token = createUnsubscribeToken(projectId, recipient.id);
+            const unsubscribeUrl = `${appOrigin}/api/public/unsubscribe?t=${encodeURIComponent(token)}`;
+            const rendered = subscriberCampaignEmail({
+              businessName: senderName,
+              subject,
+              preheader,
+              bodyHtml: compiled.html,
+              bodyText: compiled.text,
+              unsubscribeUrl,
+              physicalAddress: loaded.address,
+              brandingMode,
+              brandLogoUrl,
+            });
+            return sendEmail({
+              to: recipient.email,
+              subject: rendered.subject,
+              html: rendered.html,
+              text: rendered.text,
+              fromName: senderName,
+              replyTo: loaded.businessEmail ?? undefined,
+              kind: "subscriber_campaign",
+              stream: "marketing",
+              relatedType: "subscribe_campaign",
+              relatedId: projectId,
+            });
+          }),
+        );
+
+        for (const r of results) {
+          if (r.status === "sent" || r.status === "queued") {
+            sentCount += 1;
+          } else {
+            failedCount += 1;
+          }
+        }
+      } catch {
+        failedCount += batch.length;
+      }
+
+      await updateCampaignRecord(allowed.admin, projectId, campaignId, {
+        sentCount,
+        failedCount,
+        status: "sending",
+      });
+    }
+  } finally {
+    const completedAt = new Date().toISOString();
+    const finalStatus: CampaignRecord["status"] = failedCount > 0 ? "partial" : "sent";
+    await updateCampaignRecord(allowed.admin, projectId, campaignId, {
+      sentCount,
+      failedCount,
+      sentAt: completedAt,
+      status: finalStatus,
+    }).catch(() => undefined);
+  }
+
+  const campaign: CampaignRecord = {
+    ...initialCampaign,
+    sentAt: new Date().toISOString(),
     sentCount,
     failedCount,
+    status: failedCount > 0 ? "partial" : "sent",
   };
-  await appendCampaignRecord(allowed.admin, projectId, campaign);
   revalidateSubscribeRoutes(projectId);
 
   return {

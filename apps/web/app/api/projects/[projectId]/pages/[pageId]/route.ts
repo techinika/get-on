@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
+import { isPageContentV5, preparePageContentForSave, validateContent } from "@get-on/blocks";
 import { PAGE_COLUMNS, requireProject } from "../_lib";
 import { invalidateQuickFind, touchProject } from "@/lib/project-activity";
 import { can } from "@/lib/permissions";
 import { logActivity } from "@/lib/activity";
+import { nextDemotedHomePath } from "@/lib/pages/homepage";
 
 type Params = { params: Promise<{ projectId: string; pageId: string }> };
 
@@ -37,7 +39,8 @@ export async function PATCH(request: Request, { params }: Params) {
     seoTitle?: string | null;
     seoDescription?: string | null;
     position?: number;
-    blocks?: unknown[];
+    blocks?: unknown;
+    expectedRevision?: number;
   } | null;
   if (!body) {
     return NextResponse.json({ error: "UNKNOWN" }, { status: 400 });
@@ -45,7 +48,7 @@ export async function PATCH(request: Request, { params }: Params) {
 
   const { data: page } = await ctx.supabase
     .from("pages")
-    .select("id, path, is_homepage, position")
+    .select("id, path, is_homepage, position, revision")
     .eq("id", pageId)
     .eq("project_id", projectId)
     .maybeSingle();
@@ -55,6 +58,7 @@ export async function PATCH(request: Request, { params }: Params) {
   }
 
   const updates: Record<string, unknown> = {};
+  let validatedBlocks: unknown | undefined;
 
   if (typeof body.title === "string" && body.title.trim()) {
     updates.title = body.title.trim();
@@ -83,41 +87,97 @@ export async function PATCH(request: Request, { params }: Params) {
       .eq("path", path)
       .neq("id", pageId)
       .maybeSingle();
-    if (clash) {
+    if (clash && path !== "/") {
       return NextResponse.json({ error: "PAGE_PATH_TAKEN" }, { status: 409 });
     }
     updates.path = path;
   }
-  if (typeof body.isHomepage === "boolean" && body.isHomepage && !page.is_homepage) {
-    // Demote current homepage to a normal page first.
-    const { data: currentHome } = await ctx.supabase
+  if (typeof body.position === "number" && Number.isFinite(body.position)) {
+    updates.position = body.position;
+  }
+  if (body.blocks !== undefined) {
+    if (isPageContentV5(body.blocks)) {
+      const prepared = preparePageContentForSave(body.blocks);
+      if (!prepared.ok) {
+        return NextResponse.json(
+          { error: "INVALID_CONTENT", message: prepared.errors[0]?.message ?? "Invalid page content." },
+          { status: 400 },
+        );
+      }
+      validatedBlocks = prepared.content;
+    } else if (Array.isArray(body.blocks)) {
+      const checked = validateContent(body.blocks);
+      if (!checked.ok) {
+        return NextResponse.json(
+          { error: "INVALID_CONTENT", message: checked.errors[0] ?? "Invalid page blocks." },
+          { status: 400 },
+        );
+      }
+      validatedBlocks = body.blocks;
+    } else {
+      return NextResponse.json({ error: "INVALID_CONTENT" }, { status: 400 });
+    }
+  }
+
+  const promotingHomepage =
+    !page.is_homepage &&
+    ((typeof body.isHomepage === "boolean" && body.isHomepage) || updates.path === "/");
+
+  if (Object.keys(updates).length === 0 && validatedBlocks === undefined && !promotingHomepage) {
+    return NextResponse.json({ error: "UNKNOWN" }, { status: 400 });
+  }
+
+  if (promotingHomepage) {
+    const { data: projectPages, error: listError } = await ctx.supabase
       .from("pages")
-      .select("id")
-      .eq("project_id", projectId)
-      .eq("is_homepage", true)
-      .maybeSingle();
-    if (currentHome) {
-      await ctx.supabase
+      .select("id, path, is_homepage")
+      .eq("project_id", projectId);
+    if (listError || !projectPages) {
+      return NextResponse.json({ error: "UNKNOWN" }, { status: 500 });
+    }
+    const taken = new Set(
+      projectPages
+        .filter((p) => p.id !== pageId && !p.is_homepage)
+        .map((p) => String(p.path)),
+    );
+    for (const prevHome of projectPages.filter(
+      (p) => (p.is_homepage || p.path === "/") && p.id !== pageId,
+    )) {
+      const nextPath = nextDemotedHomePath(taken);
+      taken.add(nextPath);
+      const { error: demoteError } = await ctx.supabase
         .from("pages")
-        .update({ is_homepage: false, path: "/home" })
-        .eq("id", currentHome.id);
+        .update({ is_homepage: false, path: nextPath })
+        .eq("id", prevHome.id)
+        .eq("project_id", projectId);
+      if (demoteError) {
+        return NextResponse.json({ error: "UNKNOWN" }, { status: 500 });
+      }
     }
     updates.is_homepage = true;
     updates.path = "/";
   }
-  if (typeof body.position === "number" && Number.isFinite(body.position)) {
-    updates.position = body.position;
-  }
-  if (Array.isArray(body.blocks)) {
-    updates.blocks = body.blocks;
+
+  if (validatedBlocks !== undefined) {
+    const expectedRevision =
+      typeof body.expectedRevision === "number" && Number.isInteger(body.expectedRevision) && body.expectedRevision >= 0
+        ? body.expectedRevision
+        : Number(page.revision ?? 0);
+    const { error: saveBlocksError } = await ctx.supabase.rpc("save_page_content", {
+      p_page_id: pageId,
+      p_content: validatedBlocks,
+      p_expected_revision: expectedRevision,
+    });
+    if (saveBlocksError) {
+      if (saveBlocksError.message?.includes("REVISION_CONFLICT")) {
+        return NextResponse.json({ error: "REVISION_CONFLICT" }, { status: 409 });
+      }
+      return NextResponse.json({ error: "UNKNOWN" }, { status: 500 });
+    }
   }
 
   updates.updated_at = new Date().toISOString();
   updates.updated_by = ctx.current.user.id;
-
-  if (Object.keys(updates).length === 0) {
-    return NextResponse.json({ error: "UNKNOWN" }, { status: 400 });
-  }
 
   const { data: updated, error } = await ctx.supabase
     .from("pages")

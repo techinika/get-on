@@ -7,6 +7,7 @@ import { getCurrentTeam } from "@/lib/team";
 import { runTask, type RunTextTaskResult } from "./pipeline";
 import { runImageTask, type RunImageTaskResult } from "./image-pipeline";
 import { parseSeoSuggestion, summarizePageTextForSeo } from "./seo";
+import { parsePromptTuning, type PromptTuningConfig } from "./prompt-tuning";
 
 export type AiTextActionResult =
   | RunTextTaskResult
@@ -17,12 +18,14 @@ export type AiTextActionInput = {
   projectId?: string | null;
   text: string;
   existingText?: string;
+  tuningOverride?: Partial<PromptTuningConfig>;
 };
 
 export type AiSectionActionInput = {
   projectId?: string | null;
   brief: string;
   existingText?: string;
+  tuningOverride?: Partial<PromptTuningConfig>;
 };
 
 export type AiSectionActionResult =
@@ -33,6 +36,7 @@ export type AiPageActionInput = {
   projectId?: string | null;
   brief: string;
   existingText?: string;
+  tuningOverride?: Partial<PromptTuningConfig>;
 };
 
 export type AiPageActionResult =
@@ -92,6 +96,9 @@ export async function writeWithAi(
     projectId: input.projectId ?? null,
     userInput: input.text,
     existingText: input.existingText,
+    ...(input.tuningOverride
+      ? { tuningOverride: parsePromptTuning(input.tuningOverride) }
+      : {}),
   });
 }
 
@@ -130,6 +137,9 @@ export async function generateSectionsWithAi(
     projectId: input.projectId ?? null,
     userInput: input.brief,
     existingText: input.existingText,
+    ...(input.tuningOverride
+      ? { tuningOverride: parsePromptTuning(input.tuningOverride) }
+      : {}),
   });
 }
 
@@ -205,6 +215,9 @@ export async function generatePageWithAi(
     projectId: input.projectId ?? null,
     userInput: input.brief,
     existingText: input.existingText,
+    ...(input.tuningOverride
+      ? { tuningOverride: parsePromptTuning(input.tuningOverride) }
+      : {}),
   });
 }
 

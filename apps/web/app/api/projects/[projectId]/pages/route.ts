@@ -7,16 +7,14 @@ import { can } from "@/lib/permissions";
 type Params = { params: Promise<{ projectId: string }> };
 
 function slugify(input: string): string {
-  return (
-    "/" +
-    input
-      .trim()
-      .toLowerCase()
-      .replace(/\s+/g, "-")
-      .replace(/[^a-z0-9-]/g, "")
-      .replace(/-+/g, "-")
-      .replace(/^-|-$/g, "")
-  );
+  const slug = input
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, "-")
+    .replace(/[^a-z0-9-]/g, "")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+  return slug ? `/${slug}` : "";
 }
 
 export async function POST(request: Request, { params }: Params) {
@@ -38,7 +36,7 @@ export async function POST(request: Request, { params }: Params) {
     return NextResponse.json({ error: "UNKNOWN" }, { status: 400 });
   }
 
-  const path = (body?.path ? slugify(body.path) : slugify(title)) || "/";
+  const path = body?.path ? slugify(body.path) || "/" : slugify(title) || "/page";
   if (path !== "/" && (path.length < 2 || !/^\/[a-z0-9-]+$/.test(path))) {
     return NextResponse.json({ error: "UNKNOWN" }, { status: 400 });
   }

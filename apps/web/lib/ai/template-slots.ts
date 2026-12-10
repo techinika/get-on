@@ -1,4 +1,14 @@
-import { blockWithIdSchema, migrateContent } from "@get-on/blocks";
+import {
+  blockWithIdSchema,
+  isPageContentV5,
+  migrateContent,
+  replaceNode,
+  richTextFromPlain,
+  richTextToPlain,
+  validateContentV5,
+  type ContentNode,
+  type RichNode,
+} from "@get-on/blocks";
 
 export type PageRow = { id: string; blocks: unknown };
 export type SlotRef = {
@@ -7,6 +17,7 @@ export type SlotRef = {
   blockId: string;
   path: Array<string | number>;
   maxLength: number;
+  richDoc?: boolean;
 };
 export type TemplateSlot = { id: string; text: string };
 export type TemplateFillPlan = {
@@ -17,6 +28,10 @@ export type TemplateFillPlan = {
 const SKIP_KEYS = new Set([
   "type",
   "id",
+  "kind",
+  "patternId",
+  "doc",
+  "rich",
   "sharedId",
   "imageId",
   "photoId",
@@ -123,6 +138,7 @@ const MAX_BY_KEY: Record<string, number> = {
   orderLabel: 24,
   fileLabel: 40,
   category: 30,
+  doc: 1200,
 };
 
 const DEFAULT_MAX_SLOTS = 500;
@@ -186,6 +202,59 @@ function walk(
   }
 }
 
+function collectV5NodeSlots(
+  node: ContentNode,
+  pageId: string,
+  plan: TemplateFillPlan,
+  total: { chars: number },
+  includeEmpty: boolean,
+  limits: { maxSlots: number; maxTotalChars: number },
+): void {
+  if (
+    node.hidden === true ||
+    (typeof node.hidden === "object" && node.hidden !== null && node.hidden.all === true)
+  ) {
+    return;
+  }
+  if (node.id && node.type !== "page" && node.type !== "reference") {
+    if (node.type === "richtext") {
+      if (plan.slots.length < limits.maxSlots) {
+        const plain = richTextToPlain(node.props?.doc as RichNode | undefined).trim();
+        if (isText(plain, includeEmpty) && total.chars + plain.length <= limits.maxTotalChars) {
+          const id = `${node.id}:props.doc`;
+          if (!plan.refs.has(id)) {
+            plan.slots.push({ id, text: plain });
+            plan.refs.set(id, {
+              id,
+              pageId,
+              blockId: node.id,
+              path: ["props", "doc"],
+              maxLength: maxFor("doc"),
+              richDoc: true,
+            });
+            total.chars += plain.length;
+          }
+        }
+      }
+    } else if (node.props && typeof node.props === "object") {
+      walk(
+        node.props,
+        ["props"],
+        "props",
+        pageId,
+        node.id,
+        plan,
+        total,
+        includeEmpty,
+        limits,
+      );
+    }
+  }
+  for (const child of node.children ?? []) {
+    collectV5NodeSlots(child, pageId, plan, total, includeEmpty, limits);
+  }
+}
+
 export function collectTemplateSlots(
   pages: PageRow[],
   options: { includeEmpty?: boolean; maxSlots?: number; maxTotalChars?: number } = {},
@@ -197,6 +266,17 @@ export function collectTemplateSlots(
     maxTotalChars: options.maxTotalChars ?? DEFAULT_MAX_TOTAL_CHARS,
   };
   for (const page of pages) {
+    if (isPageContentV5(page.blocks)) {
+      collectV5NodeSlots(
+        page.blocks.root,
+        page.id,
+        plan,
+        total,
+        options.includeEmpty === true,
+        limits,
+      );
+      continue;
+    }
     const content = migrateContent(page.blocks);
     for (const block of content.blocks) {
       const id =
@@ -278,7 +358,7 @@ export function applyTemplateSlots(
   pages: PageRow[],
   plan: TemplateFillPlan,
   replacements: Map<string, string>,
-): { pages: Array<{ id: string; blocks: unknown[]; changed: number }>; changed: number } {
+): { pages: Array<{ id: string; blocks: unknown; changed: number }>; changed: number } {
   const byPage = new Map<string, Array<{ ref: SlotRef; text: string }>>();
   for (const [id, text] of replacements) {
     const ref = plan.refs.get(id);
@@ -290,8 +370,55 @@ export function applyTemplateSlots(
 
   let changed = 0;
   const updated = pages.map((page) => {
-    const content = migrateContent(page.blocks);
     const items = byPage.get(page.id) ?? [];
+
+    if (isPageContentV5(page.blocks)) {
+      if (items.length === 0) {
+        return { id: page.id, blocks: page.blocks, changed: 0 };
+      }
+      const itemsByNode = new Map<string, Array<{ ref: SlotRef; text: string }>>();
+      for (const item of items) {
+        const list = itemsByNode.get(item.ref.blockId) ?? [];
+        list.push(item);
+        itemsByNode.set(item.ref.blockId, list);
+      }
+      let nextRoot: ContentNode = structuredClone(page.blocks.root);
+      let pageChanged = 0;
+      for (const [nodeId, nodeItems] of itemsByNode) {
+        nextRoot = replaceNode(nextRoot, nodeId, (node) => {
+          const clone = structuredClone(node) as ContentNode & Record<string, unknown>;
+          for (const item of nodeItems) {
+            const value = item.text.trim().slice(0, item.ref.maxLength);
+            if (!value) continue;
+            if (item.ref.richDoc) {
+              clone.props = { ...(clone.props ?? {}), doc: richTextFromPlain(value) };
+            } else {
+              setAtPath(clone, item.ref.path, value);
+              if (
+                (clone.type === "heading" || clone.type === "text") &&
+                item.ref.path.length === 2 &&
+                item.ref.path[0] === "props" &&
+                item.ref.path[1] === "text" &&
+                clone.props?.rich
+              ) {
+                clone.props.rich = richTextFromPlain(value);
+              }
+            }
+          }
+          return clone;
+        });
+        pageChanged += nodeItems.length;
+      }
+      const candidate = { ...page.blocks, root: nextRoot };
+      const validated = validateContentV5(candidate);
+      if (!validated.ok) {
+        return { id: page.id, blocks: page.blocks, changed: 0 };
+      }
+      changed += pageChanged;
+      return { id: page.id, blocks: candidate, changed: pageChanged };
+    }
+
+    const content = migrateContent(page.blocks);
     if (items.length === 0) {
       return { id: page.id, blocks: content.blocks, changed: 0 };
     }

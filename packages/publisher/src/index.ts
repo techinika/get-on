@@ -58,6 +58,13 @@ export type SiteSettings = {
   phone?: string;
   email?: string;
   address?: string;
+  addressParts?: {
+    street?: string;
+    city?: string;
+    region?: string;
+    postal?: string;
+    country?: string;
+  };
   hours?: string;
   socialLinks?: SocialLink[];
   logo?: { contentType: string; bytes: Uint8Array } | null;
@@ -464,28 +471,52 @@ function normalizeThirdPartyPlugins(
   return { plugins, pluginById, files };
 }
 
+function sanitizeSafeHrefValue(raw: string, fallback: "#" | ""): string {
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f]+/g, "").trim();
+  if (!cleaned) return fallback;
+  if (cleaned.startsWith("//") || cleaned.startsWith("\\\\")) return fallback;
+  if (cleaned.startsWith("/") || cleaned.startsWith("#")) return cleaned;
+  if (/^https?:/i.test(cleaned)) {
+    try {
+      const parsed = new URL(cleaned);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return cleaned;
+      }
+    } catch {
+      return fallback;
+    }
+    return fallback;
+  }
+  if (/^(mailto:|tel:)/i.test(cleaned)) {
+    return cleaned;
+  }
+  return fallback;
+}
+
 function resolveLinkHref(
   link: unknown,
   pageHrefById?: Map<string, string>,
 ): string {
   if (typeof link === "string" && link.trim()) {
-    const trimmed = link.trim();
-    if (/^(https?:|mailto:|tel:|\/|#)/i.test(trimmed)) return trimmed;
-    return "#";
+    return sanitizeSafeHrefValue(link, "#");
   }
   if (!link || typeof link !== "object") return "#";
   const rec = link as Record<string, unknown>;
   if (rec.type === "url" && typeof rec.url === "string") {
-    const url = rec.url.trim();
-    return /^(https?:|mailto:|tel:|\/|#)/i.test(url) ? url : "#";
+    return sanitizeSafeHrefValue(rec.url, "#");
   }
-  if (rec.type === "email" && typeof rec.email === "string") return `mailto:${rec.email.trim()}`;
-  if (rec.type === "phone" && typeof rec.phone === "string") return `tel:${rec.phone.trim()}`;
+  if (rec.type === "email" && typeof rec.email === "string") {
+    return sanitizeSafeHrefValue(`mailto:${rec.email.trim()}`, "#");
+  }
+  if (rec.type === "phone" && typeof rec.phone === "string") {
+    return sanitizeSafeHrefValue(`tel:${rec.phone.trim()}`, "#");
+  }
   if (rec.type === "anchor" && typeof rec.anchor === "string") {
-    return `#${rec.anchor.trim().replace(/^#/, "")}`;
+    const cleanAnchor = rec.anchor.replace(/[\u0000-\u001f\u007f]+/g, "").trim().replace(/^#+/, "");
+    return cleanAnchor ? `#${cleanAnchor}` : "#";
   }
   if (rec.type === "page" && typeof rec.pageId === "string" && pageHrefById) {
-    return pageHrefById.get(rec.pageId) ?? "#";
+    return sanitizeSafeHrefValue(pageHrefById.get(rec.pageId) ?? "#", "#");
   }
   return "#";
 }
@@ -532,7 +563,148 @@ type RenderHtmlContext = {
   thirdPartyPluginById: Map<string, NormalizedSandboxPlugin>;
   mountedThirdPartyPlugins: Set<string>;
   pluginInstanceSeq: number;
+  contactAnchorAdded: boolean;
 };
+
+function sanitizeHref(rawHref: unknown, pageHrefById?: Map<string, string>): string {
+  if (typeof rawHref === "string") {
+    return sanitizeSafeHrefValue(rawHref, "");
+  }
+  if (rawHref && typeof rawHref === "object") {
+    const resolved = resolveLinkHref(rawHref, pageHrefById);
+    return resolved === "#" ? "" : resolved;
+  }
+  return "";
+}
+
+function renderRichInlineNodesHtml(
+  nodes: Array<RichNode> | undefined,
+  pageHrefById?: Map<string, string>,
+): string {
+  if (!Array.isArray(nodes) || nodes.length === 0) return "";
+  return nodes
+    .map((child) => {
+      if (!child || typeof child !== "object") return "";
+      if (child.type === "hardBreak") return "<br>";
+      if (child.type === "text") {
+        let html = escapeHtml(typeof child.text === "string" ? child.text : "");
+        const marks = Array.isArray(child.marks) ? child.marks : [];
+        for (const mark of marks) {
+          if (!mark || typeof mark !== "object") continue;
+          switch (mark.type) {
+            case "bold":
+              html = `<strong>${html}</strong>`;
+              break;
+            case "italic":
+              html = `<em>${html}</em>`;
+              break;
+            case "underline":
+              html = `<u>${html}</u>`;
+              break;
+            case "strike":
+              html = `<s>${html}</s>`;
+              break;
+            case "code":
+              html = `<code>${html}</code>`;
+              break;
+            case "link": {
+              const href = sanitizeHref(mark.attrs?.href, pageHrefById);
+              if (href) {
+                const isExternal = /^https?:/i.test(href);
+                html = `<a href="${escapeHtml(href)}"${isExternal ? ' rel="noopener noreferrer"' : ""}>${html}</a>`;
+              }
+              break;
+            }
+            default:
+              break;
+          }
+        }
+        return html;
+      }
+      if (Array.isArray(child.content)) {
+        return renderRichInlineNodesHtml(child.content, pageHrefById);
+      }
+      return typeof child.text === "string" ? escapeHtml(child.text) : "";
+    })
+    .join("");
+}
+
+function renderRichInlineHtml(
+  doc: RichNode | undefined,
+  pageHrefById?: Map<string, string>,
+): string {
+  if (!doc || typeof doc !== "object") return "";
+  if (doc.type === "text") return renderRichInlineNodesHtml([doc], pageHrefById);
+  if (doc.type === "paragraph" || doc.type === "heading") {
+    return renderRichInlineNodesHtml(doc.content, pageHrefById);
+  }
+  if (doc.type === "doc" && Array.isArray(doc.content)) {
+    const parts = doc.content
+      .map((block) => renderRichInlineHtml(block, pageHrefById))
+      .filter(Boolean);
+    return parts.join("<br>");
+  }
+  return Array.isArray(doc.content)
+    ? renderRichInlineNodesHtml(doc.content, pageHrefById)
+    : "";
+}
+
+function renderRichNodeHtml(
+  doc: RichNode | undefined,
+  pageHrefById?: Map<string, string>,
+): string {
+  if (!doc || typeof doc !== "object") return "";
+  switch (doc.type) {
+    case "doc": {
+      const inner = Array.isArray(doc.content)
+        ? doc.content.map((child) => renderRichNodeHtml(child, pageHrefById)).join("")
+        : "";
+      return inner;
+    }
+    case "paragraph":
+      return `<p>${renderRichInlineNodesHtml(doc.content, pageHrefById)}</p>`;
+    case "heading": {
+      const rawLevel = Number(doc.attrs?.level ?? 2);
+      const level = Number.isFinite(rawLevel) ? Math.max(1, Math.min(6, Math.round(rawLevel))) : 2;
+      return `<h${level}>${renderRichInlineNodesHtml(doc.content, pageHrefById)}</h${level}>`;
+    }
+    case "bulletList": {
+      const inner = Array.isArray(doc.content)
+        ? doc.content.map((child) => renderRichNodeHtml(child, pageHrefById)).join("")
+        : "";
+      return `<ul>${inner}</ul>`;
+    }
+    case "orderedList": {
+      const inner = Array.isArray(doc.content)
+        ? doc.content.map((child) => renderRichNodeHtml(child, pageHrefById)).join("")
+        : "";
+      return `<ol>${inner}</ol>`;
+    }
+    case "listItem": {
+      const inner = Array.isArray(doc.content)
+        ? doc.content.map((child) => renderRichNodeHtml(child, pageHrefById)).join("")
+        : "";
+      return `<li>${inner}</li>`;
+    }
+    case "blockquote": {
+      const inner = Array.isArray(doc.content)
+        ? doc.content.map((child) => renderRichNodeHtml(child, pageHrefById)).join("")
+        : "";
+      return `<blockquote>${inner}</blockquote>`;
+    }
+    case "codeBlock":
+      return `<pre><code>${renderRichInlineNodesHtml(doc.content, pageHrefById)}</code></pre>`;
+    case "text":
+    case "hardBreak":
+      return renderRichInlineNodesHtml([doc], pageHrefById);
+    default: {
+      if (Array.isArray(doc.content)) {
+        return doc.content.map((child) => renderRichNodeHtml(child, pageHrefById)).join("");
+      }
+      return typeof doc.text === "string" ? `<p>${escapeHtml(doc.text)}</p>` : "";
+    }
+  }
+}
 
 function renderPluginIframeHtml(
   plugin: NormalizedSandboxPlugin,
@@ -896,9 +1068,14 @@ function renderSmartBlockHtml(
   extraClasses = "",
   anchorId?: string,
 ): string {
+  const resolvedAnchorId =
+    anchorId || (type === "contact-form" && !ctx.contactAnchorAdded ? "contact" : undefined);
+  if (resolvedAnchorId === "contact") {
+    ctx.contactAnchorAdded = true;
+  }
   const tone = typeof props.tone === "string" ? props.tone : "";
   const attrs = [
-    anchorId ? `id="${escapeHtml(anchorId)}"` : "",
+    resolvedAnchorId ? `id="${escapeHtml(resolvedAnchorId)}"` : "",
     rawId ? `data-gs-node="${escapeHtml(rawId)}"` : "",
     `data-gs-block="${escapeHtml(type)}"`,
     tone ? `data-gs-tone="${escapeHtml(tone)}"` : "",
@@ -913,7 +1090,7 @@ function renderSmartBlockHtml(
     return renderSubscribeFormHtml(rawId, props, ctx, attrs);
   }
   if (type === "plugin" || (type === "custom-code" && typeof props.pluginId === "string")) {
-    return renderPluginBlockHtml(rawId, props, ctx, extraClasses, anchorId);
+    return renderPluginBlockHtml(rawId, props, ctx, extraClasses, resolvedAnchorId);
   }
   if (type === "video") {
     const heading = typeof props.heading === "string" ? props.heading : "";
@@ -1200,15 +1377,28 @@ function renderV5NodeHtml(
       const rawLevel = Number(props.level ?? 2);
       const level = Number.isFinite(rawLevel) ? Math.max(1, Math.min(6, Math.round(rawLevel))) : 2;
       const clsAttr = extraClasses ? ` class="${escapeHtml(extraClasses)}"` : "";
-      return `<h${level}${idAttr}${dataAttr}${clsAttr}>${escapeHtml(String(props.text ?? ""))}</h${level}>`;
+      const richHtml =
+        props.rich && typeof props.rich === "object"
+          ? renderRichInlineHtml(props.rich as RichNode, ctx.pageHrefById)
+          : "";
+      return `<h${level}${idAttr}${dataAttr}${clsAttr}>${richHtml || escapeHtml(String(props.text ?? ""))}</h${level}>`;
     }
     case "text": {
       const clsAttr = extraClasses ? ` class="${escapeHtml(extraClasses)}"` : "";
-      return `<p${idAttr}${dataAttr}${clsAttr}>${escapeHtml(String(props.text ?? ""))}</p>`;
+      const richHtml =
+        props.rich && typeof props.rich === "object"
+          ? renderRichInlineHtml(props.rich as RichNode, ctx.pageHrefById)
+          : "";
+      return `<p${idAttr}${dataAttr}${clsAttr}>${richHtml || escapeHtml(String(props.text ?? ""))}</p>`;
     }
     case "richtext": {
       const clsAttr = extraClasses ? ` class="${escapeHtml(extraClasses)}"` : "";
-      return `<p${idAttr}${dataAttr}${clsAttr}>${escapeHtml(richTextToPlain(props.doc as RichNode | undefined))}</p>`;
+      const doc = props.doc as RichNode | undefined;
+      const body = renderRichNodeHtml(doc, ctx.pageHrefById);
+      if (body) {
+        return `<div${idAttr}${dataAttr}${clsAttr}>${body}</div>`;
+      }
+      return `<p${idAttr}${dataAttr}${clsAttr}>${escapeHtml(richTextToPlain(doc))}</p>`;
     }
     case "button": {
       const cls = ["gs-btn", extraClasses].filter(Boolean).join(" ");
@@ -1707,6 +1897,15 @@ function extractVerificationContent(raw: unknown): string {
   return token.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 128);
 }
 
+function titleContainsSiteName(title: string, siteName: string): boolean {
+  const cleanTitle = title.trim();
+  const cleanSite = siteName.trim();
+  if (!cleanTitle || !cleanSite) return false;
+  const escaped = cleanSite.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped}(?:$|[^\\p{L}\\p{N}])`, "iu");
+  return pattern.test(cleanTitle);
+}
+
 function formatDocumentTitle(
   page: PublishPage,
   settings: SiteSettings,
@@ -1735,13 +1934,13 @@ function formatDocumentTitle(
     }
     return rawPage;
   }
+  if (siteName && titleContainsSiteName(rawPage, siteName)) {
+    return rawPage;
+  }
   const replaced = fmt
     .replaceAll("{page}", rawPage)
     .replaceAll("{site}", siteName)
     .trim();
-  if (rawPage === siteName) {
-    return siteName;
-  }
   return replaced || rawPage;
 }
 
@@ -1819,6 +2018,34 @@ function collectPageImageIds(page: PublishPage): string[] {
   return Array.from(seen);
 }
 
+function schemaOrgTypeForBusiness(
+  businessType: string | null | undefined,
+  hasLocalDetails: boolean,
+): string {
+  const norm = (businessType ?? "").trim().toLowerCase().replace(/[\s_-]+/g, " ");
+  if (norm) {
+    if (norm.includes("bakery") || norm.includes("pastry")) return "Bakery";
+    if (norm.includes("cafe") || norm.includes("coffee")) return "CafeOrCoffeeShop";
+    if (norm.includes("restaurant") || norm.includes("bistro") || norm.includes("diner") || norm.includes("food")) return "Restaurant";
+    if (norm.includes("bar") || norm.includes("pub") || norm.includes("brewery")) return "BarOrPub";
+    if (norm.includes("salon") || norm.includes("beauty")) return "BeautySalon";
+    if (norm.includes("hair") || norm.includes("barber")) return "HairSalon";
+    if (norm.includes("spa")) return "DaySpa";
+    if (norm.includes("law") || norm.includes("legal") || norm.includes("attorney")) return "LegalService";
+    if (norm.includes("account") || norm.includes("tax") || norm.includes("bookkeep")) return "AccountingService";
+    if (norm.includes("dent")) return "Dentist";
+    if (norm.includes("clinic") || norm.includes("medical") || norm.includes("health")) return "MedicalClinic";
+    if (norm.includes("vet")) return "VeterinaryCare";
+    if (norm.includes("gym") || norm.includes("fitness") || norm.includes("yoga")) return "ExerciseGym";
+    if (norm.includes("real estate") || norm.includes("realtor") || norm.includes("property")) return "RealEstateAgent";
+    if (norm.includes("auto") || norm.includes("mechanic") || norm.includes("garage")) return "AutoRepair";
+    if (norm.includes("hotel") || norm.includes("inn") || norm.includes("lodg")) return "Hotel";
+    if (norm.includes("shop") || norm.includes("store") || norm.includes("retail") || norm.includes("boutique")) return "Store";
+    if (norm.includes("consult") || norm.includes("agency") || norm.includes("studio") || norm.includes("design")) return "ProfessionalService";
+  }
+  return hasLocalDetails ? "LocalBusiness" : "Organization";
+}
+
 function buildJsonLd(input: {
   settings: SiteSettings;
   page: PublishPage;
@@ -1847,7 +2074,19 @@ function buildJsonLd(input: {
     if (desc) website.description = desc;
     graph.push(website);
 
-    const orgType = input.settings.address || input.settings.phone ? "LocalBusiness" : "Organization";
+    const addr = input.settings.addressParts;
+    const postalAddress: Record<string, string> = { "@type": "PostalAddress" };
+    if (addr?.street?.trim()) postalAddress.streetAddress = addr.street.trim();
+    if (addr?.city?.trim()) postalAddress.addressLocality = addr.city.trim();
+    if (addr?.region?.trim()) postalAddress.addressRegion = addr.region.trim();
+    if (addr?.postal?.trim()) postalAddress.postalCode = addr.postal.trim();
+    if (addr?.country?.trim()) postalAddress.addressCountry = addr.country.trim();
+    const hasAddressParts = Object.keys(postalAddress).length > 1;
+
+    const orgType = schemaOrgTypeForBusiness(
+      input.settings.businessType,
+      Boolean(input.settings.address || hasAddressParts || input.settings.phone),
+    );
     const org: Record<string, unknown> = {
       "@type": orgType,
       name: input.settings.businessName,
@@ -1858,7 +2097,11 @@ function buildJsonLd(input: {
     if (input.ogImageUrl) org.image = input.ogImageUrl;
     if (input.settings.phone) org.telephone = input.settings.phone;
     if (input.settings.email) org.email = input.settings.email;
-    if (input.settings.address) org.address = input.settings.address;
+    if (hasAddressParts) {
+      org.address = postalAddress;
+    } else if (input.settings.address) {
+      org.address = input.settings.address;
+    }
     const sameAs = (input.settings.socialLinks ?? [])
       .map((s) => s.url?.trim())
       .filter((u): u is string => Boolean(u && /^https?:\/\//i.test(u)));
@@ -1945,6 +2188,7 @@ export function renderHtml(input: {
     thirdPartyPluginById,
     mountedThirdPartyPlugins: new Set<string>(),
     pluginInstanceSeq: 0,
+    contactAnchorAdded: false,
   };
 
   let blocksHtml = "";
@@ -1982,13 +2226,15 @@ export function renderHtml(input: {
   if (input.settings.email) footerMetaParts.push(`<p style="margin:0 0 4px">${escapeHtml(input.settings.email)}</p>`);
   if (input.settings.address) footerMetaParts.push(`<p style="margin:0 0 4px">${escapeHtml(input.settings.address)}</p>`);
   if (input.settings.hours) footerMetaParts.push(`<p style="margin:0 0 4px">${escapeHtml(input.settings.hours)}</p>`);
-  const validSocials = (input.settings.socialLinks ?? []).filter((s) => s.url?.trim());
+  const validSocials = (input.settings.socialLinks ?? [])
+    .map((s) => ({ ...s, href: sanitizeHref(s.url) }))
+    .filter((s) => Boolean(s.href));
   const footerSocialsHtml =
     validSocials.length > 0
       ? `<div style="display:flex;gap:12px;margin-top:8px;flex-wrap:wrap">${validSocials
           .map(
             (s) =>
-              `<a href="${escapeHtml(s.url)}" rel="noopener noreferrer">${escapeHtml(s.network || "Website")}</a>`,
+              `<a href="${escapeHtml(s.href)}" rel="noopener noreferrer">${escapeHtml(s.network || "Website")}</a>`,
           )
           .join("")}</div>`
       : "";
@@ -2037,6 +2283,8 @@ export function renderHtml(input: {
     `<meta property="og:site_name" content="${escapeHtml(input.settings.seo?.title || input.settings.businessName)}">`,
     ogImage ? `<meta property="og:image" content="${escapeHtml(ogImage)}">` : "",
     `<meta name="twitter:card" content="${ogImage ? "summary_large_image" : "summary"}">`,
+    `<meta name="twitter:title" content="${title}">`,
+    `<meta name="twitter:description" content="${desc}">`,
     ogImage ? `<meta name="twitter:image" content="${escapeHtml(ogImage)}">` : "",
     twitterHandle ? `<meta name="twitter:site" content="${escapeHtml(twitterHandle)}">` : "",
     input.settings.themeColor
@@ -2077,7 +2325,7 @@ ${ogMeta}
 ${verificationMeta}
 ${jsonLdTag ? `${jsonLdTag}\n` : ""}${fontsUrl ? `<link rel="stylesheet" href="${escapeHtml(fontsUrl)}">` : ""}
 ${input.page.noindex ? '<meta name="robots" content="noindex">' : ""}
-<style data-gs="1">${css}</style>${gaHeadTag}${scriptTag}
+<style data-gs="1">${css.replaceAll("</", "\\3c /")}</style>${gaHeadTag}${scriptTag}
 </head>
 <body>
 <div class="gs-root" data-gs-rhythm="${escapeHtml(String(rhythm))}"${templateAttr} data-gs-plugins="${escapeHtml(activePlugins.join(","))}" data-gs-page="${escapeHtml(
@@ -2150,6 +2398,7 @@ export function buildSite(input: BuildSiteInput): {
   };
 
   const imageMap = new Map<string, { src: string; alt?: string }>();
+  const imageByPath = new Map<string, { src: string; alt?: string }>();
   const firstRasterImageIds: string[] = [];
   for (const img of input.images ?? []) {
     const mime = img.mime || img.contentType || "image/webp";
@@ -2160,7 +2409,16 @@ export function buildSite(input: BuildSiteInput): {
       contentType: mime,
       size: img.bytes.byteLength,
     };
-    imageMap.set(img.id, { src: `/${filePath}`, alt: img.alt ?? "" });
+    const entry = { src: `/${filePath}`, alt: img.alt ?? "" };
+    imageMap.set(img.id, entry);
+    if (img.path) {
+      const cleanPath = img.path.trim().replace(/^\/+/, "");
+      if (cleanPath) {
+        imageByPath.set(cleanPath, entry);
+        imageByPath.set(`media/${cleanPath}`, entry);
+        imageByPath.set(`api/media/${cleanPath}`, entry);
+      }
+    }
     if (!mime.toLowerCase().startsWith("video/")) {
       firstRasterImageIds.push(img.id);
     }
@@ -2187,10 +2445,26 @@ export function buildSite(input: BuildSiteInput): {
     }));
 
   const host = input.primaryHost || `${input.subdomain || input.siteId}.${input.rootDomain || "get-on.tech"}`;
+  const resolveConfiguredMedia = (configured: string) => {
+    if (imageMap.has(configured)) return imageMap.get(configured);
+    const noLead = configured.replace(/^\/+/, "");
+    if (imageByPath.has(noLead)) return imageByPath.get(noLead);
+    try {
+      const parsed = new URL(configured);
+      const pathname = parsed.pathname.replace(/^\/+/, "");
+      if (imageByPath.has(pathname)) return imageByPath.get(pathname);
+      const stripped = pathname.replace(/^(?:api\/)?media\//, "");
+      if (imageByPath.has(stripped)) return imageByPath.get(stripped);
+      if (imageMap.has(stripped)) return imageMap.get(stripped);
+    } catch {
+      // Not a URL
+    }
+    return undefined;
+  };
   const resolveOgImageUrl = (page: PublishPage): string | null => {
     const configured = input.settings.seo?.socialImage?.trim() ?? "";
     if (configured) {
-      const matched = imageMap.get(configured);
+      const matched = resolveConfiguredMedia(configured);
       if (matched) return `https://${host}${matched.src}`;
       if (/^https?:\/\//i.test(configured)) return configured;
       if (configured.startsWith("/")) return `https://${host}${configured}`;
@@ -2303,6 +2577,59 @@ export function buildSite(input: BuildSiteInput): {
       size: verifyBytes.byteLength,
     };
   }
+
+  const notFoundTitle = input.settings.customNotFound?.title?.trim() || "Page not found";
+  const notFoundText =
+    input.settings.customNotFound?.text?.trim() ||
+    "That page does not exist. It may have been moved or removed.";
+  const notFoundButton = input.settings.customNotFound?.button?.trim() || "Go to the homepage";
+  const notFoundPage: PublishPage = {
+    id: "__404__",
+    slug: "404",
+    title: notFoundTitle,
+    seoTitle: notFoundTitle,
+    seoDescription: notFoundText,
+    noindex: true,
+    hideFromSearch: true,
+    hidden: false,
+    showInMenu: false,
+    blocks: [
+      {
+        id: "gs_404_hero",
+        type: "hero",
+        props: {
+          layout: "centered",
+          eyebrow: "404",
+          heading: notFoundTitle,
+          subheading: notFoundText,
+          buttonLabel: notFoundButton,
+          buttonLink: { type: "url", url: "/" },
+        },
+      },
+    ],
+  };
+  const notFoundHtml = renderHtml({
+    settings: input.settings,
+    page: notFoundPage,
+    canonical: `https://${host}/404.html`,
+    css,
+    scriptSrc: `/${scriptPath}`,
+    activePlugins,
+    thirdPartyPlugins: normalizedPlugins.plugins,
+    nav,
+    images: imageMap,
+    logoUrl,
+    ogImageUrl: null,
+    contactEnabled,
+    pagePath: "/404",
+    collectedForms: [],
+  });
+  const notFoundBytes = encoder.encode(notFoundHtml);
+  files["404.html"] = {
+    body: notFoundBytes,
+    contentType: "text/html; charset=utf-8",
+    size: notFoundBytes.byteLength,
+  };
 
   const cssBytes = encoder.encode(css).byteLength;
   const cssHash = fnv1aHex(css);

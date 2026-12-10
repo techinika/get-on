@@ -12,6 +12,7 @@ import {
   Redo2,
   Rocket,
   Save,
+  SlidersHorizontal,
   Smartphone,
   Sparkles,
   Tablet,
@@ -22,11 +23,22 @@ import { type PageContentV5, type Theme } from "@get-on/blocks";
 import type { RenderImage } from "@get-on/renderer";
 import { cn } from "@/lib/utils";
 import { selectPageDiagnostics, useEditorStore, type Device, type Zoom } from "@/lib/editor/v5-store";
-import { generateEditorPage, savePageContent, type EditorMediaItem } from "./actions";
+import {
+  generateEditorPage,
+  saveEditorSiteSettings,
+  savePageContent,
+  type EditorMediaItem,
+} from "./actions";
+import {
+  DEFAULT_PROMPT_TUNING,
+  findArchetypeCatalogItem,
+  type PromptTuningConfig,
+} from "@/lib/ai/prompt-tuning";
 import type { SubscribeSettings } from "@/lib/subscribe/types";
 import { EditorCanvas, type CanvasBusiness } from "./canvas";
 import { LeftPanel } from "./left-panel";
 import { Inspector } from "./inspector";
+import { PromptTuningDialog } from "./prompt-tuning-dialog";
 
 const DEVICES: { id: Device; label: string; icon: typeof Monitor }[] = [
   { id: "computer", label: "Desktop", icon: Monitor },
@@ -58,6 +70,7 @@ export function EditorShell({
   path,
   activePlugins = [],
   subscribeDefaults,
+  initialPromptTuning,
 }: {
   projectId: string;
   pageId: string;
@@ -75,6 +88,7 @@ export function EditorShell({
   protect: boolean;
   activePlugins?: string[];
   subscribeDefaults?: SubscribeSettings;
+  initialPromptTuning?: PromptTuningConfig;
 }) {
   const router = useRouter();
   const content = useEditorStore((state) => state.content);
@@ -101,6 +115,10 @@ export function EditorShell({
     area: "header" | "footer" | "site";
     seq: number;
   } | null>(null);
+  const [tuningState, setTuningState] = React.useState<PromptTuningConfig>(
+    initialPromptTuning ?? DEFAULT_PROMPT_TUNING,
+  );
+  const [tuneOpen, setTuneOpen] = React.useState(false);
   const [aiOpen, setAiOpen] = React.useState(false);
   const [aiBrief, setAiBrief] = React.useState("");
   const [aiBusy, setAiBusy] = React.useState(false);
@@ -234,7 +252,11 @@ export function EditorShell({
     if (aiBusy || aiBrief.trim().length === 0) return;
     setAiBusy(true);
     setAiMessage(null);
-    const result = await generateEditorPage({ projectId, brief: aiBrief.trim() });
+    const result = await generateEditorPage({
+      projectId,
+      brief: aiBrief.trim(),
+      tuningOverride: tuningState,
+    });
     setAiBusy(false);
     if (!result.ok) {
       setAiMessage(result.message);
@@ -245,6 +267,18 @@ export function EditorShell({
     setAiBrief("");
     setAiMessage(null);
   }
+
+  const handleApplyArchetypeTheme = React.useCallback(
+    async (nextTheme: Theme): Promise<boolean> => {
+      setThemeState(nextTheme);
+      const res = await saveEditorSiteSettings({
+        projectId,
+        theme: nextTheme,
+      });
+      return res.ok;
+    },
+    [projectId],
+  );
 
   React.useEffect(() => {
     const store = useEditorStore.getState();
@@ -432,6 +466,14 @@ export function EditorShell({
           </button>
           <button
             type="button"
+            onClick={() => setTuneOpen(true)}
+            className="flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-input border border-border px-3 text-sm font-semibold hover:bg-surface-muted"
+            title="Refine site archetype, prompt instructions, and generation parameters"
+          >
+            <SlidersHorizontal size={15} /> Tune AI
+          </button>
+          <button
+            type="button"
             onClick={() => setAiOpen(true)}
             className="flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-input border border-border px-3 text-sm font-semibold hover:bg-surface-muted"
           >
@@ -450,7 +492,13 @@ export function EditorShell({
 
       <div className="flex min-h-0 flex-1 gap-3 overflow-hidden">
         <div className="flex min-w-0 flex-1 overflow-hidden rounded-card border border-border bg-surface">
-          <LeftPanel projectId={projectId} activePlugins={activePlugins} subscribeDefaults={subscribeDefaults} />
+          <LeftPanel
+            projectId={projectId}
+            activePlugins={activePlugins}
+            subscribeDefaults={subscribeDefaults}
+            promptTuning={tuningState}
+            onOpenTuning={() => setTuneOpen(true)}
+          />
           <div className="flex min-w-0 flex-1 flex-col">
             <div className="flex min-h-12 flex-wrap items-center gap-2 border-b border-border px-2">
               <div className="flex h-9 items-center rounded-input border border-border p-0.5">
@@ -590,6 +638,31 @@ export function EditorShell({
             <p className="mt-1 text-sm text-text-muted">
               Describe the page in your own words. AI adds a draft you can change. Nothing goes live until you publish.
             </p>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-input border border-border bg-surface-muted/60 px-3 py-2 text-xs">
+              <span className="text-text-muted">
+                Tuning:{" "}
+                <strong className="font-semibold text-text">
+                  {findArchetypeCatalogItem(tuningState.archetype)?.name ?? "Auto"}
+                </strong>
+                {" · "}
+                <span className="tabular-nums">
+                  {tuningState.temperatureMode === "custom"
+                    ? `temp ${tuningState.temperature.toFixed(2)}`
+                    : tuningState.preset}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setAiOpen(false);
+                  setTuneOpen(true);
+                }}
+                className="flex items-center gap-1 font-semibold text-primary hover:underline"
+              >
+                <SlidersHorizontal size={12} aria-hidden />
+                Tune AI
+              </button>
+            </div>
             <textarea
               value={aiBrief}
               onChange={(event) => setAiBrief(event.target.value)}
@@ -618,6 +691,19 @@ export function EditorShell({
             </div>
           </div>
         </div>
+      ) : null}
+
+      {tuneOpen ? (
+        <PromptTuningDialog
+          projectId={projectId}
+          savedTuning={tuningState}
+          currentTheme={themeState}
+          businessName={businessState.name}
+          onClose={() => setTuneOpen(false)}
+          onSaved={(next) => setTuningState(next)}
+          onApplyArchetypeTheme={handleApplyArchetypeTheme}
+          onInsertNodes={(nodes) => useEditorStore.getState().insertNodesAt(nodes)}
+        />
       ) : null}
     </div>
   );

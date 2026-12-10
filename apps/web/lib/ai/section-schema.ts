@@ -261,6 +261,10 @@ export function blocksFromDraft(
 ): { ok: true; data: SectionBlock[] } | { ok: false; issues: string[] } {
   const blocks: SectionBlock[] = [];
   const issues: string[] = [];
+  const hasContactForm = draft.blocks.some((entry) => entry.type === "contact-form");
+  const contactActionLink = hasContactForm
+    ? ({ type: "anchor", anchor: "contact" } as const)
+    : ({ type: "url", url: "/contact" } as const);
 
   for (const item of draft.blocks) {
     let result: { block?: SectionBlock; issue?: string } = {
@@ -273,7 +277,7 @@ export function blocksFromDraft(
           heading: item.heading,
           subheading: item.text,
           buttonLabel: "Get in touch",
-          buttonLink: { type: "anchor", anchor: "contact" },
+          buttonLink: contactActionLink,
           highlights: [],
           layout: "centered",
           height: "auto",
@@ -333,9 +337,9 @@ export function blocksFromDraft(
           heading: item.heading,
           text: item.text,
           buttonLabel: "Contact us",
-          buttonLink: { type: "anchor", anchor: "contact" },
+          buttonLink: contactActionLink,
           primaryLabel: "Contact us",
-          primaryLink: { type: "anchor", anchor: "contact" },
+          primaryLink: contactActionLink,
           secondaryLabel: "",
           secondaryLink: { type: "none" },
           layout: "strip",

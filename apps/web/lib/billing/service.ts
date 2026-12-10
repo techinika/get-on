@@ -955,24 +955,6 @@ export async function handleProviderStatus(orderTrackingId: string): Promise<Row
           sourceAttempt = prefixMatches[0] as Row;
         }
       }
-      if (!sourceAttempt) {
-        const { data: recurringCandidates } = await admin
-          .from("payment_attempts")
-          .select("team_id, invoice_id, merchant_reference, created_at, metadata")
-          .eq("provider", provider.name())
-          .eq("currency", transaction.currency)
-          .eq("amount_cents", transaction.amountCents)
-          .eq("status", "confirmed")
-          .order("created_at", { ascending: false })
-          .limit(5);
-        const recurringMatches = (recurringCandidates ?? []).filter(
-          (row) => (row.metadata as Row | null)?.recurring === true,
-        );
-        const distinctTeams = new Set(recurringMatches.map((row) => String(row.team_id)));
-        if (recurringMatches.length > 0 && distinctTeams.size === 1) {
-          sourceAttempt = recurringMatches[0] as Row;
-        }
-      }
 
       if (sourceAttempt?.team_id && sourceAttempt.invoice_id) {
         const priorInvoice = await getInvoice(String(sourceAttempt.team_id), String(sourceAttempt.invoice_id));

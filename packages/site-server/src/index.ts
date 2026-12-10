@@ -973,6 +973,7 @@ export async function handleSiteRequest(
     });
   }
 
+  const reqSearch = new URL(request.url).search;
   if (
     !parsedHost.custom &&
     pointer.primaryHost &&
@@ -982,18 +983,37 @@ export async function handleSiteRequest(
     return new Response(null, {
       status: 301,
       headers: {
-        Location: `https://${pointer.primaryHost}${reqPath}`,
+        Location: `https://${pointer.primaryHost}${reqPath}${reqSearch}`,
         "Cache-Control": "public, max-age=60",
         ...securityHeaders(false),
       },
     });
   }
 
-  const redirect = pointer.redirects?.find((r) => r.from === reqPath);
-  if (redirect && (/^\//.test(redirect.to) || /^https?:\/\//i.test(redirect.to))) {
-    const dest = redirect.to.startsWith("/")
-      ? new URL(redirect.to, request.url).toString()
-      : redirect.to;
+  const normalizeRedirectPath = (value: string): string => {
+    const clean = value.trim();
+    if (clean === "/") return "/";
+    return clean.replace(/\/+$/, "") || "/";
+  };
+  const normalizedReqPath = normalizeRedirectPath(reqPath);
+  const redirect = pointer.redirects?.find(
+    (r) => normalizeRedirectPath(r.from) === normalizedReqPath,
+  );
+  if (
+    redirect &&
+    ((redirect.to.startsWith("/") && !redirect.to.startsWith("//") && !redirect.to.startsWith("\\")) ||
+      /^https?:\/\//i.test(redirect.to))
+  ) {
+    let dest: string;
+    if (redirect.to.startsWith("/")) {
+      const targetUrl = new URL(redirect.to, request.url);
+      if (reqSearch && !redirect.to.includes("?")) {
+        targetUrl.search = reqSearch;
+      }
+      dest = targetUrl.toString();
+    } else {
+      dest = redirect.to;
+    }
     return new Response(null, {
       status: redirect.code || 301,
       headers: {

@@ -301,9 +301,31 @@ export async function publishProject(
     const wantedImages = usedImageIds(pages);
     const socialImg = typeof settings?.social_image_url === "string" ? settings.social_image_url.trim() : "";
     if (socialImg) wantedImages.add(socialImg);
-    const builtin = await builtinTemplateImages(pages);
+    const socialPathCandidates = new Set<string>();
+    if (socialImg) {
+      const noLead = socialImg.replace(/^\/+/, "");
+      socialPathCandidates.add(noLead);
+      socialPathCandidates.add(noLead.replace(/^(?:api\/)?media\//, ""));
+      try {
+        const pathname = new URL(socialImg).pathname.replace(/^\/+/, "");
+        socialPathCandidates.add(pathname);
+        socialPathCandidates.add(pathname.replace(/^(?:api\/)?media\//, ""));
+      } catch {
+        // Not a full URL
+      }
+    }
+    const builtin = await builtinTemplateImages(
+      pages,
+      socialImg ? [socialImg] : undefined,
+    );
     const usedMedia = [
-      ...media.filter((item) => wantedImages.has(item.id)),
+      ...media.filter(
+        (item) =>
+          wantedImages.has(item.id) ||
+          socialPathCandidates.has(item.path) ||
+          socialPathCandidates.has(`media/${item.path}`) ||
+          socialPathCandidates.has(`api/media/${item.path}`),
+      ),
       ...builtin.media,
     ];
     const imageBytes = new Map([

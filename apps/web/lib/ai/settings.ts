@@ -1,6 +1,13 @@
 import type { AiModel, SkillBlock } from "@get-on/ai";
 import { MODEL_SEEDS } from "@get-on/ai";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { EMPTY_DESIGN_PREFS, parseDesignPrefs, type DesignPrefs } from "./design-prefs";
+import {
+  DEFAULT_PROMPT_TUNING,
+  extractRawPromptTuning,
+  parsePromptTuning,
+  type PromptTuningConfig,
+} from "./prompt-tuning";
 
 type Admin = ReturnType<typeof createAdminClient>;
 
@@ -25,6 +32,8 @@ export type BrandContext = {
   businessFacts: Array<{ label: string; value: string }>;
   businessType: string | null;
   templateSlug: string | null;
+  designPrefs?: DesignPrefs;
+  promptTuning?: PromptTuningConfig;
 };
 
 export const DEFAULT_AI_SETTINGS: AiSettings = {
@@ -218,6 +227,8 @@ export async function loadBrandContext(
       businessFacts: [],
       businessType: null,
       templateSlug: null,
+      designPrefs: EMPTY_DESIGN_PREFS,
+      promptTuning: DEFAULT_PROMPT_TUNING,
     };
   }
 
@@ -225,7 +236,7 @@ export async function loadBrandContext(
     admin.from("projects").select("settings").eq("id", projectId).maybeSingle(),
     admin
       .from("project_settings")
-      .select("brand_voice, business_facts")
+      .select("brand_voice, business_facts, design_prefs")
       .eq("project_id", projectId)
       .maybeSingle(),
   ]);
@@ -234,10 +245,28 @@ export async function loadBrandContext(
     project?.settings && typeof project.settings === "object"
       ? (project.settings as Record<string, unknown>)
       : {};
-  const brandVoice =
+  const rawBrandVoice =
     settings?.brand_voice && typeof settings.brand_voice === "object"
       ? (settings.brand_voice as Record<string, unknown>)
       : {};
+  const { cleanBrandVoice, rawTuning } = extractRawPromptTuning(rawBrandVoice);
+  const designPrefs = parseDesignPrefs(settings?.design_prefs);
+  const originSlug =
+    projectSettings.templateOrigin &&
+    typeof projectSettings.templateOrigin === "object" &&
+    typeof (projectSettings.templateOrigin as Record<string, unknown>).slug === "string" &&
+    ((projectSettings.templateOrigin as Record<string, unknown>).slug as string).trim()
+      ? ((projectSettings.templateOrigin as Record<string, unknown>).slug as string).trim()
+      : null;
+  const templateSlug =
+    typeof projectSettings.templateSlug === "string" && projectSettings.templateSlug.trim()
+      ? projectSettings.templateSlug.trim()
+      : originSlug;
+  const promptTuning = parsePromptTuning(rawTuning, {
+    designPrefs,
+    templateSlug,
+  });
+
   const businessFacts = Array.isArray(settings?.business_facts)
     ? (settings.business_facts as Array<{ label?: unknown; value?: unknown }>)
         .filter((fact) => fact && typeof fact === "object")
@@ -249,16 +278,15 @@ export async function loadBrandContext(
     : [];
 
   return {
-    brandVoice,
+    brandVoice: cleanBrandVoice,
     businessFacts,
     businessType:
       typeof projectSettings.businessType === "string"
         ? projectSettings.businessType
         : null,
-    templateSlug:
-      typeof projectSettings.templateSlug === "string"
-        ? projectSettings.templateSlug
-        : null,
+    templateSlug,
+    designPrefs,
+    promptTuning,
   };
 }
 
