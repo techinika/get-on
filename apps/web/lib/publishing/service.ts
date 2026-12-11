@@ -551,6 +551,76 @@ export async function unpublishProject(ctx: PublishContext): Promise<void> {
   }).catch(() => undefined);
 }
 
+/** Best-effort unpublish for deleted websites so live hosts stop serving stale content. */
+export async function takeDeletedProjectOffline(
+  supabase: Supabase,
+  project: { id: string; subdomain?: string | null; primary_host?: string | null },
+): Promise<void> {
+  const config = readPublishConfig();
+  const store = createPublishStore(config);
+  const subdomain = typeof project.subdomain === "string" ? project.subdomain.trim() : "";
+  const freeHost = subdomain ? siteHostname(config, subdomain) : null;
+
+  try {
+    if (freeHost) {
+      const [{ data: live }, existingPointer] = await Promise.all([
+        supabase
+          .from("publishes")
+          .select("id")
+          .eq("project_id", project.id)
+          .eq("status", "live")
+          .maybeSingle(),
+        store.getPointer(freeHost).catch(() => null),
+      ]);
+      const publishId = live?.id
+        ? String(live.id)
+        : existingPointer?.publishId || "offline";
+      await store.writePointer(freeHost, {
+        siteId: project.id,
+        publishId,
+        state: "unpublished",
+        builtAt: new Date().toISOString(),
+      });
+    }
+  } catch (error) {
+    console.error("[publish] failed to unpublish deleted project free host", error);
+  }
+
+  try {
+    const hosts = new Set<string>();
+    if (typeof project.primary_host === "string" && project.primary_host.trim()) {
+      hosts.add(project.primary_host.trim().toLowerCase());
+    }
+    const { data: customHosts } = await supabase
+      .from("domain_hostnames")
+      .select("hostname")
+      .eq("project_id", project.id)
+      .in("status", ["active", "live"]);
+    for (const row of customHosts ?? []) {
+      const host = String(row.hostname ?? "").trim().toLowerCase();
+      if (host) hosts.add(host);
+    }
+    if (freeHost) hosts.delete(freeHost);
+    for (const host of hosts) {
+      await store.deleteHostPointer(host).catch((error) => {
+        console.error(`[publish] failed to remove host pointer for ${host}`, error);
+      });
+    }
+  } catch (error) {
+    console.error("[publish] failed to clear deleted project custom hosts", error);
+  }
+
+  try {
+    await supabase
+      .from("publishes")
+      .update({ status: "offline" })
+      .eq("project_id", project.id)
+      .eq("status", "live");
+  } catch (error) {
+    console.error("[publish] failed to mark deleted project publishes offline", error);
+  }
+}
+
 export type RestoreResult = { publishId: string; url: string };
 
 /** Flips the pointer back to an earlier successful version. */

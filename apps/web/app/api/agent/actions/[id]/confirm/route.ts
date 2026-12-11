@@ -5,6 +5,7 @@ import { executeSiteDraft } from "@/lib/agent/site-draft";
 import { createSiteFromBrief, type SiteBrief } from "@/lib/agent/site-generation";
 import { appendAgentMessage, finishOpenRunsForConversation } from "@/lib/agent/conversations";
 import { getAssistantFeature } from "@/lib/agent/settings";
+import { executePendingAgentTool } from "@/lib/agent/tools";
 import { friendlyError } from "@/lib/errors";
 
 export const runtime = "nodejs";
@@ -113,6 +114,59 @@ export async function POST(
         credits: result.credits,
         ai: result.ai,
         nextSteps: siteCreatedNextSteps(result.project.id),
+      },
+      { status: 200 },
+    );
+  }
+
+  if (
+    toolName === "delete_page" ||
+    toolName === "publish_site" ||
+    toolName === "unpublish_site" ||
+    toolName === "restore_version" ||
+    toolName === "send_reply" ||
+    toolName === "generate_page"
+  ) {
+    const result = await executePendingAgentTool(admin, actor, {
+      id: String(action.id),
+      conversation_id: String(action.conversation_id),
+      tool_name: toolName,
+      arguments: action.arguments,
+    });
+    if (!result.ok) {
+      await finishOpenRunsForConversation(admin, String(action.conversation_id), "failed", result.code);
+      return NextResponse.json(
+        { error: result.code, message: result.message },
+        { status: result.status ?? 409 },
+      );
+    }
+
+    await admin
+      .from("agent_pending_actions")
+      .update({ status: "executed", resolved_at: new Date().toISOString() })
+      .eq("id", id);
+
+    try {
+      await appendAgentMessage(admin, {
+        conversationId: String(action.conversation_id),
+        teamId: actor.teamId,
+        userId: null,
+        role: "assistant",
+        content: result.message,
+        credits: result.credits ?? 0,
+      });
+      await finishOpenRunsForConversation(admin, String(action.conversation_id), "succeeded");
+    } catch {
+      // Best effort to surface the result in the chat.
+    }
+
+    return NextResponse.json(
+      {
+        ok: true,
+        tool: toolName,
+        message: result.message,
+        data: result.data ?? null,
+        credits: result.credits ?? 0,
       },
       { status: 200 },
     );

@@ -57,10 +57,30 @@ export async function GET(request: Request) {
     } catch {
       return NextResponse.json({ error: "DOWNLOAD_NOT_FOUND" }, { status: 404 });
     }
-    await admin
-      .from("project_exports")
-      .update({ download_count: (row.download_count ?? 0) + 1 })
-      .eq("id", row.id);
+    let expectedCount = typeof row.download_count === "number" ? row.download_count : null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const nextCount = (expectedCount ?? 0) + 1;
+      const baseUpdate = admin
+        .from("project_exports")
+        .update({ download_count: nextCount })
+        .eq("id", row.id);
+      const conditioned =
+        expectedCount === null
+          ? baseUpdate.is("download_count", null)
+          : baseUpdate.eq("download_count", expectedCount);
+      const { data: updatedRow } = await conditioned
+        .select("download_count")
+        .maybeSingle();
+      if (updatedRow) break;
+
+      const { data: latest } = await admin
+        .from("project_exports")
+        .select("download_count")
+        .eq("id", row.id)
+        .maybeSingle();
+      if (!latest) break;
+      expectedCount = typeof latest.download_count === "number" ? latest.download_count : null;
+    }
     return new NextResponse(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, {
       headers: {
         "Content-Type": row.mime ?? "application/octet-stream",

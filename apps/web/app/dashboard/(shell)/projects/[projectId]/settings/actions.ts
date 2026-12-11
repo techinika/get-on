@@ -25,6 +25,7 @@ import {
   redirectsFromRows,
   type RedirectRow,
 } from "@/lib/publishing/live-pointer";
+import { takeDeletedProjectOffline } from "@/lib/publishing/service";
 
 export type ProjectSettingsResult =
   | { ok: true; message?: string }
@@ -996,6 +997,8 @@ export async function deleteProject(
     .eq("id", projectId)
     .eq("team_id", current.team.teamId);
   if (error) return { ok: false, error: "We could not delete that. Please try again." };
+
+  await takeDeletedProjectOffline(supabase, project);
 
   await createAdminClient()
     .from("ownership_transfers")

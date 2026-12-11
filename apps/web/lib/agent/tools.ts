@@ -3,7 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { normalizeAddress, validateAddress } from "@/lib/address";
 import { getCreateSiteDraftPreview, type CreateSiteDraftPreview } from "@/lib/agent/site-draft";
-import { getAgentActor } from "@/lib/agent/auth";
+import { getAgentActor, type AgentActor } from "@/lib/agent/auth";
 import { getAgentTeamResources, verifyAgentProject } from "@/lib/agent/conversations";
 import { getAssistantFeature } from "@/lib/agent/settings";
 import { type ToolContext, type ToolExecutor } from "@/lib/agent/loop";
@@ -146,6 +146,66 @@ function previewMessage(code: string): string {
         : "We could not prepare the website.";
     }
   }
+}
+
+async function queuePendingAgentAction<
+  TExtra extends Record<string, unknown> = Record<string, never>,
+>(
+  admin: ReturnType<typeof createAdminClient>,
+  actor: AgentActor,
+  ctx: ToolContext,
+  options: {
+    toolName: string;
+    args: Record<string, unknown>;
+    summary: string;
+    risk: "low" | "medium" | "high";
+    estimatedCredits?: number;
+    extraData?: TExtra;
+  },
+) {
+  const estimatedCredits = options.estimatedCredits ?? 0;
+  const expiresAt = new Date(Date.now() + EXPIRY_MS).toISOString();
+  const { data, error } = await admin
+    .from("agent_pending_actions")
+    .insert({
+      conversation_id: ctx.conversationId,
+      team_id: actor.teamId,
+      user_id: actor.userId,
+      tool_name: options.toolName,
+      arguments: options.args,
+      preview: { summary: options.summary },
+      risk: options.risk,
+      estimated_credits: estimatedCredits,
+      status: "pending",
+      expires_at: expiresAt,
+    })
+    .select("id")
+    .single();
+  if (error || !data) {
+    return {
+      ok: false as const,
+      code: "AGENT_ACTION_FAILED",
+      message: "We could not set up confirmation for that action.",
+    };
+  }
+  const actionId = String(data.id);
+  return {
+    ok: true as const,
+    data: {
+      actionId,
+      needsConfirmation: true,
+      estimatedCredits,
+      summary: options.summary,
+      ...(options.extraData ?? ({} as TExtra)),
+    },
+    confirmation: {
+      id: actionId,
+      tool: options.toolName,
+      summary: options.summary,
+      estimatedCredits,
+      expiresAt,
+    },
+  };
 }
 
 /* ---------------------------------------------------------------- */
@@ -541,10 +601,17 @@ export const getPage: ToolExecutor<z.infer<typeof getPageSchema>, { page: { id: 
     const supabase = await createClient();
     const { data: page } = await supabase
       .from("pages")
-      .select("id, title, path, blocks, seo_title, seo_description, revision")
+      .select("id, project_id, title, path, blocks, seo_title, seo_description, revision")
       .eq("id", fields.pageId)
       .maybeSingle();
-    if (!page) return { ok: false, code: "NOT_FOUND", message: "Page not found." };
+    const admin = createAdminClient();
+    if (
+      !page ||
+      !page.project_id ||
+      !(await verifyAgentProject(admin, actor.teamId, String(page.project_id)))
+    ) {
+      return { ok: false, code: "NOT_FOUND", message: "Page not found." };
+    }
     return {
       ok: true,
       data: {
@@ -595,7 +662,9 @@ export const getSiteSettings: ToolExecutor<
       .eq("user_id", actor.userId)
       .maybeSingle();
     const pid = conv?.project_id ?? null;
-    if (!pid) return { ok: true, data: null };
+    if (!pid || !(await verifyAgentProject(admin, actor.teamId, String(pid)))) {
+      return { ok: true, data: null };
+    }
     const [{ data: row }, { data: projectSettings }] = await Promise.all([
       admin
         .from("projects")
@@ -838,9 +907,34 @@ export const listContactMessages: ToolExecutor<z.infer<typeof listContactMessage
       return { ok: false, code: "FORBIDDEN", message: "Only editors, admins and the owner can read contact messages." };
     }
     const fields = input as { projectId?: string };
+    const admin = createAdminClient();
     const supabase = await createClient();
-    let query = supabase.from("contact_messages").select("id, name, email, message, status, created_at").order("created_at", { ascending: false }).limit(20);
-    if (fields.projectId) query = query.eq("project_id", fields.projectId);
+    let teamProjectIds: string[] | null = null;
+    if (fields.projectId) {
+      if (!(await verifyAgentProject(admin, actor.teamId, fields.projectId))) {
+        return { ok: false, code: "NOT_FOUND", message: "Website not found." };
+      }
+    } else {
+      const { data: teamProjects } = await admin
+        .from("projects")
+        .select("id")
+        .eq("team_id", actor.teamId)
+        .is("deleted_at", null);
+      teamProjectIds = (teamProjects ?? []).map((p) => String(p.id));
+      if (teamProjectIds.length === 0) {
+        return { ok: true, data: { messages: [] } };
+      }
+    }
+    let query = supabase
+      .from("contact_messages")
+      .select("id, name, email, message, status, created_at")
+      .order("created_at", { ascending: false })
+      .limit(20);
+    if (fields.projectId) {
+      query = query.eq("project_id", fields.projectId);
+    } else if (teamProjectIds) {
+      query = query.in("project_id", teamProjectIds);
+    }
     const { data } = await query;
     return {
       ok: true,
@@ -894,12 +988,19 @@ export const improveText: ToolExecutor<ImproveTextInput, { pageId: string; revis
     const fields = input as ImproveTextInput;
 
     const supabase = await createClient();
+    const admin = createAdminClient();
     const { data: page } = await supabase
       .from("pages")
       .select("id, project_id, blocks, revision")
       .eq("id", fields.pageId)
       .maybeSingle();
-    if (!page) return { ok: false, code: "NOT_FOUND", message: "Page not found." };
+    if (
+      !page ||
+      !page.project_id ||
+      !(await verifyAgentProject(admin, actor.teamId, String(page.project_id)))
+    ) {
+      return { ok: false, code: "NOT_FOUND", message: "Page not found." };
+    }
     if (page.revision !== fields.expectedRevision) {
       return {
         ok: false,
@@ -1009,7 +1110,6 @@ export const improveText: ToolExecutor<ImproveTextInput, { pageId: string; revis
         : { ...(page.blocks as Record<string, unknown>), blocks: nextBlocks };
     }
 
-    const admin = createAdminClient();
     const { data: newRevision, error } = await admin.rpc("save_page_content", {
       p_page_id: fields.pageId,
       p_content: nextContent,
@@ -1112,12 +1212,19 @@ export const updatePageBlocks: ToolExecutor<UpdatePageBlocksInput, { pageId: str
     }
 
     const supabase = await createClient();
+    const admin = createAdminClient();
     const { data: page } = await supabase
       .from("pages")
       .select("id, project_id, revision")
       .eq("id", fields.pageId)
       .maybeSingle();
-    if (!page) return { ok: false, code: "NOT_FOUND", message: "Page not found." };
+    if (
+      !page ||
+      !page.project_id ||
+      !(await verifyAgentProject(admin, actor.teamId, String(page.project_id)))
+    ) {
+      return { ok: false, code: "NOT_FOUND", message: "Page not found." };
+    }
     if (page.revision !== fields.expectedRevision) {
       return {
         ok: false,
@@ -1126,7 +1233,6 @@ export const updatePageBlocks: ToolExecutor<UpdatePageBlocksInput, { pageId: str
       };
     }
 
-    const admin = createAdminClient();
     const { data: newRevision, error } = await admin.rpc("save_page_content", {
       p_page_id: fields.pageId,
       p_content: fields.blocks,
@@ -1461,19 +1567,23 @@ export const setHomepage: ToolExecutor<SetHomepageInput, { projectId: string; pa
   },
 };
 
-export const deletePageSchema = z.object({
+    export const deletePageSchema = z.object({
   pageId: z.string().uuid(),
+  confirm: z.boolean().optional(),
 });
 
 export type DeletePageInput = z.infer<typeof deletePageSchema>;
 
-export const deletePage: ToolExecutor<DeletePageInput, { pageId: string }> = {
+export const deletePage: ToolExecutor<
+  DeletePageInput,
+  { actionId: string; needsConfirmation: boolean; estimatedCredits: number; summary: string; pageId: string }
+> = {
   name: "delete_page",
   description: "Delete a page. Cannot delete the homepage. Needs confirmation.",
   schema: deletePageSchema,
   jsonSchema: {
     type: "object",
-    properties: { pageId: JSON_SCHEMA_STRING },
+    properties: { pageId: JSON_SCHEMA_STRING, confirm: { type: "boolean" } },
     required: ["pageId"],
   },
   execute: async (input, ctx) => {
@@ -1484,38 +1594,30 @@ export const deletePage: ToolExecutor<DeletePageInput, { pageId: string }> = {
     }
     const fields = input as DeletePageInput;
 
+    const admin = createAdminClient();
     const supabase = await createClient();
     const { data: page } = await supabase
       .from("pages")
       .select("id, title, is_homepage, project_id")
       .eq("id", fields.pageId)
       .maybeSingle();
-    if (!page) return { ok: false, code: "NOT_FOUND", message: "Page not found." };
+    if (
+      !page ||
+      !page.project_id ||
+      !(await verifyAgentProject(admin, actor.teamId, String(page.project_id)))
+    ) {
+      return { ok: false, code: "NOT_FOUND", message: "Page not found." };
+    }
     if (page.is_homepage) return { ok: false, code: "PAGE_IS_HOMEPAGE", message: "The homepage cannot be deleted." };
 
-    const { error } = await supabase.from("pages").delete().eq("id", fields.pageId);
-    if (error) return { ok: false, code: "DELETE_FAILED", message: "We could not delete the page." };
-
-    await logActivity({
-      projectId: page.project_id,
-      actorUserId: actor.userId,
-      event: "agent.delete_page",
-      summary: "Assistant deleted a page",
-      meta: { pageId: fields.pageId },
+    return queuePendingAgentAction(admin, actor, ctx, {
+      toolName: "delete_page",
+      args: { pageId: fields.pageId },
+      summary: `delete the page “${page.title || "Untitled"}”`,
+      risk: "high",
+      estimatedCredits: 0,
+      extraData: { pageId: fields.pageId },
     });
-    await recordSecurityEvent({
-      userId: actor.userId,
-      teamId: actor.teamId,
-      category: "account",
-      event: "agent.delete_page",
-      severity: "notice",
-      summary: "Assistant deleted a page",
-      meta: { pageId: fields.pageId },
-      visibleToUser: true,
-    });
-    await broadcastRun(ctx, "page_deleted", { projectId: page.project_id, pageId: fields.pageId });
-
-    return { ok: true, data: { pageId: fields.pageId } };
   },
 };
 
@@ -1599,7 +1701,14 @@ export const updateSeo: ToolExecutor<
         .select("id, project_id, revision")
         .eq("id", fields.pageId)
         .maybeSingle();
-      if (!page) return { ok: false, code: "NOT_FOUND", message: "Page not found." };
+      if (
+        !page ||
+        !page.project_id ||
+        !(await verifyAgentProject(admin, actor.teamId, String(page.project_id))) ||
+        (fields.projectId && fields.projectId !== String(page.project_id))
+      ) {
+        return { ok: false, code: "NOT_FOUND", message: "Page not found." };
+      }
       resolvedProjectId = String(page.project_id);
       const currentRevision = Number(page.revision ?? 0);
       if (
@@ -1733,9 +1842,12 @@ export const enablePlugin: ToolExecutor<EnablePluginInput, { projectId: string; 
       };
     }
 
+    const admin = createAdminClient();
+    if (!(await verifyAgentProject(admin, actor.teamId, fields.projectId))) {
+      return { ok: false, code: "NOT_FOUND", message: "Website not found." };
+    }
     const supabase = await createClient();
     if (fields.pluginId === "subscribe") {
-      const admin = createAdminClient();
       const subRes = await activateSubscribePlugin(
         supabase,
         admin,
@@ -1782,7 +1894,10 @@ export const publishSiteSchema = z.object({
 
 export type PublishSiteInput = z.infer<typeof publishSiteSchema>;
 
-export const publishSite: ToolExecutor<PublishSiteInput, { projectId: string; url: string | null }> = {
+export const publishSite: ToolExecutor<
+  PublishSiteInput,
+  { actionId: string; needsConfirmation: boolean; estimatedCredits: number; summary: string; projectId: string }
+> = {
   name: "publish_site",
   description: "Publish the website so it is live on the web. Needs confirmation.",
   schema: publishSiteSchema,
@@ -1799,48 +1914,26 @@ export const publishSite: ToolExecutor<PublishSiteInput, { projectId: string; ur
     }
     const fields = input as PublishSiteInput;
 
+    const admin = createAdminClient();
+    if (!(await verifyAgentProject(admin, actor.teamId, fields.projectId))) {
+      return { ok: false, code: "NOT_FOUND", message: "Website not found." };
+    }
     const supabase = await createClient();
     const { data: project } = await supabase
       .from("projects")
-      .select("id, name, subdomain, primary_host, status")
+      .select("id, name")
       .eq("id", fields.projectId)
       .maybeSingle();
     if (!project) return { ok: false, code: "NOT_FOUND", message: "Website not found." };
 
-    try {
-      await publishProject({
-        supabase,
-        user: { id: actor.userId },
-        team: { teamId: actor.teamId, planId: actor.planId },
-        project: { id: project.id, name: project.name, subdomain: project.subdomain },
-      });
-    } catch (error) {
-      if (error instanceof PublishError) {
-        return { ok: false, code: error.code, message: error.code };
-      }
-      return { ok: false, code: "PUBLISH_FAILED", message: "We could not publish the website." };
-    }
-
-    await logActivity({
-      projectId: fields.projectId,
-      actorUserId: actor.userId,
-      event: "agent.publish_site",
-      summary: "Assistant published the website",
-      meta: { projectId: fields.projectId },
+    return queuePendingAgentAction(admin, actor, ctx, {
+      toolName: "publish_site",
+      args: { projectId: fields.projectId },
+      summary: `publish the website “${project.name}”`,
+      risk: "medium",
+      estimatedCredits: 0,
+      extraData: { projectId: fields.projectId },
     });
-    await recordSecurityEvent({
-      userId: actor.userId,
-      teamId: actor.teamId,
-      category: "account",
-      event: "agent.publish_site",
-      severity: "notice",
-      summary: "Assistant published a website",
-      meta: { projectId: fields.projectId },
-      visibleToUser: true,
-    });
-    await broadcastRun(ctx, "site_published", { projectId: fields.projectId });
-
-    return { ok: true, data: { projectId: fields.projectId, url: project.primary_host ?? null } };
   },
 };
 
@@ -1850,7 +1943,10 @@ export const unpublishSiteSchema = z.object({
 
 export type UnpublishSiteInput = z.infer<typeof unpublishSiteSchema>;
 
-export const unpublishSite: ToolExecutor<UnpublishSiteInput, { projectId: string }> = {
+export const unpublishSite: ToolExecutor<
+  UnpublishSiteInput,
+  { actionId: string; needsConfirmation: boolean; estimatedCredits: number; summary: string; projectId: string }
+> = {
   name: "unpublish_site",
   description: "Take the website offline without deleting it. Needs confirmation.",
   schema: unpublishSiteSchema,
@@ -1867,48 +1963,26 @@ export const unpublishSite: ToolExecutor<UnpublishSiteInput, { projectId: string
     }
     const fields = input as UnpublishSiteInput;
 
+    const admin = createAdminClient();
+    if (!(await verifyAgentProject(admin, actor.teamId, fields.projectId))) {
+      return { ok: false, code: "NOT_FOUND", message: "Website not found." };
+    }
     const supabase = await createClient();
     const { data: project } = await supabase
       .from("projects")
-      .select("id, name, subdomain")
+      .select("id, name")
       .eq("id", fields.projectId)
       .maybeSingle();
     if (!project) return { ok: false, code: "NOT_FOUND", message: "Website not found." };
 
-    try {
-      await unpublishProject({
-        supabase,
-        user: { id: actor.userId },
-        team: { teamId: actor.teamId, planId: actor.planId },
-        project: { id: project.id, name: project.name, subdomain: project.subdomain },
-      });
-    } catch (error) {
-      if (error instanceof PublishError) {
-        return { ok: false, code: error.code, message: error.code };
-      }
-      return { ok: false, code: "UNPUBLISH_FAILED", message: "We could not unpublish the website." };
-    }
-
-    await logActivity({
-      projectId: fields.projectId,
-      actorUserId: actor.userId,
-      event: "agent.unpublish_site",
-      summary: "Assistant unpublished the website",
-      meta: { projectId: fields.projectId },
+    return queuePendingAgentAction(admin, actor, ctx, {
+      toolName: "unpublish_site",
+      args: { projectId: fields.projectId },
+      summary: `take the website “${project.name}” offline`,
+      risk: "medium",
+      estimatedCredits: 0,
+      extraData: { projectId: fields.projectId },
     });
-    await recordSecurityEvent({
-      userId: actor.userId,
-      teamId: actor.teamId,
-      category: "account",
-      event: "agent.unpublish_site",
-      severity: "notice",
-      summary: "Assistant unpublished a website",
-      meta: { projectId: fields.projectId },
-      visibleToUser: true,
-    });
-    await broadcastRun(ctx, "site_unpublished", { projectId: fields.projectId });
-
-    return { ok: true, data: { projectId: fields.projectId } };
   },
 };
 
@@ -1918,7 +1992,10 @@ export const restoreVersionSchema = z.object({
 
 export type RestoreVersionInput = z.infer<typeof restoreVersionSchema>;
 
-export const restoreVersion: ToolExecutor<RestoreVersionInput, { pageId: string; revision: number }> = {
+export const restoreVersion: ToolExecutor<
+  RestoreVersionInput,
+  { actionId: string; needsConfirmation: boolean; estimatedCredits: number; summary: string; versionId: string; pageId: string }
+> = {
   name: "restore_version",
   description: "Restore a page or site to an earlier version. Needs confirmation.",
   schema: restoreVersionSchema,
@@ -1946,52 +2023,25 @@ export const restoreVersion: ToolExecutor<RestoreVersionInput, { pageId: string;
     }
     const { data: pageRow } = await admin
       .from("pages")
-      .select("id, project_id")
+      .select("id, title, project_id")
       .eq("id", versionRow.page_id)
       .maybeSingle();
-    if (!pageRow || !(await verifyAgentProject(admin, actor.teamId, String(pageRow.project_id)))) {
+    if (
+      !pageRow ||
+      !pageRow.project_id ||
+      !(await verifyAgentProject(admin, actor.teamId, String(pageRow.project_id)))
+    ) {
       return { ok: false, code: "NOT_FOUND", message: "That version could not be found." };
     }
 
-    const { data: newRevision, error } = await admin.rpc("restore_page_version", { p_version_id: fields.versionId });
-    if (error) {
-      const code = (error as { code?: string })?.code;
-      if (code === "VERSION_NOT_FOUND" || code === "PAGE_NOT_FOUND") {
-        return { ok: false, code: "NOT_FOUND", message: "That version could not be found." };
-      }
-      if (code === "NOT_AUTHORIZED") {
-        return { ok: false, code: "FORBIDDEN", message: "You are not authorized to restore that version." };
-      }
-      return { ok: false, code: "RESTORE_FAILED", message: "We could not restore that version." };
-    }
-
-    const resolvedPageId = String(pageRow.id);
-    const resolvedProjectId = String(pageRow.project_id);
-
-    await logActivity({
-      projectId: resolvedProjectId,
-      actorUserId: actor.userId,
-      event: "agent.restore_version",
-      summary: "Assistant restored a page version",
-      meta: { versionId: fields.versionId, pageId: resolvedPageId },
+    return queuePendingAgentAction(admin, actor, ctx, {
+      toolName: "restore_version",
+      args: { versionId: fields.versionId },
+      summary: `restore “${pageRow.title || "this page"}” to an earlier version`,
+      risk: "medium",
+      estimatedCredits: 0,
+      extraData: { versionId: fields.versionId, pageId: String(pageRow.id) },
     });
-    await recordSecurityEvent({
-      userId: actor.userId,
-      teamId: actor.teamId,
-      category: "account",
-      event: "agent.restore_version",
-      severity: "notice",
-      summary: "Assistant restored a page version",
-      meta: { versionId: fields.versionId, pageId: resolvedPageId },
-      visibleToUser: true,
-    });
-    await broadcastRun(ctx, "version_restored", {
-      versionId: fields.versionId,
-      pageId: resolvedPageId,
-      revision: Number(newRevision),
-    });
-
-    return { ok: true, data: { pageId: resolvedPageId, revision: Number(newRevision) } };
   },
 };
 
@@ -2018,6 +2068,20 @@ export const draftReply: ToolExecutor<DraftReplyInput, { messageId: string; draf
       return { ok: false, code: "FORBIDDEN", message: "Only editors, admins and the owner can reply to messages." };
     }
     const fields = input as DraftReplyInput;
+    const admin = createAdminClient();
+    const supabase = await createClient();
+    const { data: message } = await supabase
+      .from("contact_messages")
+      .select("id, project_id")
+      .eq("id", fields.messageId)
+      .maybeSingle();
+    if (
+      !message ||
+      !message.project_id ||
+      !(await verifyAgentProject(admin, actor.teamId, String(message.project_id)))
+    ) {
+      return { ok: false, code: "NOT_FOUND", message: "Message not found." };
+    }
     return { ok: true, data: { messageId: fields.messageId, draftText: fields.draftText } };
   },
 };
@@ -2029,7 +2093,10 @@ export const sendReplySchema = z.object({
 
 export type SendReplyInput = z.infer<typeof sendReplySchema>;
 
-export const sendReply: ToolExecutor<SendReplyInput, { messageId: string; sent: boolean }> = {
+export const sendReply: ToolExecutor<
+  SendReplyInput,
+  { actionId: string; needsConfirmation: boolean; estimatedCredits: number; summary: string; messageId: string }
+> = {
   name: "send_reply",
   description: "Send a reply to a contact message by email. Needs confirmation.",
   schema: sendReplySchema,
@@ -2050,10 +2117,14 @@ export const sendReply: ToolExecutor<SendReplyInput, { messageId: string; sent: 
     const supabase = await createClient();
     const { data: message } = await supabase
       .from("contact_messages")
-      .select("id, project_id, status, replied, email, name")
+      .select("id, project_id, replied, email")
       .eq("id", fields.messageId)
       .maybeSingle();
-    if (!message || !(await verifyAgentProject(admin, actor.teamId, String(message.project_id)))) {
+    if (
+      !message ||
+      !message.project_id ||
+      !(await verifyAgentProject(admin, actor.teamId, String(message.project_id)))
+    ) {
       return { ok: false, code: "NOT_FOUND", message: "Message not found." };
     }
     if (message.replied) return { ok: false, code: "ALREADY_SENT", message: "This message has already been replied to." };
@@ -2063,60 +2134,14 @@ export const sendReply: ToolExecutor<SendReplyInput, { messageId: string; sent: 
       return { ok: false, code: "NO_RECIPIENT", message: "This message does not have a reply email address." };
     }
 
-    const { data: project } = await admin
-      .from("projects")
-      .select("name")
-      .eq("id", message.project_id)
-      .maybeSingle();
-    const siteName =
-      typeof project?.name === "string" && project.name.trim()
-        ? project.name.trim()
-        : "our team";
-    const textBody = fields.draftText.trim();
-    const escapeHtml = (value: string) =>
-      value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char] as string));
-    const htmlBody = `<div style="font-family:system-ui,-apple-system,sans-serif;line-height:1.5;color:#111"><p>${escapeHtml(textBody).replace(/\n/g, "<br />")}</p></div>`;
-
-    const sent = await sendEmail({
-      to: recipientEmail,
-      subject: `Re: Your message to ${siteName}`,
-      text: textBody,
-      html: htmlBody,
-      kind: "contact_notification",
-      stream: "transactional",
-      relatedType: "contact_message",
-      relatedId: String(message.id),
+    return queuePendingAgentAction(admin, actor, ctx, {
+      toolName: "send_reply",
+      args: { messageId: fields.messageId, draftText: fields.draftText },
+      summary: `send an email reply to ${recipientEmail}`,
+      risk: "high",
+      estimatedCredits: 0,
+      extraData: { messageId: fields.messageId },
     });
-    if (sent.status === "failed" || sent.status === "suppressed") {
-      return {
-        ok: false,
-        code: sent.status === "suppressed" ? "EMAIL_SUPPRESSED" : "SEND_FAILED",
-        message:
-          sent.status === "suppressed"
-            ? "That email address cannot receive replies."
-            : "We could not send the reply.",
-      };
-    }
-
-    const { error } = await supabase
-      .from("contact_messages")
-      .update({ status: "read", replied: true })
-      .eq("id", fields.messageId);
-    if (error) return { ok: false, code: "SEND_FAILED", message: "We could not update the message status after sending." };
-
-    await recordSecurityEvent({
-      userId: actor.userId,
-      teamId: actor.teamId,
-      category: "email",
-      event: "agent.send_reply",
-      severity: "notice",
-      summary: "Assistant sent a contact message reply",
-      meta: { messageId: fields.messageId, emailStatus: sent.status },
-      visibleToUser: true,
-    });
-    await broadcastRun(ctx, "reply_sent", { messageId: fields.messageId });
-
-    return { ok: true, data: { messageId: fields.messageId, sent: true } };
   },
 };
 
@@ -2128,9 +2153,12 @@ export const generatePageSchema = z.object({
 
 export type GeneratePageInput = z.infer<typeof generatePageSchema>;
 
-export const generatePage: ToolExecutor<GeneratePageInput, { page: { id: string; title: string; path: string; blocks: unknown } } | { needsConfirmation: boolean; estimatedCredits: number }> = {
+export const generatePage: ToolExecutor<
+  GeneratePageInput,
+  { actionId: string; needsConfirmation: boolean; estimatedCredits: number; summary: string; projectId: string }
+> = {
   name: "generate_page",
-  description: "Create one page from a description. Confirmation required when over the credit threshold.",
+  description: "Create one page from a description. Needs confirmation.",
   schema: generatePageSchema,
   jsonSchema: {
     type: "object",
@@ -2157,119 +2185,594 @@ export const generatePage: ToolExecutor<GeneratePageInput, { page: { id: string;
     const plan = planLimits(actor.planId);
     const { data: existingPages } = await supabase
       .from("pages")
-      .select("id, path, position")
+      .select("id")
       .eq("project_id", fields.projectId);
     if (plan.maxPagesPerSite !== null && (existingPages?.length ?? 0) >= plan.maxPagesPerSite) {
       return { ok: false, code: "LIMIT_PAGES_REACHED", message: "You have reached your plan's page limit." };
     }
 
-    const result = await runTask("page.generate", {
-      teamId: actor.teamId,
-      userId: actor.userId,
-      projectId: fields.projectId,
-      userInput: fields.brief,
-    });
-    if (!result.ok) {
-      return { ok: false, code: result.code, message: result.message };
-    }
-
-    const generatedBlocks = Array.isArray(result.data)
-      ? (result.data as Block[])
-      : null;
-    if (!generatedBlocks || generatedBlocks.length === 0) {
-      return { ok: false, code: "AI_BAD_RESULT", message: "The assistant could not generate a page." };
-    }
-
-    const heroBlock = generatedBlocks.find((b) => b.type === "hero") ?? generatedBlocks[0];
-    const heroProps = heroBlock?.props ?? {};
-    const inferredTitle =
-      typeof heroProps.eyebrow === "string" && heroProps.eyebrow.trim()
-        ? heroProps.eyebrow.trim()
-        : typeof heroProps.heading === "string" && heroProps.heading.trim()
-          ? heroProps.heading.trim().slice(0, 60)
-          : fields.brief.trim().split(/[.!?\n]/)[0]?.trim().slice(0, 60) || "New Page";
-    const resolvedTitle = (fields.title?.trim() || inferredTitle).slice(0, 120);
-    const inferredSeoDesc =
-      typeof heroProps.subheading === "string" && heroProps.subheading.trim()
-        ? heroProps.subheading.trim().slice(0, 160)
-        : typeof heroProps.text === "string" && heroProps.text.trim()
-          ? heroProps.text.trim().slice(0, 160)
-          : fields.brief.trim().slice(0, 160);
-
-    const baseSlug =
-      "/" +
-      (resolvedTitle
-        .trim()
-        .toLowerCase()
-        .replace(/\s+/g, "-")
-        .replace(/[^a-z0-9-]/g, "-")
-        .replace(/-+/g, "-")
-        .replace(/^-|-$/g, "") || "new-page");
-    const takenPaths = new Set((existingPages ?? []).map((p) => String(p.path)));
-    let path = baseSlug;
-    let suffix = 2;
-    while (takenPaths.has(path)) {
-      path = `${baseSlug}-${suffix}`;
-      suffix += 1;
-    }
-    const maxPosition = (existingPages ?? []).reduce(
-      (max, p) => Math.max(max, typeof p.position === "number" ? p.position : -1),
-      -1,
-    );
-
-    const v5Content = pageFromBlocks(generatedBlocks);
-    const { data: createdPage, error } = await supabase
-      .from("pages")
-      .insert({
-        project_id: fields.projectId,
-        title: resolvedTitle,
-        path,
-        position: maxPosition + 1,
-        is_homepage: false,
-        blocks: v5Content,
-        seo_title: resolvedTitle.slice(0, 60),
-        seo_description: inferredSeoDesc || null,
-        updated_by: actor.userId,
-      })
-      .select("id, title, path, blocks")
-      .single();
-    if (error || !createdPage) {
-      const dbCode = extractQuotaErrorCode(error, "PAGE_PATH_TAKEN") ?? "CREATE_FAILED";
-      return { ok: false, code: dbCode, message: friendlyError(dbCode) };
-    }
-
-    await logActivity({
-      projectId: fields.projectId,
-      actorUserId: actor.userId,
-      event: "agent.create_page",
-      summary: "Assistant generated a page",
-      meta: { pageId: createdPage.id },
-    });
-    await recordSecurityEvent({
-      userId: actor.userId,
-      teamId: actor.teamId,
-      category: "account",
-      event: "agent.create_page",
-      severity: "info",
-      summary: "Assistant generated a page",
-      meta: { pageId: createdPage.id },
-      visibleToUser: true,
-    });
-    await broadcastRun(ctx, "page_created", { projectId: fields.projectId, pageId: createdPage.id });
-
-    return {
-      ok: true,
-      data: {
-        page: {
-          id: String(createdPage.id),
-          title: String(createdPage.title),
-          path: String(createdPage.path),
-          blocks: createdPage.blocks,
-        },
+    const label = fields.title?.trim() || "new AI page";
+    return queuePendingAgentAction(admin, actor, ctx, {
+      toolName: "generate_page",
+      args: {
+        projectId: fields.projectId,
+        brief: fields.brief,
+        ...(fields.title?.trim() ? { title: fields.title.trim() } : {}),
       },
-    };
+      summary: `generate the page “${label}”`,
+      risk: "medium",
+      estimatedCredits: AI_TASKS["page.generate"].capCredits,
+      extraData: { projectId: fields.projectId },
+    });
   },
 };
+
+export type PendingToolExecutionResult =
+  | { ok: true; message: string; credits?: number; data?: unknown }
+  | { ok: false; code: string; message: string; status?: number };
+
+export async function executePendingAgentTool(
+  admin: ReturnType<typeof createAdminClient>,
+  actor: AgentActor,
+  action: {
+    id: string;
+    conversation_id: string;
+    tool_name: string;
+    arguments: unknown;
+  },
+): Promise<PendingToolExecutionResult> {
+  const args =
+    action.arguments && typeof action.arguments === "object"
+      ? (action.arguments as Record<string, unknown>)
+      : {};
+  const ctx: ToolContext = {
+    admin,
+    teamId: actor.teamId,
+    userId: actor.userId,
+    conversationId: String(action.conversation_id),
+    actorUserId: actor.userId,
+  };
+  const supabase = await createClient();
+
+  switch (action.tool_name) {
+    case "delete_page": {
+      if (!requireAdminOrOwner(actor.role)) {
+        return {
+          ok: false,
+          code: "FORBIDDEN",
+          message: "Only the owner or admin can delete pages.",
+          status: 403,
+        };
+      }
+      const parsed = deletePageSchema.safeParse(args);
+      if (!parsed.success) {
+        return { ok: false, code: "INVALID_ARGS", message: "Invalid page details.", status: 400 };
+      }
+      const { data: page } = await supabase
+        .from("pages")
+        .select("id, title, is_homepage, project_id")
+        .eq("id", parsed.data.pageId)
+        .maybeSingle();
+      if (
+        !page ||
+        !page.project_id ||
+        !(await verifyAgentProject(admin, actor.teamId, String(page.project_id)))
+      ) {
+        return { ok: false, code: "NOT_FOUND", message: "Page not found.", status: 404 };
+      }
+      if (page.is_homepage) {
+        return {
+          ok: false,
+          code: "PAGE_IS_HOMEPAGE",
+          message: "The homepage cannot be deleted.",
+          status: 409,
+        };
+      }
+      const { error } = await supabase.from("pages").delete().eq("id", parsed.data.pageId);
+      if (error) {
+        return { ok: false, code: "DELETE_FAILED", message: "We could not delete the page.", status: 500 };
+      }
+      await logActivity({
+        projectId: String(page.project_id),
+        actorUserId: actor.userId,
+        event: "agent.delete_page",
+        summary: "Assistant deleted a page",
+        meta: { pageId: parsed.data.pageId },
+      });
+      await recordSecurityEvent({
+        userId: actor.userId,
+        teamId: actor.teamId,
+        category: "account",
+        event: "agent.delete_page",
+        severity: "notice",
+        summary: "Assistant deleted a page",
+        meta: { pageId: parsed.data.pageId },
+        visibleToUser: true,
+      });
+      await broadcastRun(ctx, "page_deleted", {
+        projectId: String(page.project_id),
+        pageId: parsed.data.pageId,
+      });
+      return {
+        ok: true,
+        message: `Deleted the page “${page.title || "Untitled"}”.`,
+        credits: 0,
+        data: { pageId: parsed.data.pageId },
+      };
+    }
+
+    case "publish_site": {
+      if (!requireAdminOrOwner(actor.role)) {
+        return {
+          ok: false,
+          code: "FORBIDDEN",
+          message: "Only the owner or admin can publish websites.",
+          status: 403,
+        };
+      }
+      const parsed = publishSiteSchema.safeParse(args);
+      if (!parsed.success) {
+        return { ok: false, code: "INVALID_ARGS", message: "Invalid website details.", status: 400 };
+      }
+      if (!(await verifyAgentProject(admin, actor.teamId, parsed.data.projectId))) {
+        return { ok: false, code: "NOT_FOUND", message: "Website not found.", status: 404 };
+      }
+      const { data: project } = await supabase
+        .from("projects")
+        .select("id, name, subdomain, primary_host")
+        .eq("id", parsed.data.projectId)
+        .maybeSingle();
+      if (!project) {
+        return { ok: false, code: "NOT_FOUND", message: "Website not found.", status: 404 };
+      }
+      try {
+        await publishProject({
+          supabase,
+          user: { id: actor.userId },
+          team: { teamId: actor.teamId, planId: actor.planId },
+          project: { id: project.id, name: project.name, subdomain: project.subdomain },
+        });
+      } catch (error) {
+        if (error instanceof PublishError) {
+          return { ok: false, code: error.code, message: friendlyError(error.code), status: 409 };
+        }
+        return { ok: false, code: "PUBLISH_FAILED", message: "We could not publish the website.", status: 500 };
+      }
+      await logActivity({
+        projectId: parsed.data.projectId,
+        actorUserId: actor.userId,
+        event: "agent.publish_site",
+        summary: "Assistant published the website",
+        meta: { projectId: parsed.data.projectId },
+      });
+      await recordSecurityEvent({
+        userId: actor.userId,
+        teamId: actor.teamId,
+        category: "account",
+        event: "agent.publish_site",
+        severity: "notice",
+        summary: "Assistant published a website",
+        meta: { projectId: parsed.data.projectId },
+        visibleToUser: true,
+      });
+      await broadcastRun(ctx, "site_published", { projectId: parsed.data.projectId });
+      return {
+        ok: true,
+        message: `Published “${project.name}”.`,
+        credits: 0,
+        data: { projectId: parsed.data.projectId, url: project.primary_host ?? null },
+      };
+    }
+
+    case "unpublish_site": {
+      if (!requireAdminOrOwner(actor.role)) {
+        return {
+          ok: false,
+          code: "FORBIDDEN",
+          message: "Only the owner or admin can unpublish websites.",
+          status: 403,
+        };
+      }
+      const parsed = unpublishSiteSchema.safeParse(args);
+      if (!parsed.success) {
+        return { ok: false, code: "INVALID_ARGS", message: "Invalid website details.", status: 400 };
+      }
+      if (!(await verifyAgentProject(admin, actor.teamId, parsed.data.projectId))) {
+        return { ok: false, code: "NOT_FOUND", message: "Website not found.", status: 404 };
+      }
+      const { data: project } = await supabase
+        .from("projects")
+        .select("id, name, subdomain")
+        .eq("id", parsed.data.projectId)
+        .maybeSingle();
+      if (!project) {
+        return { ok: false, code: "NOT_FOUND", message: "Website not found.", status: 404 };
+      }
+      try {
+        await unpublishProject({
+          supabase,
+          user: { id: actor.userId },
+          team: { teamId: actor.teamId, planId: actor.planId },
+          project: { id: project.id, name: project.name, subdomain: project.subdomain },
+        });
+      } catch (error) {
+        if (error instanceof PublishError) {
+          return { ok: false, code: error.code, message: friendlyError(error.code), status: 409 };
+        }
+        return { ok: false, code: "UNPUBLISH_FAILED", message: "We could not unpublish the website.", status: 500 };
+      }
+      await logActivity({
+        projectId: parsed.data.projectId,
+        actorUserId: actor.userId,
+        event: "agent.unpublish_site",
+        summary: "Assistant unpublished the website",
+        meta: { projectId: parsed.data.projectId },
+      });
+      await recordSecurityEvent({
+        userId: actor.userId,
+        teamId: actor.teamId,
+        category: "account",
+        event: "agent.unpublish_site",
+        severity: "notice",
+        summary: "Assistant unpublished a website",
+        meta: { projectId: parsed.data.projectId },
+        visibleToUser: true,
+      });
+      await broadcastRun(ctx, "site_unpublished", { projectId: parsed.data.projectId });
+      return {
+        ok: true,
+        message: `Took “${project.name}” offline.`,
+        credits: 0,
+        data: { projectId: parsed.data.projectId },
+      };
+    }
+
+    case "restore_version": {
+      if (!can(actor.role, "page.edit")) {
+        return {
+          ok: false,
+          code: "FORBIDDEN",
+          message: "Only editors, admins and the owner can restore versions.",
+          status: 403,
+        };
+      }
+      const parsed = restoreVersionSchema.safeParse(args);
+      if (!parsed.success) {
+        return { ok: false, code: "INVALID_ARGS", message: "Invalid version details.", status: 400 };
+      }
+      const { data: versionRow } = await admin
+        .from("page_versions")
+        .select("id, page_id")
+        .eq("id", parsed.data.versionId)
+        .maybeSingle();
+      if (!versionRow) {
+        return { ok: false, code: "NOT_FOUND", message: "That version could not be found.", status: 404 };
+      }
+      const { data: pageRow } = await admin
+        .from("pages")
+        .select("id, project_id")
+        .eq("id", versionRow.page_id)
+        .maybeSingle();
+      if (
+        !pageRow ||
+        !pageRow.project_id ||
+        !(await verifyAgentProject(admin, actor.teamId, String(pageRow.project_id)))
+      ) {
+        return { ok: false, code: "NOT_FOUND", message: "That version could not be found.", status: 404 };
+      }
+      const { data: newRevision, error } = await admin.rpc("restore_page_version", {
+        p_version_id: parsed.data.versionId,
+      });
+      if (error) {
+        const code = (error as { code?: string })?.code;
+        if (code === "VERSION_NOT_FOUND" || code === "PAGE_NOT_FOUND") {
+          return { ok: false, code: "NOT_FOUND", message: "That version could not be found.", status: 404 };
+        }
+        if (code === "NOT_AUTHORIZED") {
+          return {
+            ok: false,
+            code: "FORBIDDEN",
+            message: "You are not authorized to restore that version.",
+            status: 403,
+          };
+        }
+        return { ok: false, code: "RESTORE_FAILED", message: "We could not restore that version.", status: 500 };
+      }
+      const resolvedPageId = String(pageRow.id);
+      const resolvedProjectId = String(pageRow.project_id);
+      await logActivity({
+        projectId: resolvedProjectId,
+        actorUserId: actor.userId,
+        event: "agent.restore_version",
+        summary: "Assistant restored a page version",
+        meta: { versionId: parsed.data.versionId, pageId: resolvedPageId },
+      });
+      await recordSecurityEvent({
+        userId: actor.userId,
+        teamId: actor.teamId,
+        category: "account",
+        event: "agent.restore_version",
+        severity: "notice",
+        summary: "Assistant restored a page version",
+        meta: { versionId: parsed.data.versionId, pageId: resolvedPageId },
+        visibleToUser: true,
+      });
+      await broadcastRun(ctx, "version_restored", {
+        versionId: parsed.data.versionId,
+        pageId: resolvedPageId,
+        revision: Number(newRevision),
+      });
+      return {
+        ok: true,
+        message: "Restored the page to the selected version.",
+        credits: 0,
+        data: { pageId: resolvedPageId, revision: Number(newRevision) },
+      };
+    }
+
+    case "send_reply": {
+      if (!can(actor.role, "messages.read")) {
+        return {
+          ok: false,
+          code: "FORBIDDEN",
+          message: "Only editors, admins and the owner can send replies.",
+          status: 403,
+        };
+      }
+      const parsed = sendReplySchema.safeParse(args);
+      if (!parsed.success) {
+        return { ok: false, code: "INVALID_ARGS", message: "Invalid reply details.", status: 400 };
+      }
+      const { data: message } = await supabase
+        .from("contact_messages")
+        .select("id, project_id, status, replied, email, name")
+        .eq("id", parsed.data.messageId)
+        .maybeSingle();
+      if (
+        !message ||
+        !message.project_id ||
+        !(await verifyAgentProject(admin, actor.teamId, String(message.project_id)))
+      ) {
+        return { ok: false, code: "NOT_FOUND", message: "Message not found.", status: 404 };
+      }
+      if (message.replied) {
+        return {
+          ok: false,
+          code: "ALREADY_SENT",
+          message: "This message has already been replied to.",
+          status: 409,
+        };
+      }
+      const recipientEmail = typeof message.email === "string" ? message.email.trim() : "";
+      if (!recipientEmail) {
+        return {
+          ok: false,
+          code: "NO_RECIPIENT",
+          message: "This message does not have a reply email address.",
+          status: 409,
+        };
+      }
+      const { data: project } = await admin
+        .from("projects")
+        .select("name")
+        .eq("id", message.project_id)
+        .maybeSingle();
+      const siteName =
+        typeof project?.name === "string" && project.name.trim()
+          ? project.name.trim()
+          : "our team";
+      const textBody = parsed.data.draftText.trim();
+      const escapeHtml = (value: string) =>
+        value.replace(
+          /[&<>"']/g,
+          (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char] as string),
+        );
+      const htmlBody = `<div style="font-family:system-ui,-apple-system,sans-serif;line-height:1.5;color:#111"><p>${escapeHtml(textBody).replace(/\n/g, "<br />")}</p></div>`;
+
+      const sent = await sendEmail({
+        to: recipientEmail,
+        subject: `Re: Your message to ${siteName}`,
+        text: textBody,
+        html: htmlBody,
+        kind: "contact_notification",
+        stream: "transactional",
+        relatedType: "contact_message",
+        relatedId: String(message.id),
+      });
+      if (sent.status === "failed" || sent.status === "suppressed") {
+        return {
+          ok: false,
+          code: sent.status === "suppressed" ? "EMAIL_SUPPRESSED" : "SEND_FAILED",
+          message:
+            sent.status === "suppressed"
+              ? "That email address cannot receive replies."
+              : "We could not send the reply.",
+          status: 409,
+        };
+      }
+      const { error } = await supabase
+        .from("contact_messages")
+        .update({ status: "read", replied: true })
+        .eq("id", parsed.data.messageId);
+      if (error) {
+        return {
+          ok: false,
+          code: "SEND_FAILED",
+          message: "We could not update the message status after sending.",
+          status: 500,
+        };
+      }
+      await recordSecurityEvent({
+        userId: actor.userId,
+        teamId: actor.teamId,
+        category: "email",
+        event: "agent.send_reply",
+        severity: "notice",
+        summary: "Assistant sent a contact message reply",
+        meta: { messageId: parsed.data.messageId, emailStatus: sent.status },
+        visibleToUser: true,
+      });
+      await broadcastRun(ctx, "reply_sent", { messageId: parsed.data.messageId });
+      return {
+        ok: true,
+        message: `Sent your reply to ${recipientEmail}.`,
+        credits: 0,
+        data: { messageId: parsed.data.messageId, sent: true },
+      };
+    }
+
+    case "generate_page": {
+      if (!can(actor.role, "page.edit")) {
+        return {
+          ok: false,
+          code: "FORBIDDEN",
+          message: "Only editors, admins and the owner can create pages.",
+          status: 403,
+        };
+      }
+      const parsed = generatePageSchema.safeParse(args);
+      if (!parsed.success) {
+        return { ok: false, code: "INVALID_ARGS", message: "Invalid page request.", status: 400 };
+      }
+      const fields = parsed.data;
+      if (!(await verifyAgentProject(admin, actor.teamId, fields.projectId))) {
+        return { ok: false, code: "NOT_FOUND", message: "Website not found.", status: 404 };
+      }
+      const plan = planLimits(actor.planId);
+      const { data: existingPages } = await supabase
+        .from("pages")
+        .select("id, path, position")
+        .eq("project_id", fields.projectId);
+      if (plan.maxPagesPerSite !== null && (existingPages?.length ?? 0) >= plan.maxPagesPerSite) {
+        return {
+          ok: false,
+          code: "LIMIT_PAGES_REACHED",
+          message: "You have reached your plan's page limit.",
+          status: 409,
+        };
+      }
+      const result = await runTask("page.generate", {
+        teamId: actor.teamId,
+        userId: actor.userId,
+        projectId: fields.projectId,
+        userInput: fields.brief,
+      });
+      if (!result.ok) {
+        return { ok: false, code: result.code, message: result.message, status: 409 };
+      }
+      const generatedBlocks = Array.isArray(result.data) ? (result.data as Block[]) : null;
+      if (!generatedBlocks || generatedBlocks.length === 0) {
+        return {
+          ok: false,
+          code: "AI_BAD_RESULT",
+          message: "The assistant could not generate a page.",
+          status: 409,
+        };
+      }
+      const heroBlock = generatedBlocks.find((b) => b.type === "hero") ?? generatedBlocks[0];
+      const heroProps = heroBlock?.props ?? {};
+      const inferredTitle =
+        typeof heroProps.eyebrow === "string" && heroProps.eyebrow.trim()
+          ? heroProps.eyebrow.trim()
+          : typeof heroProps.heading === "string" && heroProps.heading.trim()
+            ? heroProps.heading.trim().slice(0, 60)
+            : fields.brief.trim().split(/[.!?\n]/)[0]?.trim().slice(0, 60) || "New Page";
+      const resolvedTitle = (fields.title?.trim() || inferredTitle).slice(0, 120);
+      const inferredSeoDesc =
+        typeof heroProps.subheading === "string" && heroProps.subheading.trim()
+          ? heroProps.subheading.trim().slice(0, 160)
+          : typeof heroProps.text === "string" && heroProps.text.trim()
+            ? heroProps.text.trim().slice(0, 160)
+            : fields.brief.trim().slice(0, 160);
+
+      const baseSlug =
+        "/" +
+        (resolvedTitle
+          .trim()
+          .toLowerCase()
+          .replace(/\s+/g, "-")
+          .replace(/[^a-z0-9-]/g, "-")
+          .replace(/-+/g, "-")
+          .replace(/^-|-$/g, "") || "new-page");
+      const takenPaths = new Set((existingPages ?? []).map((p) => String(p.path)));
+      let path = baseSlug;
+      let suffix = 2;
+      while (takenPaths.has(path)) {
+        path = `${baseSlug}-${suffix}`;
+        suffix += 1;
+      }
+      const maxPosition = (existingPages ?? []).reduce(
+        (max, p) => Math.max(max, typeof p.position === "number" ? p.position : -1),
+        -1,
+      );
+
+      const v5Content = pageFromBlocks(generatedBlocks);
+      const { data: createdPage, error } = await supabase
+        .from("pages")
+        .insert({
+          project_id: fields.projectId,
+          title: resolvedTitle,
+          path,
+          position: maxPosition + 1,
+          is_homepage: false,
+          blocks: v5Content,
+          seo_title: resolvedTitle.slice(0, 60),
+          seo_description: inferredSeoDesc || null,
+          updated_by: actor.userId,
+        })
+        .select("id, title, path, blocks")
+        .single();
+      if (error || !createdPage) {
+        const dbCode = extractQuotaErrorCode(error, "PAGE_PATH_TAKEN") ?? "CREATE_FAILED";
+        return { ok: false, code: dbCode, message: friendlyError(dbCode), status: 409 };
+      }
+
+      await logActivity({
+        projectId: fields.projectId,
+        actorUserId: actor.userId,
+        event: "agent.create_page",
+        summary: "Assistant generated a page",
+        meta: { pageId: createdPage.id },
+      });
+      await recordSecurityEvent({
+        userId: actor.userId,
+        teamId: actor.teamId,
+        category: "account",
+        event: "agent.create_page",
+        severity: "info",
+        summary: "Assistant generated a page",
+        meta: { pageId: createdPage.id },
+        visibleToUser: true,
+      });
+      await broadcastRun(ctx, "page_created", {
+        projectId: fields.projectId,
+        pageId: createdPage.id,
+      });
+
+      return {
+        ok: true,
+        message: `Created the page “${createdPage.title}” at ${createdPage.path}.`,
+        credits: result.credits,
+        data: {
+          page: {
+            id: String(createdPage.id),
+            title: String(createdPage.title),
+            path: String(createdPage.path),
+            blocks: createdPage.blocks,
+          },
+        },
+      };
+    }
+
+    default:
+      return {
+        ok: false,
+        code: "AGENT_ACTION_UNSUPPORTED",
+        message: "This action is not supported.",
+        status: 409,
+      };
+  }
+}
 
 /* ---------------------------------------------------------------- */
 /* Tool registry                                                    */

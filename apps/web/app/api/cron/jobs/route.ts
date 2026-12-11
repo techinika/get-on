@@ -32,7 +32,11 @@ function authorized(request: Request): boolean {
   return timingSafeEqual(expectedBuf, actualBuf);
 }
 
-async function readRequestedJobs(request: Request): Promise<string[] | null> {
+type RequestedJobsResult =
+  | { ok: true; jobs: string[] | null }
+  | { ok: false };
+
+async function readRequestedJobs(request: Request): Promise<RequestedJobsResult> {
   const url = new URL(request.url);
   const queryJobs = [
     ...url.searchParams.getAll("job"),
@@ -44,28 +48,33 @@ async function readRequestedJobs(request: Request): Promise<string[] | null> {
 
   const bodyJobs: string[] = [];
   if (request.method === "POST") {
-    try {
-      const raw = await request.text();
-      if (raw.trim()) {
-        const parsed = JSON.parse(raw) as { job?: unknown; jobs?: unknown };
-        if (typeof parsed.job === "string" && parsed.job.trim()) {
-          bodyJobs.push(parsed.job.trim().toLowerCase());
-        }
-        if (Array.isArray(parsed.jobs)) {
-          for (const item of parsed.jobs) {
-            if (typeof item === "string" && item.trim()) {
-              bodyJobs.push(item.trim().toLowerCase());
-            }
+    const raw = await request.text();
+    if (raw.trim()) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        return { ok: false };
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return { ok: false };
+      }
+      const record = parsed as { job?: unknown; jobs?: unknown };
+      if (typeof record.job === "string" && record.job.trim()) {
+        bodyJobs.push(record.job.trim().toLowerCase());
+      }
+      if (Array.isArray(record.jobs)) {
+        for (const item of record.jobs) {
+          if (typeof item === "string" && item.trim()) {
+            bodyJobs.push(item.trim().toLowerCase());
           }
         }
       }
-    } catch {
-      // Ignore empty or non-JSON cron triggers and run full batch
     }
   }
 
   const combined = [...new Set([...queryJobs, ...bodyJobs])];
-  return combined.length > 0 ? combined : null;
+  return { ok: true, jobs: combined.length > 0 ? combined : null };
 }
 
 async function handleCron(request: Request) {
@@ -79,7 +88,11 @@ async function handleCron(request: Request) {
     );
   }
 
-  const requested = await readRequestedJobs(request);
+  const requestedResult = await readRequestedJobs(request);
+  if (!requestedResult.ok) {
+    return NextResponse.json({ ok: false, error: "INVALID_JSON" }, { status: 400 });
+  }
+  const requested = requestedResult.jobs;
   const admin = createAdminClient();
 
   let ai = { monthly: 0, expired: 0, payloads: 0, failed: 0 };

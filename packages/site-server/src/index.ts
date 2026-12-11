@@ -991,7 +991,7 @@ export async function handleSiteRequest(
   }
 
   const normalizeRedirectPath = (value: string): string => {
-    const clean = value.trim();
+    const clean = value.trim().toLowerCase();
     if (clean === "/") return "/";
     return clean.replace(/\/+$/, "") || "/";
   };

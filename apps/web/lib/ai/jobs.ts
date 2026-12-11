@@ -194,34 +194,48 @@ export async function grantMonthlyCredits(
 
   let processed = 0;
   let failed = 0;
-  for (const team of teams ?? []) {
-    const { data: access, error: accessError } = await admin.rpc(
-      "billing_resolve_team",
-      { p_team: team.id },
+  const CHUNK_SIZE = 10;
+  const allTeams = teams ?? [];
+
+  for (let i = 0; i < allTeams.length; i += CHUNK_SIZE) {
+    const chunk = allTeams.slice(i, i + CHUNK_SIZE);
+    const results = await Promise.allSettled(
+      chunk.map(async (team) => {
+        const { data: access, error: accessError } = await admin.rpc(
+          "billing_resolve_team",
+          { p_team: team.id },
+        );
+        if (accessError) {
+          console.error(`[ai] monthly plan lookup failed for ${team.id}`, accessError);
+          return "failed" as const;
+        }
+        const resolved = access as { plan_id?: string; status?: string } | null;
+        if (resolved?.status === "lapsed") return "skipped" as const;
+        const planId = String(resolved?.plan_id ?? "free");
+        const amount = resolveMonthlyAmount(planId, amountByPlan);
+        if (amount <= 0) return "skipped" as const;
+        const { error } = await admin.rpc("grant_credits", {
+          p_team: team.id,
+          p_kind: "monthly",
+          p_amount: amount,
+          p_expires: expires,
+          p_source: `monthly:${period}`,
+          p_note: "Monthly AI credits",
+        });
+        if (error) {
+          console.error(`[ai] monthly grant failed for ${team.id}`, error);
+          return "failed" as const;
+        }
+        return "processed" as const;
+      }),
     );
-    if (accessError) {
-      failed += 1;
-      console.error(`[ai] monthly plan lookup failed for ${team.id}`, accessError);
-      continue;
-    }
-    const resolved = access as { plan_id?: string; status?: string } | null;
-    if (resolved?.status === "lapsed") continue;
-    const planId = String(resolved?.plan_id ?? "free");
-    const amount = resolveMonthlyAmount(planId, amountByPlan);
-    if (amount <= 0) continue;
-    const { error } = await admin.rpc("grant_credits", {
-      p_team: team.id,
-      p_kind: "monthly",
-      p_amount: amount,
-      p_expires: expires,
-      p_source: `monthly:${period}`,
-      p_note: "Monthly AI credits",
-    });
-    if (error) {
-      failed += 1;
-      console.error(`[ai] monthly grant failed for ${team.id}`, error);
-    } else {
-      processed += 1;
+
+    for (const outcome of results) {
+      if (outcome.status === "rejected" || outcome.value === "failed") {
+        failed += 1;
+      } else if (outcome.value === "processed") {
+        processed += 1;
+      }
     }
   }
 

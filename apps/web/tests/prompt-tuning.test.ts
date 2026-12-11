@@ -7,6 +7,7 @@ import {
   buildThemeFromArchetypeTuning,
   compileTuningInstructions,
   extractRawPromptTuning,
+  mergePromptTuning,
   parsePromptTuning,
   resolveGenerationParams,
 } from "@/lib/ai/prompt-tuning";
@@ -225,5 +226,30 @@ describe("AI prompt tuning config and helpers", () => {
     expect(theme.footer?.style).toBe("minimal");
     expect(theme.design?.rhythm).toBe("alternate");
     expect(theme.density).toBe("airy");
+  });
+
+  it("merges partial tuning overrides without clobbering existing site directives", () => {
+    const base = parsePromptTuning({
+      archetype: "restaurant",
+      heroLayout: "editorial",
+      systemInstructions: "Mention farm-to-table ingredients.",
+      negativeConstraints: "No generic slogans.",
+      temperatureMode: "custom",
+      temperature: 0.7,
+    });
+
+    const merged = mergePromptTuning(base, {
+      copyLength: "concise",
+      reasoningDepth: "high",
+    });
+
+    expect(merged.archetype).toBe("restaurant");
+    expect(merged.heroLayout).toBe("editorial");
+    expect(merged.systemInstructions).toBe("Mention farm-to-table ingredients.");
+    expect(merged.negativeConstraints).toBe("No generic slogans.");
+    expect(merged.temperatureMode).toBe("custom");
+    expect(merged.temperature).toBe(0.7);
+    expect(merged.copyLength).toBe("concise");
+    expect(merged.reasoningDepth).toBe("high");
   });
 });

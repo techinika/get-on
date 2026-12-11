@@ -789,6 +789,7 @@ describe("api-worker", () => {
     );
     expect(mediaRes.status).toBe(200);
     expect(mediaRes.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(mediaRes.headers.get("content-security-policy")).toBe("sandbox");
     expect(new Uint8Array(await mediaRes.arrayBuffer())).toEqual(bytes);
 
     const delBody = JSON.stringify({ keys: ["media/p1/pic.webp"] });
@@ -1126,6 +1127,54 @@ describe("api-worker", () => {
     expect((upstreamInit.headers as Record<string, string>).Authorization).toBe(
       "Bearer explicit-domains-token",
     );
+  });
+
+  it("retries queue jobs when cron endpoint returns 207 partial failure or ok:false", async () => {
+    const worker = createApiWorker();
+    const ack207 = vi.fn();
+    const retry207 = vi.fn();
+    const ackOkFalse = vi.fn();
+    const retryOkFalse = vi.fn();
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: false }), { status: 207 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: false }), { status: 200 }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const batch: MessageBatchLike<JobMessageBody> = {
+      queue: "get-on-jobs",
+      messages: [
+        {
+          id: "m-207",
+          timestamp: new Date(),
+          attempts: 1,
+          body: { job: "domains.verify" },
+          ack: ack207,
+          retry: retry207,
+        },
+        {
+          id: "m-ok-false",
+          timestamp: new Date(),
+          attempts: 1,
+          body: { job: "ai.monthly" },
+          ack: ackOkFalse,
+          retry: retryOkFalse,
+        },
+      ],
+      ackAll: vi.fn(),
+      retryAll: vi.fn(),
+    };
+
+    await worker.queue(batch, {
+      APP_ORIGIN: "https://get-on.tech",
+      CRON_SECRET: "cron-secret",
+    });
+
+    expect(retry207).toHaveBeenCalledTimes(1);
+    expect(ack207).not.toHaveBeenCalled();
+    expect(retryOkFalse).toHaveBeenCalledTimes(1);
+    expect(ackOkFalse).not.toHaveBeenCalled();
   });
 });
 

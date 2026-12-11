@@ -1109,6 +1109,7 @@ async function handlePublicMedia(
         "Cache-Control": "public, max-age=31536000, immutable",
         "Access-Control-Allow-Origin": "*",
         "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "sandbox",
       };
       if (object.httpEtag || object.etag) {
         headers.ETag = object.httpEtag ?? `"${String(object.etag).replace(/^"|"$/g, "")}"`;
@@ -1406,8 +1407,23 @@ async function dispatchJobsToOrigin(
       }),
     });
     const body = await res.text();
-    const ok = res.status >= 200 && res.status < 300;
-    const retryable = res.status === 429 || res.status >= 500;
+    let parsedOk: boolean | undefined;
+    if (body.trim()) {
+      try {
+        const parsed = JSON.parse(body) as { ok?: unknown };
+        if (parsed && typeof parsed === "object" && typeof parsed.ok === "boolean") {
+          parsedOk = parsed.ok;
+        }
+      } catch {
+        // Ignore non-JSON body
+      }
+    }
+    const ok = res.status >= 200 && res.status < 300 && res.status !== 207 && parsedOk !== false;
+    const retryable =
+      res.status === 207 ||
+      res.status === 429 ||
+      res.status >= 500 ||
+      (parsedOk === false && (res.status < 400 || res.status >= 500));
     return { status: res.status, body, ok, retryable };
   } catch {
     return {

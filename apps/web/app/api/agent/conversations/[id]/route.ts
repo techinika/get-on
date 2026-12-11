@@ -60,7 +60,7 @@ export async function GET(
       | {
           id: string;
           tool_name: string;
-          preview?: { name?: string; address?: string } | null;
+          preview?: { name?: string; address?: string; summary?: string } | null;
           estimated_credits: number | null;
           expires_at: string;
         }
@@ -72,9 +72,11 @@ export async function GET(
           id: pendingRow.id,
           tool: pendingRow.tool_name,
           summary:
-            pendingRow.preview?.name && pendingRow.preview?.address
-              ? `Create the website “${pendingRow.preview.name}” at ${pendingRow.preview.address}.get-on.tech`
-              : "Confirm this website action",
+            typeof pendingRow.preview?.summary === "string" && pendingRow.preview.summary.trim()
+              ? pendingRow.preview.summary.trim()
+              : pendingRow.preview?.name && pendingRow.preview?.address
+                ? `Create the website “${pendingRow.preview.name}” at ${pendingRow.preview.address}.get-on.tech`
+                : "Confirm this website action",
           estimatedCredits: Number(pendingRow.estimated_credits ?? 0),
           expiresAt: pendingRow.expires_at,
         }

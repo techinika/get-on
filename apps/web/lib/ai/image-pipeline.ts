@@ -19,9 +19,10 @@ import { deleteR2Objects, hasWorkerCredentials, putR2Object } from "@/lib/cloudf
 import { publicMediaUrl } from "@/lib/media";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { aiConfig, hasAiProviderCredentials } from "./config";
-import type { AiFlags } from "./guards";
+import { hasInjectionAttempt, type AiFlags } from "./guards";
 import {
   checkRateLimits,
+  countInFlightDailyRequests,
   failure,
   gatewayMetadata,
   loadAccess,
@@ -204,12 +205,13 @@ export async function runImageTask(
     }
     await checkRateLimits(admin, input.teamId, input.userId);
 
-    const [daily, platform] = await Promise.all([
+    const [daily, platform, inFlightDaily] = await Promise.all([
       loadDailyUsage(admin, input.teamId),
       loadPlatformUsage(admin),
+      countInFlightDailyRequests(admin, input.teamId),
     ]);
     const plan = PLAN_BY_ID[planId];
-    if (daily.requests >= plan.aiDailyActions) {
+    if (daily.requests + inFlightDaily >= plan.aiDailyActions) {
       throw new AiError("AI_DAILY_ACTIONS");
     }
     if (
@@ -257,7 +259,7 @@ export async function runImageTask(
     const reserved = reserveCredits(estimate, cap);
     const idempotencyKey = input.idempotencyKey ?? randomUUID();
     const inputHash = createHash("sha256")
-      .update(`image.generate\n${input.prompt}`)
+      .update(`image.generate\n${model.id}\n${prompt}`)
       .digest("hex");
 
     const { data: created, error: createError } = await admin
@@ -295,6 +297,18 @@ export async function runImageTask(
     }
     requestId = String(created.id);
 
+    if (hasInjectionAttempt(input.prompt)) {
+      await updateRequest(admin, requestId, {
+        status: "refused",
+        error_code: "AI_REFUSED",
+        finished_at: new Date().toISOString(),
+      });
+      return failure(
+        new AiError("AI_REFUSED", { details: { reason: "injection_attempt" } }),
+        requestId,
+      );
+    }
+
     const provider = createAiProvider({
       ...config,
       gatewayId: settings.gatewayId ?? config.gatewayId,
@@ -302,16 +316,17 @@ export async function runImageTask(
     const metadata = gatewayMetadata(input.teamId, "image.generate", requestId);
 
     let moderationInputUsage: AiUsage | undefined;
+    let moderationOnlyUsage: ReturnType<typeof buildRequestUsage> | undefined;
     if (settings.moderationEnabled) {
       const moderation = await moderateText(
         provider,
         guard?.modelId,
-        input.prompt,
+        prompt,
         AI_TASKS.moderate.timeoutMs,
         metadata,
       );
       moderationInputUsage = moderation.usage;
-      const moderationOnlyUsage = buildRequestUsage({
+      moderationOnlyUsage = buildRequestUsage({
         model,
         moderationInputUsage,
         guardModel: guard,
@@ -342,8 +357,12 @@ export async function runImageTask(
       await updateRequest(admin, requestId, {
         status: "failed",
         error_code: mapped.code,
+        ...(moderationOnlyUsage ? { usage: moderationOnlyUsage } : {}),
         finished_at: new Date().toISOString(),
       });
+      if (moderationOnlyUsage) {
+        await recordUsage(admin, input.teamId, 0, moderationOnlyUsage.totalNeurons);
+      }
       return failure(mapped, requestId);
     }
     reservedCredit = true;
@@ -374,9 +393,13 @@ export async function runImageTask(
       await updateRequest(admin, requestId, {
         status: mapped.code === "AI_REFUSED" ? "refused" : "failed",
         error_code: mapped.code,
+        ...(moderationOnlyUsage ? { usage: moderationOnlyUsage } : {}),
         latency_ms: Date.now() - startedAt,
         finished_at: new Date().toISOString(),
       });
+      if (moderationOnlyUsage) {
+        await recordUsage(admin, input.teamId, 0, moderationOnlyUsage.totalNeurons);
+      }
       return failure(mapped, requestId);
     }
 

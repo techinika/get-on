@@ -48,10 +48,16 @@ export async function POST(request: Request) {
   }
 
   if (envelope.Type === "SubscriptionConfirmation") {
-    const confirmUrl = envelope.SubscribeURL ? new URL(envelope.SubscribeURL) : null;
-    if (confirmUrl && confirmUrl.protocol === "https:" && /(^|\.)amazonaws\.com$/i.test(confirmUrl.hostname)) {
-      await fetch(confirmUrl, { cache: "no-store" }).catch(() => undefined);
+    let confirmUrl: URL | null = null;
+    try {
+      confirmUrl = envelope.SubscribeURL ? new URL(envelope.SubscribeURL) : null;
+    } catch {
+      confirmUrl = null;
     }
+    if (!confirmUrl || confirmUrl.protocol !== "https:" || !/(^|\.)amazonaws\.com$/i.test(confirmUrl.hostname)) {
+      return NextResponse.json({ ok: false }, { status: 400 });
+    }
+    await fetch(confirmUrl, { cache: "no-store" }).catch(() => undefined);
     return NextResponse.json({ ok: true });
   }
 
@@ -83,7 +89,7 @@ export async function POST(request: Request) {
 
   const admin = createAdminClient();
   const emails = emailsOf(event);
-  await admin.from("email_events").upsert(
+  const { error: eventErr } = await admin.from("email_events").upsert(
     {
       ses_message_id: messageId,
       type,
@@ -92,13 +98,17 @@ export async function POST(request: Request) {
     },
     { onConflict: "ses_message_id,type", ignoreDuplicates: true },
   );
+  if (eventErr) {
+    console.error("[ses-webhook] email_events upsert failed", eventErr);
+    return NextResponse.json({ ok: false }, { status: 500 });
+  }
 
   if (type === "bounce" || type === "complaint") {
     const permanent =
       type === "complaint" || (event.bounce?.bounceType ?? "Permanent") === "Permanent";
     if (permanent) {
       for (const email of emails) {
-        await admin.from("email_suppressions").upsert(
+        const { error: supErr } = await admin.from("email_suppressions").upsert(
           {
             email,
             reason: type === "complaint" ? "complaint" : "bounce",
@@ -106,8 +116,19 @@ export async function POST(request: Request) {
           },
           { onConflict: "email", ignoreDuplicates: true },
         );
+        if (supErr) {
+          console.error("[ses-webhook] email_suppressions upsert failed", supErr);
+          return NextResponse.json({ ok: false }, { status: 500 });
+        }
       }
-      await admin.from("email_log").update({ status: "failed" }).eq("ses_message_id", messageId);
+      const { error: logErr } = await admin
+        .from("email_log")
+        .update({ status: "failed" })
+        .eq("ses_message_id", messageId);
+      if (logErr) {
+        console.error("[ses-webhook] email_log update failed", logErr);
+        return NextResponse.json({ ok: false }, { status: 500 });
+      }
     }
   }
 

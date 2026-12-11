@@ -43,7 +43,18 @@ export function summarizePageTextForSeo(blocks: unknown, limit = 1600): string {
   const extracted = collectContentBlocks(blocks);
   for (const blk of extracted) {
     const props = (blk.props ?? {}) as Record<string, unknown>;
-    for (const key of ["eyebrow", "heading", "subheading", "title", "text"]) {
+    for (const key of [
+      "eyebrow",
+      "heading",
+      "subheading",
+      "subtitle",
+      "title",
+      "text",
+      "description",
+      "summary",
+      "caption",
+      "label",
+    ]) {
       const val = typeof props[key] === "string" ? props[key].trim() : "";
       if (val) parts.push(val);
     }
@@ -57,7 +68,7 @@ export function summarizePageTextForSeo(blocks: unknown, limit = 1600): string {
       if (inlinePlain && inlinePlain !== rawText) parts.push(inlinePlain);
     }
     if (Array.isArray(props.items)) {
-      for (const item of props.items.slice(0, 5)) {
+      for (const item of props.items) {
         if (typeof item === "string") {
           const clean = item.trim();
           if (clean) parts.push(clean);
@@ -65,8 +76,19 @@ export function summarizePageTextForSeo(blocks: unknown, limit = 1600): string {
         }
         if (!item || typeof item !== "object") continue;
         const rec = item as Record<string, unknown>;
-        const t = String(rec.title ?? rec.question ?? rec.name ?? "").trim();
-        const b = String(rec.text ?? rec.answer ?? rec.quote ?? "").trim();
+        const t = String(
+          rec.title ?? rec.question ?? rec.name ?? rec.label ?? rec.heading ?? "",
+        ).trim();
+        const b = String(
+          rec.text ??
+            rec.answer ??
+            rec.quote ??
+            rec.description ??
+            rec.summary ??
+            rec.bio ??
+            rec.role ??
+            "",
+        ).trim();
         if (t) parts.push(t);
         if (b) parts.push(b);
       }

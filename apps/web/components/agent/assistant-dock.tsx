@@ -1215,23 +1215,26 @@ export function AssistantDock({
                         >
                           Cancel
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingBrief(true);
-                            setBriefForm({
-                              name: "",
-                              address: "",
-                              businessType: "",
-                              about: "",
-                              style: "",
-                            });
-                          }}
-                          disabled={sending}
-                          className="h-9 rounded-input border border-border bg-surface px-3 text-sm text-text-muted transition-colors hover:bg-surface-muted disabled:pointer-events-none disabled:opacity-50"
-                        >
-                          Edit
-                        </button>
+                        {(pendingConfirmation.tool === "generate_site" ||
+                          pendingConfirmation.tool === "create_site") && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingBrief(true);
+                              setBriefForm({
+                                name: "",
+                                address: "",
+                                businessType: "",
+                                about: "",
+                                style: "",
+                              });
+                            }}
+                            disabled={sending}
+                            className="h-9 rounded-input border border-border bg-surface px-3 text-sm text-text-muted transition-colors hover:bg-surface-muted disabled:pointer-events-none disabled:opacity-50"
+                          >
+                            Edit
+                          </button>
+                        )}
                       </div>
                     </div>
                   ) : null}

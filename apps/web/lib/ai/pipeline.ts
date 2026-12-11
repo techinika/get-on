@@ -22,7 +22,12 @@ import {
 import { PLAN_BY_ID, type PlanId } from "@/lib/plans";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { aiConfig, hasAiProviderCredentials } from "./config";
-import { sanitiseText, scanOutput, type AiFlags } from "./guards";
+import {
+  hasInjectionAttempt,
+  sanitiseText,
+  scanOutput,
+  type AiFlags,
+} from "./guards";
 import { ensureTeamMonthlyCredits } from "./jobs";
 import { syncTeamPlanCache } from "@/lib/quotas";
 import { createAiProvider } from "./provider-factory";
@@ -45,7 +50,7 @@ import {
 import {
   DEFAULT_PROMPT_TUNING,
   compileTuningInstructions,
-  parsePromptTuning,
+  mergePromptTuning,
   resolveGenerationParams,
   type PromptTuningConfig,
 } from "./prompt-tuning";
@@ -65,7 +70,7 @@ export type RunTextTaskInput = {
   existingText?: string;
   idempotencyKey?: string;
   image?: { base64: string; mime: string };
-  tuningOverride?: PromptTuningConfig;
+  tuningOverride?: Partial<PromptTuningConfig>;
 };
 
 export type RunTextTaskSuccess = {
@@ -233,6 +238,32 @@ export async function checkRateLimits(
   if ((minuteCount ?? 0) >= 6 || (hourCount ?? 0) >= 60) {
     throw new AiError("AI_RATE_LIMIT");
   }
+}
+
+export async function countInFlightDailyRequests(
+  admin: Admin,
+  teamId: string,
+): Promise<number> {
+  const now = new Date();
+  const dayStart = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
+  ).toISOString();
+  const query = admin
+    .from("ai_requests")
+    .select("id", { count: "exact", head: true })
+    .eq("team_id", teamId)
+    .gte("created_at", dayStart) as unknown as {
+    in?: (
+      col: string,
+      vals: string[],
+    ) => PromiseLike<{ count: number | null; error?: unknown }>;
+  };
+  if (typeof query?.in !== "function") {
+    return 0;
+  }
+  const { count, error } = await query.in("status", ["queued", "running"]);
+  if (error) return 0;
+  return count ?? 0;
 }
 
 export async function updateRequest(
@@ -429,12 +460,13 @@ async function runTextTaskWithConfig(
     }
     await checkRateLimits(admin, input.teamId, input.userId);
 
-    const [daily, platform] = await Promise.all([
+    const [daily, platform, inFlightDaily] = await Promise.all([
       loadDailyUsage(admin, input.teamId),
       loadPlatformUsage(admin),
+      countInFlightDailyRequests(admin, input.teamId),
     ]);
     const plan = PLAN_BY_ID[planId];
-    if (daily.requests >= plan.aiDailyActions) {
+    if (daily.requests + inFlightDaily >= plan.aiDailyActions) {
       throw new AiError("AI_DAILY_ACTIONS");
     }
     if (
@@ -463,12 +495,13 @@ async function runTextTaskWithConfig(
       loadAiModels(admin),
       loadBrandContext(admin, input.projectId ?? null),
     ]);
+    const siteTuning = brand.promptTuning ?? DEFAULT_PROMPT_TUNING;
     const effectiveTuning = input.tuningOverride
-      ? parsePromptTuning(input.tuningOverride, {
+      ? mergePromptTuning(siteTuning, input.tuningOverride, {
           designPrefs: brand.designPrefs,
           templateSlug: brand.templateSlug,
         })
-      : (brand.promptTuning ?? DEFAULT_PROMPT_TUNING);
+      : siteTuning;
     const tunedParams = resolveGenerationParams(effectiveTuning, {
       taskId: task.taskId,
       temperature: "temperature" in task ? task.temperature : undefined,
@@ -556,7 +589,9 @@ async function runTextTaskWithConfig(
     const reserved = reserveCredits(estimate, cap);
     const idempotencyKey = input.idempotencyKey ?? randomUUID();
     const inputHash = createHash("sha256")
-      .update(`${task.taskId}\n${input.userInput}\n${input.existingText ?? ""}`)
+      .update(
+        `${task.taskId}\n${model.id}\n${JSON.stringify(effectiveTuning)}\n${promptText}`,
+      )
       .digest("hex");
 
     const { data: created, error: createError } = await admin
@@ -594,6 +629,27 @@ async function runTextTaskWithConfig(
     }
     requestId = String(created.id);
 
+    const hasInjection =
+      hasInjectionAttempt(input.userInput) ||
+      (input.existingText ? hasInjectionAttempt(input.existingText) : false) ||
+      (effectiveTuning.systemInstructions
+        ? hasInjectionAttempt(effectiveTuning.systemInstructions)
+        : false) ||
+      (effectiveTuning.archetypeNotes
+        ? hasInjectionAttempt(effectiveTuning.archetypeNotes)
+        : false);
+    if (hasInjection) {
+      await updateRequest(admin, requestId, {
+        status: "refused",
+        error_code: "AI_REFUSED",
+        finished_at: new Date().toISOString(),
+      });
+      return failure(
+        new AiError("AI_REFUSED", { details: { reason: "injection_attempt" } }),
+        requestId,
+      );
+    }
+
     const provider = createAiProvider({
       ...config,
       gatewayId: settings.gatewayId ?? config.gatewayId,
@@ -605,16 +661,17 @@ async function runTextTaskWithConfig(
     );
 
     let moderationInputUsage: AiUsage | undefined;
+    let moderationOnlyUsage: ReturnType<typeof buildRequestUsage> | undefined;
     if (settings.moderationEnabled) {
       const moderation = await moderateText(
         provider,
         guard?.modelId,
-        `${task.rules}\n\n${input.userInput}\n\n${input.existingText ?? ""}`,
+        `${taskRulesWithTuning}\n\n${input.userInput}\n\n${input.existingText ?? ""}`,
         AI_TASKS.moderate.timeoutMs,
         metadata,
       );
       moderationInputUsage = moderation.usage;
-      const moderationOnlyUsage = buildRequestUsage({
+      moderationOnlyUsage = buildRequestUsage({
         model,
         moderationInputUsage,
         guardModel: guard,
@@ -645,8 +702,12 @@ async function runTextTaskWithConfig(
       await updateRequest(admin, requestId, {
         status: "failed",
         error_code: mapped.code,
+        ...(moderationOnlyUsage ? { usage: moderationOnlyUsage } : {}),
         finished_at: new Date().toISOString(),
       });
+      if (moderationOnlyUsage) {
+        await recordUsage(admin, input.teamId, 0, moderationOnlyUsage.totalNeurons);
+      }
       return failure(mapped, requestId);
     }
 
@@ -828,9 +889,13 @@ async function runTextTaskWithConfig(
         status: mapped.code === "AI_REFUSED" ? "refused" : "failed",
         error_code: mapped.code,
         ...(activeModel.id !== model.id ? { model_ids: [model.id, activeModel.id] } : {}),
+        ...(moderationOnlyUsage ? { usage: moderationOnlyUsage } : {}),
         latency_ms: Date.now() - startedAt,
         finished_at: new Date().toISOString(),
       });
+      if (moderationOnlyUsage) {
+        await recordUsage(admin, input.teamId, 0, moderationOnlyUsage.totalNeurons);
+      }
       return failure(mapped, requestId);
     }
 

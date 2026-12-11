@@ -122,13 +122,17 @@ async function serve(
           pointer.primaryHost.toLowerCase() !== host.hostname.toLowerCase(),
       );
       const normalizedPath = requestPath === "/" ? "/" : requestPath.replace(/\/+$/, "") || "/";
+      const lowerReqPath = requestPath.toLowerCase();
+      const lowerNormPath = normalizedPath.toLowerCase();
       const hasMatchingRedirect = Boolean(
-        pointer?.redirects?.some(
-          (rule) =>
-            rule.from === requestPath ||
-            rule.from === normalizedPath ||
-            rule.from === "*",
-        ),
+        pointer?.redirects?.some((rule) => {
+          const from = rule.from.trim().toLowerCase();
+          return (
+            from === lowerReqPath ||
+            from === lowerNormPath ||
+            from === "*"
+          );
+        }),
       );
       if (
         pointer?.state === "live" &&

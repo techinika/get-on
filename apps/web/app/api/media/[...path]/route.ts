@@ -33,6 +33,7 @@ async function serveMedia(request: Request, { params }: Params) {
         "Content-Type": object.contentType || contentTypeFor(key),
         "Cache-Control": "public, max-age=31536000, immutable",
         "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "sandbox",
       };
       if (request.method === "HEAD") {
         return new NextResponse(null, { status: 200, headers });

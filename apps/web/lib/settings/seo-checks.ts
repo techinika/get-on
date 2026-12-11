@@ -26,16 +26,18 @@ export function runSeoChecks(input: {
   googleSearchConsoleConfirmed?: boolean;
 }): SeoCheck[] {
   const checks: SeoCheck[] = [];
+  const trimmedSiteTitle = (input.siteTitle ?? "").trim();
+  const trimmedSiteDesc = (input.siteDescription ?? "").trim();
   checks.push({
     id: "site_title",
     title: "Website title set",
-    status: input.siteTitle ? "ok" : "bad",
+    status: trimmedSiteTitle ? "ok" : "bad",
     fixHref: "search",
   });
   checks.push({
     id: "site_desc",
     title: "Website description set",
-    status: input.siteDescription ? "ok" : "bad",
+    status: trimmedSiteDesc ? "ok" : "bad",
     fixHref: "search",
   });
 
@@ -46,18 +48,18 @@ export function runSeoChecks(input: {
   const seenDescs = new Map<string, number>();
 
   for (const p of visiblePages) {
-    const resolvedTitle = (p.seoTitle ?? p.title ?? "").trim().toLowerCase();
+    const resolvedTitle = ((p.seoTitle ?? "").trim() || (p.title ?? "").trim()).toLowerCase();
     if (!resolvedTitle) {
       missingTitle += 1;
     } else {
       seenTitles.set(resolvedTitle, (seenTitles.get(resolvedTitle) ?? 0) + 1);
     }
-    const resolvedDesc = (p.seoDescription ?? (p.isHome ? input.siteDescription : "") ?? "")
-      .trim()
-      .toLowerCase();
+    if (p.noindex === true) continue;
+    const explicitDesc = (p.seoDescription ?? "").trim();
+    const resolvedDesc = (explicitDesc || (p.isHome ? trimmedSiteDesc : "")).toLowerCase();
     if (!resolvedDesc) {
       missingDescription += 1;
-    } else if ((p.seoDescription ?? "").trim()) {
+    } else if (explicitDesc) {
       seenDescs.set(resolvedDesc, (seenDescs.get(resolvedDesc) ?? 0) + 1);
     }
   }

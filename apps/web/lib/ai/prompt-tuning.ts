@@ -457,6 +457,29 @@ export function parsePromptTuning(
   };
 }
 
+export function mergePromptTuning(
+  base: PromptTuningConfig,
+  override: Partial<PromptTuningConfig> | null | undefined,
+  fallback?: {
+    designPrefs?: DesignPrefs | null;
+    templateSlug?: string | null;
+  },
+): PromptTuningConfig {
+  if (!override || typeof override !== "object") {
+    return parsePromptTuning(base, fallback);
+  }
+  const definedEntries = Object.entries(override).filter(
+    ([, value]) => value !== undefined,
+  );
+  return parsePromptTuning(
+    {
+      ...base,
+      ...Object.fromEntries(definedEntries),
+    },
+    fallback,
+  );
+}
+
 export function applyPresetToTuning(
   current: PromptTuningConfig,
   presetId: Exclude<PromptPresetId, "custom">,

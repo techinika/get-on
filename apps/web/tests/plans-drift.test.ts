@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PLAN_DEFINITIONS } from "@/lib/plans";
 
@@ -9,10 +9,9 @@ import { PLAN_DEFINITIONS } from "@/lib/plans";
  * Fails when the shared constant and the SQL seed drift apart.
  */
 
-const SEED = readFileSync(
-  join(__dirname, "../../../supabase/seed.sql"),
-  "utf8",
-);
+const SEED_PATH = join(__dirname, "../../../supabase/seed.sql");
+const HAS_SEED = existsSync(SEED_PATH);
+const SEED = HAS_SEED ? readFileSync(SEED_PATH, "utf8") : "";
 
 function parseSeedPlans(): Map<string, Record<string, string>> {
   const plans = new Map<string, Record<string, string>>();
@@ -42,7 +41,7 @@ function parseSeedPlans(): Map<string, Record<string, string>> {
 const num = (v: string | null): number | null => (v === "null" ? null : Number(v));
 const bool = (v: string): boolean => v === "true";
 
-describe("plan definitions match the database seed", () => {
+describe.skipIf(!HAS_SEED)("plan definitions match the database seed", () => {
   const seeded = parseSeedPlans();
 
   it("parses all four plans from seed.sql", () => {

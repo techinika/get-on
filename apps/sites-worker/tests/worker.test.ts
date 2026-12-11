@@ -595,6 +595,16 @@ describe("health, CSP, and interactive endpoints", () => {
     await Promise.all(pending.pending);
     expect(redirectRes.status).toBe(301);
     expect(cache.puts).toEqual([]);
+
+    const mixedCaseRedirectRes = await worker.fetch(
+      requestFor("rosebakery.get-on.tech", "/Old/"),
+      pausedEnv,
+      pending.ctx,
+    );
+    await Promise.all(pending.pending);
+    expect(mixedCaseRedirectRes.status).toBe(301);
+    expect(mixedCaseRedirectRes.headers.get("location")).toBe("https://rosebakery.get-on.tech/new");
+    expect(cache.puts).toEqual([]);
   });
 });
 
