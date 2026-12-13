@@ -12,6 +12,7 @@ import {
   Heading,
   Image as ImageIcon,
   Layers,
+  LayoutGrid,
   LayoutPanelTop,
   List,
   ListChecks,
@@ -29,7 +30,12 @@ import {
   Users,
   type LucideIcon,
 } from "lucide-react";
-import type { ContentNode, NodeType } from "@get-on/blocks";
+import {
+  SHOWCASE_LAYOUTS,
+  SHOWCASE_PRESETS,
+  type ContentNode,
+  type NodeType,
+} from "@get-on/blocks";
 import { SUBSCRIBE_LAYOUT_OPTIONS } from "@/lib/subscribe/types";
 
 export const NODE_ICONS: Record<string, LucideIcon> = {
@@ -221,6 +227,13 @@ export const SMART_SECTIONS: SmartSectionDef[] = [
     icon: MailPlus,
     description: "Collect name, email, or phone subscribers.",
     requiresPlugin: "subscribe",
+  },
+  {
+    kind: "showcase",
+    label: "Showcase & Lists",
+    icon: LayoutGrid,
+    description: "Portfolios, products, services, or companies in 12 layouts.",
+    requiresPlugin: "showcase",
   },
 ];
 
@@ -431,6 +444,31 @@ export const PATTERNS: PatternDef[] = [
       },
     ],
   },
+  ...SHOWCASE_PRESETS.map((preset) => ({
+    id: `showcase-${preset.id}`,
+    label: preset.label,
+    description: preset.description,
+    category: "Showcase",
+    kinds: ["showcase"],
+    requiresPlugin: "showcase",
+    sections: [
+      {
+        kind: "showcase",
+        props: {
+          preset: preset.id,
+          layout: preset.defaultLayout,
+          eyebrow: preset.eyebrow,
+          heading: preset.heading,
+          subheading: preset.subheading,
+          showFilters: true,
+          showDetails: true,
+          columns: "auto",
+          aspect: "landscape",
+          items: preset.items.map((item) => ({ ...item })),
+        },
+      },
+    ],
+  })),
 ];
 
 export const ELEMENT_GROUPS: readonly ElementGroup[] = ["Layout", "Text", "Media", "Actions", "Extras"];
@@ -528,6 +566,13 @@ export const SMART_PROP_LABELS: Record<string, { label: string; help?: string; m
   emailPlaceholder: { label: "Email field hint" },
   phonePlaceholder: { label: "Phone field hint" },
   successMessage: { label: "Confirmation message" },
+  showFilters: { label: "Show category filter tabs" },
+  showDetails: { label: "Let visitors open item details" },
+  columns: { label: "Columns per row" },
+  aspect: { label: "Image frame proportion" },
+  preset: { label: "Showcase preset" },
+  badge: { label: "Highlight tag" },
+  details: { label: "Expanded details", multiline: true },
 };
 
 export const SMART_LAYOUT_OPTIONS: Record<string, { value: string; label: string }[]> = {
@@ -600,6 +645,10 @@ export const SMART_LAYOUT_OPTIONS: Record<string, { value: string; label: string
     value: item.value,
     label: item.label,
   })),
+  showcase: SHOWCASE_LAYOUTS.map((item) => ({
+    value: item.id,
+    label: item.label,
+  })),
 };
 
 export type SmartSubLayer = {
@@ -641,6 +690,8 @@ function itemGroupLabel(kind: string): string {
       return "Services";
     case "steps":
       return "Steps";
+    case "showcase":
+      return "Showcase items";
     default:
       return "Cards / Items";
   }
@@ -664,6 +715,8 @@ function itemSinglePrefix(kind: string): string {
       return "Item";
     case "steps":
       return "Step";
+    case "showcase":
+      return "Item";
     default:
       return "Card";
   }
@@ -804,6 +857,18 @@ function buildItemSubLayers(
       preview: trimPreview(item.description),
       partKey,
       fieldKey: "description",
+      itemIndex: idx,
+      tabIndex,
+      icon: Text,
+    });
+  }
+  if (typeof item.details === "string" && item.details.trim()) {
+    leaves.push({
+      id: `${prefixPath}:details`,
+      label: "More details",
+      preview: trimPreview(item.details),
+      partKey,
+      fieldKey: "details",
       itemIndex: idx,
       tabIndex,
       icon: Text,

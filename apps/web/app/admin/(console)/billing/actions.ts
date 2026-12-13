@@ -14,6 +14,7 @@ import {
   voidBillingInvoice,
 } from "@/lib/admin";
 import { BillingError, refundPayment } from "@/lib/billing/service";
+import { validateCreditGrantReason } from "@/lib/credit-reasons";
 
 function fail(message: string): never {
   redirect(`/admin/billing?error=${encodeURIComponent(message)}`);
@@ -141,9 +142,9 @@ export async function createGrant(formData: FormData) {
   const planId = value(formData, "plan_id");
   const startsAt = value(formData, "starts_at") || new Date().toISOString();
   const endsAt = value(formData, "ends_at") || null;
-  const note = value(formData, "note");
+  const reasonCheck = validateCreditGrantReason(formData.get("note"));
   if (!teamId || !planId) fail("Choose a team and plan.");
-  if (note.length < 3) fail("Add a short reason.");
+  if (!reasonCheck.ok) fail(reasonCheck.error);
 
   try {
     await createBillingGrant({
@@ -151,7 +152,7 @@ export async function createGrant(formData: FormData) {
       planId,
       startsAt,
       endsAt,
-      note,
+      note: reasonCheck.reason,
     });
   } catch (error) {
     fail(message(error));
@@ -175,10 +176,10 @@ export async function revokeGrant(formData: FormData) {
 export async function voidInvoice(formData: FormData) {
   await requireStaffAction("billing.invoice.void.direct");
   const id = value(formData, "id");
-  const reason = value(formData, "reason");
-  if (reason.length < 3) fail("Add a short reason.");
+  const reasonCheck = validateCreditGrantReason(formData.get("reason"));
+  if (!reasonCheck.ok) fail(reasonCheck.error);
   try {
-    await voidBillingInvoice(id, reason);
+    await voidBillingInvoice(id, reasonCheck.reason);
   } catch (error) {
     fail(message(error));
   }

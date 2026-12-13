@@ -97,12 +97,12 @@ export function AiSectionComposer({
           id="ai-section-brief"
           value={brief}
           onChange={(event) => setBrief(event.target.value)}
-          maxLength={2000}
+          maxLength={4000}
           placeholder="For example: explain why people should choose us, with three short reasons."
           className="mt-1.5 min-h-[110px]"
         />
         <p className="mt-1 text-xs text-text-muted">
-          {brief.length} of 2,000 characters. AI can make mistakes, so check it before publishing.
+          {brief.length.toLocaleString("en-GB")} of 4,000 characters. AI can make mistakes, so check it before publishing.
         </p>
       </div>
 

@@ -30,6 +30,16 @@ export const PLUGIN_MANIFESTS: PluginManifest[] = [
     nav: [{ label: "Subscribers", route: "/subscribers" }],
     settingsRoute: "/plugins/subscribe",
   },
+  {
+    id: "showcase",
+    name: "Showcase & Lists",
+    description: "Present portfolio projects, products, services, or portfolio companies with 12 switchable card and list layouts.",
+    icon: "layout-grid",
+    status: "available",
+    freeOk: true,
+    nav: [{ label: "Showcase", route: "/plugins/showcase" }],
+    settingsRoute: "/plugins/showcase",
+  },
 ];
 
 export type PluginSandboxPermissions = {

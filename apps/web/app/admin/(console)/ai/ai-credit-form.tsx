@@ -1,8 +1,10 @@
 "use client";
 
 import * as React from "react";
+import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/input";
+import { validateCreditGrantReason } from "@/lib/credit-reasons";
 import { grantAiCredits } from "./actions";
 
 const selectClass =
@@ -13,15 +15,23 @@ export function AiCreditForm({
 }: {
   teams: Array<{ id: string; name: string }>;
 }) {
+  const router = useRouter();
   const formRef = React.useRef<HTMLFormElement>(null);
   const [pending, setPending] = React.useState(false);
   const [message, setMessage] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
 
   async function submit(formData: FormData) {
-    setPending(true);
     setMessage(null);
     setError(null);
+    const reasonCheck = validateCreditGrantReason(formData.get("reason"));
+    if (!reasonCheck.ok) {
+      setError(reasonCheck.error);
+      return;
+    }
+    formData.set("reason", reasonCheck.reason);
+
+    setPending(true);
     const rawExpiry = String(formData.get("expires_at") ?? "");
     if (rawExpiry) {
       const parsed = new Date(rawExpiry);
@@ -34,6 +44,7 @@ export function AiCreditForm({
     if (result.ok) {
       formRef.current?.reset();
       setMessage(result.message);
+      router.refresh();
     } else {
       setError(result.error);
     }
@@ -62,7 +73,7 @@ export function AiCreditForm({
           </select>
         </div>
         <div>
-          <Label htmlFor="credit-amount">Credits</Label>
+          <Label htmlFor="credit-amount">Free / complimentary credits</Label>
           <Input
             id="credit-amount"
             name="credits"
@@ -91,22 +102,25 @@ export function AiCreditForm({
           </p>
         </div>
         <div>
-          <Label htmlFor="credit-reason">Reason</Label>
+          <Label htmlFor="credit-reason">Reason (required)</Label>
           <Input
             id="credit-reason"
             name="reason"
             required
             minLength={3}
             maxLength={500}
-            placeholder="Why these credits are needed"
+            placeholder="e.g. Onboarding trial boost or support goodwill"
             className="mt-1.5"
           />
+          <p className="mt-1.5 text-[13px] text-text-muted">
+            Recorded on the grant ledger and shown to the team.
+          </p>
         </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
         <Button type="submit" disabled={pending}>
-          {pending ? "Adding..." : "Add credits"}
+          {pending ? "Adding..." : "Give free credits"}
         </Button>
         {message ? (
           <p role="status" className="text-sm text-success-text">

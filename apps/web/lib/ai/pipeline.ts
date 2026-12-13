@@ -58,6 +58,7 @@ import {
   extractSubscribeData,
   isSubscribePluginEnabled,
 } from "@/lib/subscribe/store";
+import { isShowcasePluginEnabled } from "@/lib/showcase/store";
 
 export type Admin = ReturnType<typeof createAdminClient>;
 
@@ -443,14 +444,19 @@ async function runTextTaskWithConfig(
         .select("settings")
         .eq("id", input.projectId)
         .maybeSingle();
-      const subscribeEnabled = await isSubscribePluginEnabled(
-        admin,
-        input.projectId,
-        proj?.settings,
-      );
-      if (subscribeEnabled) {
-        const subscribeDefaults = extractSubscribeData(proj?.settings).settings;
-        task = structuredTaskForContext(task, { subscribeEnabled, subscribeDefaults });
+      const [subscribeEnabled, showcaseEnabled] = await Promise.all([
+        isSubscribePluginEnabled(admin, input.projectId, proj?.settings),
+        isShowcasePluginEnabled(admin, input.projectId, proj?.settings),
+      ]);
+      if (subscribeEnabled || showcaseEnabled) {
+        const subscribeDefaults = subscribeEnabled
+          ? extractSubscribeData(proj?.settings).settings
+          : undefined;
+        task = structuredTaskForContext(task, {
+          subscribeEnabled,
+          subscribeDefaults,
+          showcaseEnabled,
+        });
         if (!task) {
           throw new AiError("AI_PROVIDER_ERROR", {
             details: { reason: "unsupported_task" },
@@ -492,7 +498,7 @@ async function runTextTaskWithConfig(
     }
 
     const [models, brand] = await Promise.all([
-      loadAiModels(admin),
+      loadAiModels(admin, config),
       loadBrandContext(admin, input.projectId ?? null),
     ]);
     const siteTuning = brand.promptTuning ?? DEFAULT_PROMPT_TUNING;

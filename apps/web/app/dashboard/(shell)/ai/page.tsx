@@ -55,7 +55,7 @@ export default async function AiCreditsPage() {
   start.setUTCDate(start.getUTCDate() - 29);
   start.setUTCHours(0, 0, 0, 0);
 
-  const [balance, ledgerResult, usageResult] = await Promise.all([
+  const [balance, ledgerResult, usageResult, bucketMetaResult] = await Promise.all([
     loadTeamBalance(admin, data.currentTeam.id),
     admin
       .from("credit_ledger")
@@ -70,6 +70,11 @@ export default async function AiCreditsPage() {
       .eq("team_id", data.currentTeam.id)
       .gte("day", start.toISOString().slice(0, 10))
       .order("day", { ascending: true }),
+    admin
+      .from("credit_buckets")
+      .select("id, kind, note, created_at")
+      .eq("team_id", data.currentTeam.id)
+      .gt("amount_remaining", 0),
   ]);
 
   const buckets = balance.buckets as Array<{
@@ -77,8 +82,29 @@ export default async function AiCreditsPage() {
     kind?: string;
     available?: number;
     expiresAt?: string | null;
+    note?: string | null;
   }>;
+  const bucketNoteById = new Map<string, string>();
+  if (!bucketMetaResult.error && Array.isArray(bucketMetaResult.data)) {
+    for (const row of bucketMetaResult.data as Array<{
+      id?: string;
+      note?: string | null;
+    }>) {
+      if (row.id && typeof row.note === "string" && row.note.trim()) {
+        bucketNoteById.set(String(row.id), row.note.trim());
+      }
+    }
+  }
   const ledger = ledgerResult.data ?? [];
+  const latestGrantReason =
+    ledger.find(
+      (row) =>
+        Number(row.credits ?? 0) > 0 &&
+        (row.kind === "grant" || row.kind === "adjust") &&
+        typeof row.summary === "string" &&
+        row.summary.trim().length > 0 &&
+        !String(row.summary).startsWith("Monthly AI credits"),
+    )?.summary ?? null;
   const usage = usageResult.data ?? [];
   const usedIn30Days = usage.reduce(
     (total, row) => total + Number(row.credits ?? 0),
@@ -87,6 +113,24 @@ export default async function AiCreditsPage() {
   const maxDay = Math.max(1, ...usage.map((row) => Number(row.credits ?? 0)));
   const lowCredits =
     balance.total < Math.max(5, Math.ceil(plan.aiMonthlyCredits * 0.2));
+
+  function bucketReason(bucket: {
+    id?: string;
+    kind?: string;
+    note?: string | null;
+  }): string | null {
+    const direct =
+      (typeof bucket.note === "string" && bucket.note.trim()) ||
+      (bucket.id ? bucketNoteById.get(String(bucket.id)) : undefined);
+    if (direct) return direct;
+    const kind = String(bucket.kind ?? "");
+    if (kind === "free_grant") return "Free AI credits to start";
+    if (kind === "referral") return "Referral reward credits";
+    if ((kind === "admin" || kind === "bonus") && typeof latestGrantReason === "string") {
+      return latestGrantReason.trim();
+    }
+    return null;
+  }
 
   return (
     <AppPage width="wide">
@@ -119,7 +163,7 @@ export default async function AiCreditsPage() {
         <AppCard className="p-6 min-[1024px]:col-span-5">
           <p className="text-label-caps">Balance</p>
           <div className="mt-2 flex items-end gap-2">
-            <span className="font-heading text-[44px] font-bold leading-none text-text">
+            <span className="font-heading text-[44px] font-bold leading-none tabular-nums text-text">
               {balance.total}
             </span>
             <span className="pb-1 text-base text-text-muted">credits left</span>
@@ -129,24 +173,32 @@ export default async function AiCreditsPage() {
             {buckets.length === 0 ? (
               <p className="text-sm text-text-muted">No credits yet.</p>
             ) : (
-              buckets.map((bucket, index) => (
-                <div
-                  key={bucket.id ?? `${bucket.kind}-${index}`}
-                  className="flex items-center justify-between gap-3 rounded-input bg-surface-muted px-3 py-2.5"
-                >
-                  <div>
-                    <p className="text-sm font-semibold text-text">
-                      {KIND_LABELS[String(bucket.kind)] ?? "Credits"}
-                    </p>
-                    <p className="text-xs text-text-muted">
-                      {dateLabel(bucket.expiresAt ?? null)}
-                    </p>
+              buckets.map((bucket, index) => {
+                const reason = bucketReason(bucket);
+                return (
+                  <div
+                    key={bucket.id ?? `${bucket.kind}-${index}`}
+                    className="flex items-start justify-between gap-3 rounded-input bg-surface-muted px-3 py-2.5"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-text">
+                        {KIND_LABELS[String(bucket.kind)] ?? "Credits"}
+                      </p>
+                      {reason ? (
+                        <p className="mt-0.5 text-xs text-text-secondary">
+                          Reason: {reason}
+                        </p>
+                      ) : null}
+                      <p className="mt-0.5 text-xs text-text-muted">
+                        {dateLabel(bucket.expiresAt ?? null)}
+                      </p>
+                    </div>
+                    <span className="shrink-0 text-sm font-semibold tabular-nums text-text">
+                      {Number(bucket.available ?? 0)}
+                    </span>
                   </div>
-                  <span className="text-sm font-semibold text-text">
-                    {Number(bucket.available ?? 0)}
-                  </span>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
 
@@ -188,7 +240,7 @@ export default async function AiCreditsPage() {
                     value={(Number(row.credits ?? 0) / maxDay) * 100}
                     label={`${row.day}: ${row.credits ?? 0} credits`}
                   />
-                  <span className="text-right text-xs font-semibold text-text">
+                  <span className="text-right text-xs font-semibold tabular-nums text-text">
                     {Number(row.credits ?? 0)}
                   </span>
                 </li>
@@ -214,7 +266,7 @@ export default async function AiCreditsPage() {
               <thead>
                 <tr className="border-b border-border">
                   <th className="px-5 py-3 text-left text-label-caps text-text-muted">Date</th>
-                  <th className="px-5 py-3 text-left text-label-caps text-text-muted">What happened</th>
+                  <th className="px-5 py-3 text-left text-label-caps text-text-muted">What happened / reason</th>
                   <th className="px-5 py-3 text-right text-label-caps text-text-muted">Credits</th>
                   <th className="px-5 py-3 text-right text-label-caps text-text-muted">Balance</th>
                 </tr>
@@ -228,17 +280,17 @@ export default async function AiCreditsPage() {
                         {dateLabel(row.created_at)}
                       </td>
                       <td className="px-5 py-3 text-text">
-                        {row.summary ?? "AI credits changed"}
+                        {row.summary ?? (credits > 0 ? "Credits added" : "AI credits used")}
                       </td>
                       <td
                         className={cn(
-                          "px-5 py-3 text-right font-semibold",
+                          "px-5 py-3 text-right font-semibold tabular-nums",
                           credits < 0 ? "text-text" : "text-success-text",
                         )}
                       >
                         {credits > 0 ? `+${credits}` : credits}
                       </td>
-                      <td className="px-5 py-3 text-right text-text-muted">
+                      <td className="px-5 py-3 text-right tabular-nums text-text-muted">
                         {Number(row.balance_after ?? 0)}
                       </td>
                     </tr>

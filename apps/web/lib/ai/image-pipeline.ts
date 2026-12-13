@@ -3,6 +3,7 @@ import {
   AI_TASKS,
   AiError,
   MODEL_SEEDS,
+  bedrockModelSeeds,
   buildRequestUsage,
   estimateTokens,
   imageCredits,
@@ -18,7 +19,7 @@ import { touchProject } from "@/lib/project-activity";
 import { deleteR2Objects, hasWorkerCredentials, putR2Object } from "@/lib/cloudflare/storage";
 import { publicMediaUrl } from "@/lib/media";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { aiConfig, hasAiProviderCredentials } from "./config";
+import { aiConfig, hasAiProviderCredentials, type AiConfig } from "./config";
 import { hasInjectionAttempt, type AiFlags } from "./guards";
 import {
   checkRateLimits,
@@ -132,6 +133,7 @@ function logImageFailure(
 async function resolveImageModel(
   admin: ReturnType<typeof createAdminClient>,
   models: AiModel[],
+  config: AiConfig,
 ): Promise<AiModel | null> {
   const enabledModel = modelFor("image", {}, models);
   if (enabledModel) return enabledModel;
@@ -141,19 +143,24 @@ async function resolveImageModel(
   try {
     const query = admin
       .from("ai_models")
-      .select("id, enabled, purposes") as unknown as {
+      .select("id, provider, enabled, purposes") as unknown as {
       contains?: (
         col: string,
         val: string[],
       ) => {
         limit: (
           n: number,
-        ) => PromiseLike<{ data: Array<{ enabled?: boolean }> | null }>;
+        ) => PromiseLike<{ data: Array<{ provider?: string; enabled?: boolean }> | null }>;
       };
     };
     if (typeof query.contains === "function") {
       const { data } = await query.contains("purposes", ["image"]).limit(1);
-      if (data && data.length > 0) {
+      const relevant = (data ?? []).filter((row) =>
+        config.provider === "bedrock"
+          ? row.provider === "bedrock"
+          : row.provider !== "bedrock",
+      );
+      if (relevant.length > 0) {
         return null;
       }
     }
@@ -161,7 +168,9 @@ async function resolveImageModel(
     // Ignore partial mock lookup failures and use built-in image seed.
   }
 
-  return modelFor("image", {}, MODEL_SEEDS);
+  return config.provider === "bedrock"
+    ? modelFor("image", {}, bedrockModelSeeds(config.bedrock.models))
+    : modelFor("image", {}, MODEL_SEEDS);
 }
 
 export async function runImageTask(
@@ -236,8 +245,8 @@ export async function runImageTask(
       }).catch(() => undefined);
     }
 
-    const models = await loadAiModels(admin);
-    const model = await resolveImageModel(admin, models);
+    const models = await loadAiModels(admin, config);
+    const model = await resolveImageModel(admin, models, config);
     if (!model) {
       throw new AiError("AI_PROVIDER_ERROR", {
         details: { reason: "no_image_model" },

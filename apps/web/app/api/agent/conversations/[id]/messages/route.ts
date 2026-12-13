@@ -26,7 +26,7 @@ export const runtime = "nodejs";
 export const maxDuration = 120;
 
 const bodySchema = z.object({
-  message: z.string().min(1).max(4000),
+  message: z.string().min(1).max(8000),
   context: z
     .object({
       route: z.string().max(240).optional(),
@@ -122,7 +122,7 @@ export async function POST(
     return NextResponse.json({ error: "That message is not valid." }, { status: 400 });
   }
 
-  const message = sanitiseText(parsed.data.message, 4000).trim();
+  const message = sanitiseText(parsed.data.message, 8000).trim();
   if (!message) {
     return NextResponse.json({ error: "Please write a message first." }, { status: 400 });
   }

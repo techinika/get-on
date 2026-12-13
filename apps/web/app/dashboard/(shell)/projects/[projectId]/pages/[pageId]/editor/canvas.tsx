@@ -723,6 +723,7 @@ export const EditorCanvas = React.memo(function EditorCanvas({
       mode: "editor",
       contactEnabled: activePlugins.includes("contact"),
       subscribeEnabled: activePlugins.includes("subscribe"),
+      showcaseEnabled: activePlugins.includes("showcase"),
       theme,
       hours: business.hours,
       address: business.address,

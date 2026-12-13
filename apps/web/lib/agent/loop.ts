@@ -14,7 +14,7 @@ import {
   type AiUsage,
 } from "@get-on/ai";
 import { createAiProvider } from "@/lib/ai/provider-factory";
-import { aiConfig } from "@/lib/ai/config";
+import { aiConfig, hasAiProviderCredentials } from "@/lib/ai/config";
 import { ensureTeamMonthlyCredits } from "@/lib/ai/jobs";
 import { moderateText } from "@/lib/ai/pipeline";
 import { ensureFreeGrant, loadAiModels, loadAiSettings } from "@/lib/ai/settings";
@@ -436,11 +436,13 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
     };
   }
   const hasCreds =
-    config.provider === "fake" ||
-    Boolean(
-      (config.workerUrl?.trim() && config.workerSecret?.trim()) ||
-        (config.accountId?.trim() && config.apiToken?.trim()),
-    );
+    typeof hasAiProviderCredentials === "function"
+      ? hasAiProviderCredentials(config)
+      : config.provider === "fake" ||
+        Boolean(
+          (config.workerUrl?.trim() && config.workerSecret?.trim()) ||
+            (config.accountId?.trim() && config.apiToken?.trim()),
+        );
   if (!hasCreds) {
     return {
       ok: false,
@@ -462,8 +464,8 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
     };
   }
 
-  const models = await loadAiModels(admin);
-  const model = modelFor("writer", {}, models);
+  const models = await loadAiModels(admin, config);
+  const model = modelFor("writer", { preferQuality: true }, models);
   if (!model) {
     return {
       ok: false,
@@ -653,7 +655,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
 
       let moderationInputUsage: AiUsage | undefined;
       if (steps === 1 && settings.moderationEnabled) {
-        const textToModerate = (latestUserMessage || inputText).slice(0, 4000);
+        const textToModerate = (latestUserMessage || inputText).slice(0, 8000);
         let moderation: { safe: boolean; categories: string[]; usage?: AiUsage };
         try {
           moderation = await moderateText(
@@ -754,7 +756,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
           : Math.max(4000, deadline - Date.now());
       const chatTimeoutMs = Math.min(55000, remainingForCall);
       const useTools = !forceTextOnly && steps < maxSteps && tools.length > 0;
-      const maxOutTokens = Math.min(900, model.maxOutputTokens > 0 ? model.maxOutputTokens : 900);
+      const maxOutTokens = Math.min(2000, model.maxOutputTokens > 0 ? model.maxOutputTokens : 2000);
 
       const runTextFallback = async (remainingMs: number, modelId = model.modelId) => {
         if (typeof provider.generateText === "function") {

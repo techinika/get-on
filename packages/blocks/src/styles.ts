@@ -643,6 +643,7 @@ export const KNOWN_SMART_KINDS = new Set([
   "banner",
   "newsletter",
   "steps",
+  "showcase",
   "plugin",
 ]);
 

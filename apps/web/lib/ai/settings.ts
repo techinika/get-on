@@ -1,6 +1,7 @@
 import type { AiModel, SkillBlock } from "@get-on/ai";
-import { MODEL_SEEDS } from "@get-on/ai";
+import { MODEL_SEEDS, bedrockModelSeeds } from "@get-on/ai";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { aiConfig, type AiConfig } from "./config";
 import { EMPTY_DESIGN_PREFS, parseDesignPrefs, type DesignPrefs } from "./design-prefs";
 import {
   DEFAULT_PROMPT_TUNING,
@@ -134,14 +135,27 @@ function toModel(row: Record<string, unknown>): AiModel {
   };
 }
 
-export async function loadAiModels(admin: Admin): Promise<AiModel[]> {
+export async function loadAiModels(
+  admin: Admin,
+  config: AiConfig = aiConfig(),
+): Promise<AiModel[]> {
   const { data } = await admin
     .from("ai_models")
     .select("*")
     .eq("enabled", true)
     .order("id");
-  if (!data || data.length === 0) return MODEL_SEEDS;
-  return data.map((row) => toModel(row as Record<string, unknown>));
+  const rows = (data ?? []).map((row) => toModel(row as Record<string, unknown>));
+
+  if (config.provider === "bedrock") {
+    const bedrockRows = rows.filter((model) => model.provider === "bedrock");
+    return bedrockRows.length > 0
+      ? bedrockRows
+      : bedrockModelSeeds(config.bedrock.models);
+  }
+
+  const workersRows = rows.filter((model) => model.provider !== "bedrock");
+  if (workersRows.length === 0) return MODEL_SEEDS;
+  return workersRows;
 }
 
 export async function loadTeamBalance(

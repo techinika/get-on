@@ -1,6 +1,7 @@
 import type { AiErrorCode, AiTaskId } from "@get-on/ai";
 import { isPageContentV5, preparePageContentForSave, validateContent } from "@get-on/blocks";
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { getCurrentTeam } from "@/lib/team";
 import { runTask } from "./pipeline";
 import {
@@ -51,12 +52,19 @@ export async function fillTemplateTextWithAi(input: {
   taskId?: Extract<AiTaskId, "template.fill" | "site.generate">;
   compact?: boolean;
   context?: string;
+  actor?: { teamId: string; userId: string; role: string };
 }): Promise<TemplateFillActionResult> {
-  const current = await getCurrentTeam();
-  if (!current) {
+  const actor = input.actor
+    ? input.actor
+    : await getCurrentTeam().then((current) =>
+        current
+          ? { teamId: current.team.teamId, userId: current.user.id, role: current.team.role }
+          : null,
+      );
+  if (!actor) {
     return { ok: false, code: "AUTH", message: "Please sign in again." };
   }
-  if (!["owner", "admin", "editor"].includes(current.team.role)) {
+  if (!["owner", "admin", "editor"].includes(actor.role)) {
     return {
       ok: false,
       code: "FORBIDDEN",
@@ -81,8 +89,8 @@ export async function fillTemplateTextWithAi(input: {
     };
   }
 
-  const supabase = await createClient();
-  const { data, error } = await supabase
+  const reader = input.actor ? createAdminClient() : await createClient();
+  const { data, error } = await reader
     .from("pages")
     .select("id, blocks, revision")
     .eq("project_id", input.projectId)
@@ -140,8 +148,8 @@ export async function fillTemplateTextWithAi(input: {
     const existingText = JSON.stringify({ slots: batch });
 
     const result = await runTask(input.taskId ?? "template.fill", {
-      teamId: current.team.teamId,
-      userId: current.user.id,
+      teamId: actor.teamId,
+      userId: actor.userId,
       projectId: input.projectId,
       userInput:
         batches.length > 1
@@ -183,6 +191,7 @@ export async function fillTemplateTextWithAi(input: {
   }
 
   const applied = applyTemplateSlots(pages, plan, replacements);
+  const writer = input.actor ? createAdminClient() : await createClient();
 
   for (const page of applied.pages) {
     if (page.changed === 0) continue;
@@ -209,11 +218,26 @@ export async function fillTemplateTextWithAi(input: {
     }
 
     const expectedRevision = revisionByPageId.get(page.id) ?? 0;
-    const { error: updateError } = await supabase.rpc("save_page_content", {
-      p_page_id: page.id,
-      p_content: payloadToSave,
-      p_expected_revision: expectedRevision,
-    });
+    const updateError = input.actor
+      ? (
+          await writer
+            .from("pages")
+            .update({
+              blocks: payloadToSave,
+              revision: expectedRevision + 1,
+              updated_by: actor.userId,
+            })
+            .eq("id", page.id)
+            .eq("project_id", input.projectId)
+            .eq("revision", expectedRevision)
+        ).error
+      : (
+          await writer.rpc("save_page_content", {
+            p_page_id: page.id,
+            p_content: payloadToSave,
+            p_expected_revision: expectedRevision,
+          })
+        ).error;
     if (updateError) {
       const isConflict = updateError.message?.includes("REVISION_CONFLICT");
       return {

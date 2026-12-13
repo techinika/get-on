@@ -52,6 +52,12 @@ export default async function AdminOverviewPage() {
               Operations
             </Link>
             <Link
+              href="/admin/diagnostics"
+              className={buttonVariants({ variant: "ghost", size: "md" })}
+            >
+              Diagnostics
+            </Link>
+            <Link
               href="/admin/teams"
               className={buttonVariants({ variant: "secondary", size: "md" })}
             >

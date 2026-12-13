@@ -1,4 +1,5 @@
 import type { Block, ContentNode, NodeType, PageContentV5 } from "./types";
+import { getShowcasePreset } from "./showcase";
 
 let seq = 0;
 
@@ -128,6 +129,22 @@ export function defaultSmartProps(kind: string): Record<string, unknown> {
           { number: "03", title: "Get started", text: "We deliver everything on schedule and support you." },
         ],
       };
+    case "showcase": {
+      const starter = getShowcasePreset("portfolio");
+      return {
+        kind: "showcase",
+        layout: "cards-grid",
+        preset: starter.id,
+        eyebrow: starter.eyebrow,
+        heading: starter.heading,
+        subheading: starter.subheading,
+        showFilters: true,
+        showDetails: true,
+        columns: "auto",
+        aspect: "landscape",
+        items: starter.items.map((item) => ({ ...item })),
+      };
+    }
     default:
       return { kind };
   }
@@ -191,6 +208,9 @@ export function createNode(
   }
   if (type === "smart" && merged.kind === "subscribe-form") {
     node.requiresPlugin = "subscribe";
+  }
+  if (type === "smart" && merged.kind === "showcase") {
+    node.requiresPlugin = "showcase";
   }
   return node;
 }
@@ -309,6 +329,7 @@ export function blockToV5Node(
     props: { ...props, kind: type },
     ...(type === "contact-form" ? { requiresPlugin: "contact" } : {}),
     ...(type === "subscribe-form" ? { requiresPlugin: "subscribe" } : {}),
+    ...(type === "showcase" ? { requiresPlugin: "showcase" } : {}),
     ...(attrs ? { attrs } : {}),
   };
 }
@@ -752,6 +773,7 @@ const BLOCK_LABELS: Record<string, string> = {
   "image-text": "Image & text",
   services: "Services",
   steps: "Steps",
+  showcase: "Showcase & Lists",
   shared: "Shared pattern",
 };
 

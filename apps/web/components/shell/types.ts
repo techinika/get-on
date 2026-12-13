@@ -28,6 +28,8 @@ export type ShellProject = {
   contactEnabled?: boolean;
   /** True when the Subscriptions plugin is on for this website. */
   subscribeEnabled?: boolean;
+  /** True when the Showcase & Lists plugin is on for this website. */
+  showcaseEnabled?: boolean;
   /** New contact messages waiting for the team. */
   unreadMessages?: number;
   /** The homepage page id, used for the quick preview link. */

@@ -10,6 +10,7 @@ import {
   type SubscriberRecord,
 } from "./types";
 import { normalizeSubscribeFieldConfig, parseSubscribeSettings } from "./validation";
+import { isShowcasePluginEnabled } from "@/lib/showcase/store";
 
 type AnySupabase = ReturnType<typeof createAdminClient>;
 
@@ -166,19 +167,21 @@ export async function loadProjectActivePluginIds(
   projectId: string,
   projectSettings?: unknown,
 ): Promise<string[]> {
-  const [{ data: installs }, subscribeFallback] = await Promise.all([
+  const [{ data: installs }, subscribeFallback, showcaseFallback] = await Promise.all([
     supabase
       .from("plugin_installs")
       .select("plugin_id, state")
       .eq("project_id", projectId)
       .eq("state", "active"),
     isSubscribePluginEnabled(supabase, projectId, projectSettings),
+    isShowcasePluginEnabled(supabase, projectId, projectSettings),
   ]);
 
   const active = new Set<string>(
     (installs ?? []).map((row) => String((row as { plugin_id: unknown }).plugin_id)),
   );
   if (subscribeFallback) active.add("subscribe");
+  if (showcaseFallback) active.add("showcase");
   return [...active];
 }
 

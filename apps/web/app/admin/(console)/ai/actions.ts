@@ -9,6 +9,7 @@ import {
   setAssistantEnabled as setAssistantEnabledRpc,
   toggleAiModel as toggleAiModelRpc,
 } from "@/lib/admin";
+import { validateCreditGrantReason } from "@/lib/credit-reasons";
 
 function invalid(code: string): never {
   redirect(`/admin/ai?error=${code}`);
@@ -129,16 +130,17 @@ export async function grantAiCredits(
 
   const teamId = String(form.get("team_id") ?? "").trim();
   const credits = Number(form.get("credits"));
-  const reason = String(form.get("reason") ?? "").trim();
+  const reasonCheck = validateCreditGrantReason(form.get("reason"));
   const rawExpires = String(form.get("expires_at") ?? "").trim();
 
   if (!teamId) return { ok: false, error: "Choose a team." };
   if (!Number.isSafeInteger(credits) || credits <= 0 || credits > 1_000_000) {
     return { ok: false, error: "Add between 1 and 1,000,000 credits." };
   }
-  if (reason.length < 3 || reason.length > 500) {
-    return { ok: false, error: "Add a reason between 3 and 500 characters." };
+  if (!reasonCheck.ok) {
+    return { ok: false, error: reasonCheck.error };
   }
+  const reason = reasonCheck.reason;
 
   let expiresAt: string | null = null;
   if (rawExpires) {
@@ -161,7 +163,7 @@ export async function grantAiCredits(
     revalidatePath("/dashboard/ai");
     return {
       ok: true,
-      message: `${credits.toLocaleString("en-GB")} credits added. New balance: ${Number(result.balance).toLocaleString("en-GB")}.`,
+      message: `${credits.toLocaleString("en-GB")} credits added ("${reason}"). New balance: ${Number(result.balance).toLocaleString("en-GB")}.`,
     };
   } catch (error) {
     return { ok: false, error: creditError(error) };

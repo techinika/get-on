@@ -91,7 +91,7 @@ function formatLimit(value: number | null | undefined): string {
 export function buildAgentPrompt(
   messages: AgentMessage[],
   context: AgentPageContext,
-  maxChars = 12000,
+  maxChars = 24000,
 ): string {
   const lines: string[] = [];
   let used = 0;

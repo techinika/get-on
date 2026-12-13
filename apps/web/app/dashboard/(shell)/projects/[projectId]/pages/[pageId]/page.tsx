@@ -264,6 +264,7 @@ export default async function PageEditorPage({ params }: Params) {
                     mode: "editor",
                     contactEnabled: activePlugins.includes("contact"),
                     subscribeEnabled: activePlugins.includes("subscribe"),
+                    showcaseEnabled: activePlugins.includes("showcase"),
                     theme,
                     hours,
                     address: typeof contact?.address === "string" ? contact.address : undefined,

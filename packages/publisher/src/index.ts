@@ -2,8 +2,10 @@ import {
   collectContentBlocks,
   compileStyles,
   isPageContentV5,
+  normalizeShowcaseLayout,
   richTextToPlain,
   sanitizeHtml,
+  showcaseInitials,
   themeGoogleFontsUrl,
   themeTokens,
   type Block,
@@ -558,6 +560,7 @@ type RenderHtmlContext = {
   pageHrefById: Map<string, string>;
   contactEnabled: boolean;
   subscribeEnabled: boolean;
+  showcaseEnabled: boolean;
   pagePath: string;
   collectedForms: ContactFormConfig[];
   thirdPartyPluginById: Map<string, NormalizedSandboxPlugin>;
@@ -975,6 +978,384 @@ function renderSubscribeFormHtml(
   return parts.join("");
 }
 
+function renderShowcaseVisualHtml(
+  item: Record<string, unknown>,
+  idx: number,
+  ctx: RenderHtmlContext,
+  className = "gs-sc-media",
+  contain = false,
+): string {
+  const title = String(item.title ?? item.name ?? `Item ${idx + 1}`);
+  const category = typeof item.category === "string" ? item.category.trim() : "";
+  const badge = typeof item.badge === "string" ? item.badge.trim() : "";
+  const indexLabel = String(idx + 1).padStart(2, "0");
+  const imgId =
+    typeof item.imageId === "string"
+      ? item.imageId
+      : typeof item.photoId === "string"
+        ? item.photoId
+        : "";
+  const img = imgId ? ctx.images.get(imgId) : undefined;
+  const mediaInner = img
+    ? `<img src="${escapeHtml(img.src)}" alt="${escapeHtml(String(item.alt ?? title ?? img.alt ?? ""))}" class="${
+        contain ? "gs-sc-img gs-sc-img--contain" : "gs-sc-img"
+      }">`
+    : `<div class="gs-sc-art" data-gs-tone-idx="${idx % 4}"><span class="gs-sc-art-label">${escapeHtml(
+        badge || category || indexLabel,
+      )}</span><span class="gs-sc-art-mark" aria-hidden="true">${escapeHtml(showcaseInitials(title))}</span></div>`;
+  return `<div class="${escapeHtml(className)}"${contain ? ' data-gs-contain="true"' : ""}>${mediaInner}</div>`;
+}
+
+function renderShowcaseDetailsHtml(item: Record<string, unknown>, showDetails: boolean): string {
+  if (!showDetails) return "";
+  const details = typeof item.details === "string" ? item.details.trim() : "";
+  if (!details) return "";
+  return `<div class="gs-sc-details-wrap"><button type="button" class="gs-sc-details-btn" data-gs-sc-expand="" aria-expanded="false">Details</button><p class="gs-sc-details-panel" data-gs-sc-details="" hidden>${escapeHtml(
+    details,
+  )}</p></div>`;
+}
+
+function renderShowcaseLinkHtml(
+  item: Record<string, unknown>,
+  ctx: RenderHtmlContext,
+  buttonStyle = false,
+): string {
+  const label = typeof item.buttonLabel === "string" ? item.buttonLabel.trim() : "";
+  if (!label) return "";
+  const href = item.buttonLink ? resolveLinkHref(item.buttonLink, ctx.pageHrefById) : "#contact";
+  const cls = buttonStyle ? (item.highlighted ? "gs-btn" : "gs-btn gs-btn--secondary") : "gs-sc-link";
+  return `<a href="${escapeHtml(href)}" class="${cls}">${escapeHtml(label)}</a>`;
+}
+
+function renderShowcaseHtml(
+  _rawId: string,
+  props: Record<string, unknown>,
+  ctx: RenderHtmlContext,
+  nodeAttrs: string,
+  extraClasses = "",
+): string {
+  if (!ctx.showcaseEnabled) {
+    return "";
+  }
+  const normalizedLayout = normalizeShowcaseLayout(props.layout);
+  const showFilters = props.showFilters !== false;
+  const showDetails = props.showDetails !== false;
+  const columns = typeof props.columns === "string" && props.columns ? props.columns : "auto";
+  const aspect = typeof props.aspect === "string" && props.aspect ? props.aspect : "landscape";
+  const eyebrow = typeof props.eyebrow === "string" ? props.eyebrow : "";
+  const heading = typeof props.heading === "string" ? props.heading : "";
+  const subheading = typeof props.subheading === "string" ? props.subheading : "";
+  const text = typeof props.text === "string" ? props.text : "";
+  const items = Array.isArray(props.items)
+    ? (props.items as Array<Record<string, unknown>>)
+    : [];
+
+  const categories: string[] = [];
+  const seenCats = new Set<string>();
+  for (const item of items) {
+    const cat = typeof item.category === "string" ? item.category.trim() : "";
+    if (cat && !seenCats.has(cat)) {
+      seenCats.add(cat);
+      categories.push(cat);
+    }
+  }
+
+  const sectionClass = ["gs-section", extraClasses].filter(Boolean).join(" ");
+  const parts: string[] = [];
+  parts.push(
+    `<section class="${escapeHtml(sectionClass)}" ${nodeAttrs} data-gs-layout="${escapeHtml(
+      normalizedLayout,
+    )}"><div class="gs-container">`,
+  );
+  if (eyebrow) parts.push(`<p class="gs-badge">${escapeHtml(eyebrow)}</p>`);
+  if (heading) parts.push(`<h2 style="font-size:clamp(1.5rem,2.5vw,2.25rem)">${escapeHtml(heading)}</h2>`);
+  if (subheading) parts.push(`<p style="font-size:1.125rem;opacity:.85;max-width:60ch">${escapeHtml(subheading)}</p>`);
+  if (text) parts.push(`<p style="max-width:65ch">${escapeHtml(text)}</p>`);
+
+  const btn1 = typeof props.buttonLabel === "string" ? props.buttonLabel : "";
+  const btn2 = typeof props.button2Label === "string" ? props.button2Label : "";
+  if (btn1 || btn2) {
+    parts.push(`<div class="gs-hero-actions" style="margin-top:20px;display:flex;gap:12px;flex-wrap:wrap">`);
+    if (btn1) {
+      parts.push(`<a class="gs-btn" href="${escapeHtml(resolveLinkHref(props.buttonLink, ctx.pageHrefById))}">${escapeHtml(btn1)}</a>`);
+    }
+    if (btn2) {
+      parts.push(
+        `<a class="gs-btn gs-btn--secondary" href="${escapeHtml(resolveLinkHref(props.button2Link, ctx.pageHrefById))}">${escapeHtml(btn2)}</a>`,
+      );
+    }
+    parts.push(`</div>`);
+  }
+
+  if (items.length > 0) {
+    parts.push(
+      `<div class="gs-sc-wrap" data-gs-showcase="" data-gs-sc-layout="${escapeHtml(
+        normalizedLayout,
+      )}" data-gs-cols="${escapeHtml(columns)}" data-gs-aspect="${escapeHtml(aspect)}">`,
+    );
+
+    if (showFilters && categories.length >= 2) {
+      parts.push(`<div class="gs-sc-filters" role="tablist" aria-label="Filter items">`);
+      ["All", ...categories].forEach((cat, cIdx) => {
+        parts.push(
+          `<button type="button" role="tab" aria-selected="${cIdx === 0 ? "true" : "false"}" data-gs-sc-filter="${escapeHtml(
+            cat,
+          )}" class="gs-sc-filter-btn${cIdx === 0 ? " is-active" : ""}">${escapeHtml(cat)}</button>`,
+        );
+      });
+      parts.push(`</div>`);
+    }
+
+    const renderCard = (item: Record<string, unknown>, idx: number, variant: string): string => {
+      const title = String(item.title ?? item.name ?? `Item ${idx + 1}`);
+      const role = typeof item.role === "string" ? item.role.trim() : "";
+      const category = typeof item.category === "string" ? item.category.trim() : "";
+      const badge = typeof item.badge === "string" ? item.badge.trim() : "";
+      const year = typeof item.year === "string" ? item.year.trim() : "";
+      const price = typeof item.price === "string" ? item.price.trim() : "";
+      const copy =
+        typeof item.text === "string" && item.text.trim()
+          ? item.text.trim()
+          : typeof item.description === "string"
+            ? item.description.trim()
+            : "";
+      const features = Array.isArray(item.features)
+        ? item.features.map((f) => String(f).trim()).filter(Boolean)
+        : [];
+      const metaHeader = [badge, category, year].filter(Boolean).join(" · ");
+      const catAttr = category ? ` data-gs-category="${escapeHtml(category)}"` : "";
+      const hlAttr = item.highlighted ? ' data-gs-highlighted="true"' : "";
+      const commonItemAttrs = `data-gs-part="item-${idx}"${catAttr}${hlAttr}`;
+
+      if (variant === "overlay-gallery") {
+        return `<article class="gs-sc-overlay-card" ${commonItemAttrs}>${renderShowcaseVisualHtml(
+          item,
+          idx,
+          ctx,
+          "gs-sc-overlay-bg",
+        )}<div class="gs-sc-overlay-scrim">${
+          metaHeader ? `<p class="gs-sc-overlay-meta">${escapeHtml(metaHeader)}</p>` : ""
+        }<div class="gs-sc-overlay-head"><h3>${escapeHtml(title)}</h3>${
+          price ? `<span class="gs-sc-overlay-price">${escapeHtml(price)}</span>` : ""
+        }</div>${copy ? `<p class="gs-sc-overlay-copy">${escapeHtml(copy)}</p>` : ""}${
+          item.buttonLabel ? `<div class="gs-sc-overlay-action">${renderShowcaseLinkHtml(item, ctx)}</div>` : ""
+        }</div></article>`;
+      }
+
+      if (variant === "editorial-list") {
+        return `<article class="gs-sc-list-row" ${commonItemAttrs}><span class="gs-sc-index">${String(idx + 1).padStart(
+          2,
+          "0",
+        )}</span>${renderShowcaseVisualHtml(item, idx, ctx, "gs-sc-list-thumb")}<div class="gs-sc-list-main">${
+          metaHeader ? `<p class="gs-sc-meta">${escapeHtml(metaHeader)}</p>` : ""
+        }<div class="gs-sc-head"><div><h3>${escapeHtml(title)}</h3>${
+          role ? `<p class="gs-sc-role">${escapeHtml(role)}</p>` : ""
+        }</div>${price ? `<span class="gs-sc-price">${escapeHtml(price)}</span>` : ""}</div>${
+          copy ? `<p class="gs-sc-copy">${escapeHtml(copy)}</p>` : ""
+        }${features.length > 0 ? `<p class="gs-sc-inline-specs">${escapeHtml(features.join(" · "))}</p>` : ""}<div class="gs-sc-actions">${renderShowcaseLinkHtml(
+          item,
+          ctx,
+        )}${renderShowcaseDetailsHtml(item, showDetails)}</div></div></article>`;
+      }
+
+      if (variant === "directory-table") {
+        return `<article class="gs-sc-dir-row" ${commonItemAttrs}><div class="gs-sc-dir-primary">${renderShowcaseVisualHtml(
+          item,
+          idx,
+          ctx,
+          "gs-sc-dir-thumb",
+          true,
+        )}<div class="gs-sc-dir-title-wrap"><h3>${escapeHtml(title)}</h3>${
+          copy ? `<p class="gs-sc-dir-copy">${escapeHtml(copy)}</p>` : ""
+        }</div></div><div class="gs-sc-dir-cell" data-label="Category">${escapeHtml(
+          category || "—",
+        )}</div><div class="gs-sc-dir-cell" data-label="Stage / Role">${escapeHtml(
+          [role, badge, year].filter(Boolean).join(" · ") || "—",
+        )}</div><div class="gs-sc-dir-cell gs-sc-price" data-label="Metric / Rate">${escapeHtml(
+          price || "—",
+        )}</div><div class="gs-sc-dir-action">${renderShowcaseLinkHtml(item, ctx)}</div></article>`;
+      }
+
+      if (variant === "logo-wall") {
+        return `<article class="gs-sc-logo-card" ${commonItemAttrs}>${renderShowcaseVisualHtml(
+          item,
+          idx,
+          ctx,
+          "gs-sc-logo-frame",
+          true,
+        )}<div class="gs-sc-logo-body">${metaHeader ? `<p class="gs-sc-meta">${escapeHtml(metaHeader)}</p>` : ""}<div class="gs-sc-head"><h3>${escapeHtml(
+          title,
+        )}</h3>${price ? `<span class="gs-sc-price">${escapeHtml(price)}</span>` : ""}</div>${
+          role ? `<p class="gs-sc-role">${escapeHtml(role)}</p>` : ""
+        }${copy ? `<p class="gs-sc-copy">${escapeHtml(copy)}</p>` : ""}<div class="gs-sc-actions">${renderShowcaseLinkHtml(
+          item,
+          ctx,
+        )}${renderShowcaseDetailsHtml(item, showDetails)}</div></div></article>`;
+      }
+
+      if (variant === "alternating-rows") {
+        const rev = idx % 2 === 1 ? ' data-gs-reverse="true"' : "";
+        return `<article class="gs-sc-alt-row" ${commonItemAttrs}${rev}>${renderShowcaseVisualHtml(
+          item,
+          idx,
+          ctx,
+          "gs-sc-alt-media",
+        )}<div class="gs-sc-alt-body">${metaHeader ? `<p class="gs-sc-meta">${escapeHtml(metaHeader)}</p>` : ""}<div class="gs-sc-head"><div><h3>${escapeHtml(
+          title,
+        )}</h3>${role ? `<p class="gs-sc-role">${escapeHtml(role)}</p>` : ""}</div>${
+          price ? `<span class="gs-sc-price">${escapeHtml(price)}</span>` : ""
+        }</div>${copy ? `<p class="gs-sc-copy">${escapeHtml(copy)}</p>` : ""}${
+          features.length > 0
+            ? `<ul class="gs-sc-features">${features.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}</ul>`
+            : ""
+        }<div class="gs-sc-actions">${renderShowcaseLinkHtml(item, ctx, true)}${renderShowcaseDetailsHtml(
+          item,
+          showDetails,
+        )}</div></div></article>`;
+      }
+
+      if (variant === "timeline-milestones") {
+        return `<article class="gs-sc-timeline-item" ${commonItemAttrs}><div class="gs-sc-timeline-marker" aria-hidden="true"><span>${escapeHtml(
+          year || String(idx + 1).padStart(2, "0"),
+        )}</span></div><div class="gs-sc-timeline-card">${
+          metaHeader ? `<p class="gs-sc-meta">${escapeHtml(metaHeader)}</p>` : ""
+        }<div class="gs-sc-head"><div><h3>${escapeHtml(title)}</h3>${
+          role ? `<p class="gs-sc-role">${escapeHtml(role)}</p>` : ""
+        }</div>${price ? `<span class="gs-sc-price">${escapeHtml(price)}</span>` : ""}</div>${
+          copy ? `<p class="gs-sc-copy">${escapeHtml(copy)}</p>` : ""
+        }${
+          features.length > 0
+            ? `<ul class="gs-sc-features">${features.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}</ul>`
+            : ""
+        }<div class="gs-sc-actions">${renderShowcaseLinkHtml(item, ctx)}${renderShowcaseDetailsHtml(
+          item,
+          showDetails,
+        )}</div></div></article>`;
+      }
+
+      if (variant === "comparison-tiers") {
+        return `<article class="gs-sc-tier-card" ${commonItemAttrs}><div class="gs-sc-tier-top">${
+          metaHeader ? `<p class="gs-sc-meta">${escapeHtml(metaHeader)}</p>` : ""
+        }<h3>${escapeHtml(title)}</h3>${role ? `<p class="gs-sc-role">${escapeHtml(role)}</p>` : ""}${
+          price ? `<p class="gs-sc-tier-price">${escapeHtml(price)}</p>` : ""
+        }${copy ? `<p class="gs-sc-copy">${escapeHtml(copy)}</p>` : ""}</div>${
+          features.length > 0
+            ? `<ul class="gs-sc-features gs-sc-features--check">${features
+                .map((f) => `<li>${escapeHtml(f)}</li>`)
+                .join("")}</ul>`
+            : ""
+        }<div class="gs-sc-tier-foot">${renderShowcaseDetailsHtml(item, showDetails)}${renderShowcaseLinkHtml(
+          item,
+          ctx,
+          true,
+        )}</div></article>`;
+      }
+
+      const cardClass =
+        variant === "bento" && idx === 0
+          ? "gs-sc-card gs-sc-bento-lead"
+          : variant === "masonry"
+            ? `gs-sc-card gs-sc-masonry-card gs-sc-masonry-card--${idx % 3}`
+            : "gs-sc-card";
+
+      return `<article class="${cardClass}" ${commonItemAttrs}>${renderShowcaseVisualHtml(
+        item,
+        idx,
+        ctx,
+      )}<div class="gs-sc-card-body">${
+        metaHeader ? `<p class="gs-sc-meta">${escapeHtml(metaHeader)}</p>` : ""
+      }<div class="gs-sc-head"><div><h3>${escapeHtml(title)}</h3>${
+        role ? `<p class="gs-sc-role">${escapeHtml(role)}</p>` : ""
+      }</div>${price ? `<span class="gs-sc-price">${escapeHtml(price)}</span>` : ""}</div>${
+        copy ? `<p class="gs-sc-copy">${escapeHtml(copy)}</p>` : ""
+      }${
+        features.length > 0
+          ? `<ul class="gs-sc-features">${features.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}</ul>`
+          : ""
+      }<div class="gs-sc-actions">${renderShowcaseLinkHtml(item, ctx)}${renderShowcaseDetailsHtml(
+        item,
+        showDetails,
+      )}</div></div></article>`;
+    };
+
+    if (normalizedLayout === "carousel-strip") {
+      parts.push(`<div class="gs-sc-carousel-wrap"><div class="gs-sc-carousel-controls"><span class="gs-sc-carousel-count">${
+        items.length
+      } ${items.length === 1 ? "item" : "items"}</span><div class="gs-sc-carousel-btns"><button type="button" class="gs-sc-arrow-btn" data-gs-sc-prev="" aria-label="Scroll previous">←</button><button type="button" class="gs-sc-arrow-btn" data-gs-sc-next="" aria-label="Scroll next">→</button></div></div><div class="gs-sc-carousel-track" data-gs-sc-track="">`);
+      items.forEach((item, idx) => parts.push(renderCard(item, idx, "carousel-strip")));
+      parts.push(`</div></div>`);
+    } else if (normalizedLayout === "split-spotlight") {
+      parts.push(`<div class="gs-sc-spotlight"><div class="gs-sc-spot-nav" role="tablist" aria-label="Select item to inspect">`);
+      items.forEach((item, idx) => {
+        const title = String(item.title ?? item.name ?? `Item ${idx + 1}`);
+        const sub = [item.category, item.year, item.price]
+          .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+          .join(" · ");
+        const category = typeof item.category === "string" ? item.category.trim() : "";
+        parts.push(
+          `<button type="button" role="tab" aria-selected="${idx === 0 ? "true" : "false"}" data-gs-sc-spot-btn="${idx}"${
+            category ? ` data-gs-category="${escapeHtml(category)}"` : ""
+          } class="gs-sc-spot-btn${idx === 0 ? " is-active" : ""}"><span class="gs-sc-index">${String(
+            idx + 1,
+          ).padStart(2, "0")}</span><span class="gs-sc-spot-btn-text"><strong>${escapeHtml(title)}</strong>${
+            sub ? `<small>${escapeHtml(sub)}</small>` : ""
+          }</span></button>`,
+        );
+      });
+      parts.push(`</div><div class="gs-sc-spot-stages">`);
+      items.forEach((item, idx) => {
+        const title = String(item.title ?? item.name ?? `Item ${idx + 1}`);
+        const role = typeof item.role === "string" ? item.role.trim() : "";
+        const price = typeof item.price === "string" ? item.price.trim() : "";
+        const copy = typeof item.text === "string" ? item.text.trim() : "";
+        const details = typeof item.details === "string" ? item.details.trim() : "";
+        const features = Array.isArray(item.features)
+          ? item.features.map((f) => String(f).trim()).filter(Boolean)
+          : [];
+        const meta = [item.badge, item.category, item.year]
+          .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+          .join(" · ");
+        parts.push(
+          `<div class="gs-sc-spot-stage" data-gs-sc-spot-panel="${idx}"${idx === 0 ? "" : " hidden"}>${renderShowcaseVisualHtml(
+            item,
+            idx,
+            ctx,
+            "gs-sc-spot-media",
+          )}<div class="gs-sc-spot-body">${meta ? `<p class="gs-sc-meta">${escapeHtml(meta)}</p>` : ""}<div class="gs-sc-head"><div><h3>${escapeHtml(
+            title,
+          )}</h3>${role ? `<p class="gs-sc-role">${escapeHtml(role)}</p>` : ""}</div>${
+            price ? `<span class="gs-sc-price">${escapeHtml(price)}</span>` : ""
+          }</div>${copy ? `<p class="gs-sc-copy">${escapeHtml(copy)}</p>` : ""}${
+            details ? `<p class="gs-sc-spot-details">${escapeHtml(details)}</p>` : ""
+          }${
+            features.length > 0
+              ? `<ul class="gs-sc-features gs-sc-features--check">${features
+                  .map((f) => `<li>${escapeHtml(f)}</li>`)
+                  .join("")}</ul>`
+              : ""
+          }${
+            item.buttonLabel ? `<div class="gs-sc-actions">${renderShowcaseLinkHtml(item, ctx, true)}</div>` : ""
+          }</div></div>`,
+        );
+      });
+      parts.push(`</div></div>`);
+    } else if (normalizedLayout === "directory-table") {
+      parts.push(`<div class="gs-sc-directory"><div class="gs-sc-dir-header" aria-hidden="true"><span>Name</span><span>Category</span><span>Stage / Role</span><span>Metric / Rate</span><span>Link</span></div>`);
+      items.forEach((item, idx) => parts.push(renderCard(item, idx, "directory-table")));
+      parts.push(`</div>`);
+    } else {
+      parts.push(`<div class="gs-sc-container gs-sc-container--${escapeHtml(normalizedLayout)}">`);
+      items.forEach((item, idx) => parts.push(renderCard(item, idx, normalizedLayout)));
+      parts.push(`</div>`);
+    }
+
+    parts.push(`</div>`);
+  }
+
+  parts.push(`</div></section>`);
+  return parts.join("");
+}
+
 function renderCardItemHtml(
   item: Record<string, unknown>,
   idx: number,
@@ -1088,6 +1469,9 @@ function renderSmartBlockHtml(
   }
   if (type === "subscribe-form") {
     return renderSubscribeFormHtml(rawId, props, ctx, attrs);
+  }
+  if (type === "showcase") {
+    return renderShowcaseHtml(rawId, props, ctx, attrs, extraClasses);
   }
   if (type === "plugin" || (type === "custom-code" && typeof props.pluginId === "string")) {
     return renderPluginBlockHtml(rawId, props, ctx, extraClasses, resolvedAnchorId);
@@ -1682,6 +2066,87 @@ statusEl.setAttribute("data-state","error");
 }
 }
 });
+api.register("showcase",{
+init:function(){
+var wraps=document.querySelectorAll("[data-gs-showcase]");
+for(var i=0;i<wraps.length;i+=1){
+(function(wrap){
+var filterBtns=wrap.querySelectorAll("[data-gs-sc-filter]");
+var itemEls=wrap.querySelectorAll("[data-gs-part^='item-'],[data-gs-sc-spot-btn]");
+var spotBtns=wrap.querySelectorAll("[data-gs-sc-spot-btn]");
+var spotPanels=wrap.querySelectorAll("[data-gs-sc-spot-panel]");
+function activateSpot(idxStr){
+for(var sb=0;sb<spotBtns.length;sb+=1){
+var isMatch=spotBtns[sb].getAttribute("data-gs-sc-spot-btn")===idxStr;
+spotBtns[sb].setAttribute("aria-selected",isMatch?"true":"false");
+if(isMatch){spotBtns[sb].classList.add("is-active");}else{spotBtns[sb].classList.remove("is-active");}
+}
+for(var sp=0;sp<spotPanels.length;sp+=1){
+if(spotPanels[sp].getAttribute("data-gs-sc-spot-panel")===idxStr){spotPanels[sp].removeAttribute("hidden");}else{spotPanels[sp].setAttribute("hidden","");}
+}
+}
+for(var f=0;f<filterBtns.length;f+=1){
+(function(btn){
+btn.addEventListener("click",function(){
+var cat=btn.getAttribute("data-gs-sc-filter")||"All";
+for(var x=0;x<filterBtns.length;x+=1){
+var on=filterBtns[x]===btn;
+filterBtns[x].setAttribute("aria-selected",on?"true":"false");
+if(on){filterBtns[x].classList.add("is-active");}else{filterBtns[x].classList.remove("is-active");}
+}
+var firstVisibleSpot=null;
+for(var k=0;k<itemEls.length;k+=1){
+var itemCat=itemEls[k].getAttribute("data-gs-category")||"";
+var show=cat==="All"||itemCat===cat;
+if(show){
+itemEls[k].removeAttribute("hidden");
+if(firstVisibleSpot===null&&itemEls[k].hasAttribute("data-gs-sc-spot-btn")){
+firstVisibleSpot=itemEls[k].getAttribute("data-gs-sc-spot-btn");
+}
+}else{
+itemEls[k].setAttribute("hidden","");
+}
+}
+if(firstVisibleSpot!==null){activateSpot(firstVisibleSpot);}
+});
+})(filterBtns[f]);
+}
+for(var b=0;b<spotBtns.length;b+=1){
+(function(btn){
+btn.addEventListener("click",function(){
+var idxStr=btn.getAttribute("data-gs-sc-spot-btn");
+if(idxStr!==null)activateSpot(idxStr);
+});
+})(spotBtns[b]);
+}
+var prevBtn=wrap.querySelector("[data-gs-sc-prev]");
+var nextBtn=wrap.querySelector("[data-gs-sc-next]");
+var track=wrap.querySelector("[data-gs-sc-track]");
+function stepTrack(dir){
+if(!track)return;
+var dist=Math.max(280,Math.round(track.clientWidth*0.78))*dir;
+if(typeof track.scrollBy==="function"){track.scrollBy({left:dist,behavior:"smooth"});}else{track.scrollLeft+=dist;}
+}
+if(prevBtn)prevBtn.addEventListener("click",function(){stepTrack(-1);});
+if(nextBtn)nextBtn.addEventListener("click",function(){stepTrack(1);});
+var expandBtns=wrap.querySelectorAll("[data-gs-sc-expand]");
+for(var e=0;e<expandBtns.length;e+=1){
+(function(btn){
+btn.addEventListener("click",function(){
+var box=btn.closest(".gs-sc-details-wrap");
+var panel=box?box.querySelector("[data-gs-sc-details]"):null;
+if(!panel)return;
+var open=btn.getAttribute("aria-expanded")==="true";
+btn.setAttribute("aria-expanded",open?"false":"true");
+btn.textContent=open?"Details":"Hide details";
+if(open){panel.setAttribute("hidden","");}else{panel.removeAttribute("hidden");}
+});
+})(expandBtns[e]);
+}
+})(wraps[i]);
+}
+}
+});
 api.register("analytics",{
 init:function(ctx){
 if(!ctx.has("analytics"))return;
@@ -2183,6 +2648,7 @@ export function renderHtml(input: {
     pageHrefById,
     contactEnabled: Boolean(input.contactEnabled || activePlugins.includes("contact")),
     subscribeEnabled: activePlugins.includes("subscribe"),
+    showcaseEnabled: activePlugins.includes("showcase"),
     pagePath: input.pagePath,
     collectedForms: input.collectedForms ?? [],
     thirdPartyPluginById,

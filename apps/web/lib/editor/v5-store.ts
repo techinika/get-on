@@ -374,9 +374,15 @@ export function smartNodeToContainerTree(node: ContentNode): ContentNode | null 
       if (typeof item.role === "string" && item.role.trim()) {
         cardChildren.push(createNode("text", { text: item.role.trim() }));
       }
+      if (typeof item.year === "string" && item.year.trim()) {
+        cardChildren.push(createNode("text", { text: item.year.trim() }));
+      }
       const copy = item.text ?? item.description ?? item.quote ?? item.answer;
       if (typeof copy === "string" && copy.trim()) {
         cardChildren.push(createNode("text", { text: copy.trim() }));
+      }
+      if (typeof item.details === "string" && item.details.trim()) {
+        cardChildren.push(createNode("text", { text: item.details.trim() }));
       }
       if (typeof item.author === "string" && item.author.trim()) {
         cardChildren.push(createNode("text", { text: `— ${item.author.trim()}` }));

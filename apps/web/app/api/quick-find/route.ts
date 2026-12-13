@@ -8,6 +8,7 @@ import {
   quickFindKey,
 } from "@/lib/quick-find-cache";
 import { isSubscribePluginEnabled } from "@/lib/subscribe/store";
+import { isShowcasePluginEnabled } from "@/lib/showcase/store";
 
 export const dynamic = "force-dynamic";
 
@@ -59,7 +60,7 @@ export async function GET(request: Request) {
     let pages: QuickFindItem[] = [];
     let projectItems: QuickFindItem[] = [];
     if (projectId) {
-      const [{ data: install }, subscribeEnabled] = await Promise.all([
+      const [{ data: install }, subscribeEnabled, showcaseEnabled] = await Promise.all([
         supabase
           .from("plugin_installs")
           .select("state")
@@ -67,6 +68,7 @@ export async function GET(request: Request) {
           .eq("plugin_id", "contact")
           .maybeSingle(),
         isSubscribePluginEnabled(supabase, projectId),
+        isShowcasePluginEnabled(supabase, projectId),
       ]);
 
       projectItems = [
@@ -121,6 +123,15 @@ export async function GET(request: Request) {
           title: "Subscribers",
           detail: "Manage subscribers & email campaigns",
           href: `/dashboard/projects/${projectId}/subscribers`,
+          icon: "link",
+        });
+      }
+      if (showcaseEnabled) {
+        projectItems.push({
+          id: "project-showcase",
+          title: "Showcase & Lists",
+          detail: "Portfolios, products, services & company cards",
+          href: `/dashboard/projects/${projectId}/plugins/showcase`,
           icon: "link",
         });
       }

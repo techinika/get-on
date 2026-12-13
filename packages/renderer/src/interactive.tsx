@@ -3,6 +3,10 @@
 import * as React from "react";
 
 import {
+  normalizeShowcaseLayout,
+  showcaseInitials,
+} from "@get-on/blocks";
+import {
   renderCardMeta,
   type ResolvedItem,
   type ResolvedMedia,
@@ -441,3 +445,603 @@ export function SubscribeFormClient({
   );
 }
 
+function ShowcaseVisual({
+  item,
+  index,
+  contain = false,
+  className = "gs-sc-media",
+}: {
+  item: ResolvedItem;
+  index: number;
+  contain?: boolean;
+  className?: string;
+}) {
+  const title = String(item.title ?? item.name ?? `Item ${index + 1}`);
+  const category = typeof item.category === "string" ? item.category.trim() : "";
+  const badge = typeof item.badge === "string" ? item.badge.trim() : "";
+  const indexLabel = String(index + 1).padStart(2, "0");
+
+  return (
+    <div className={className} data-gs-contain={contain ? "true" : undefined}>
+      {item._img ? (
+        <img
+          src={item._img.src}
+          alt={String(item.alt ?? title ?? item._img.alt ?? "")}
+          className={contain ? "gs-sc-img gs-sc-img--contain" : "gs-sc-img"}
+        />
+      ) : (
+        <div className="gs-sc-art" data-gs-tone-idx={index % 4}>
+          <span className="gs-sc-art-label">{badge || category || indexLabel}</span>
+          <span className="gs-sc-art-mark" aria-hidden>
+            {showcaseInitials(title)}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ShowcaseClient({
+  items,
+  layout = "cards-grid",
+  showFilters = true,
+  showDetails = true,
+  columns = "auto",
+  aspect = "landscape",
+}: {
+  items: ResolvedItem[];
+  layout?: string;
+  showFilters?: boolean;
+  showDetails?: boolean;
+  columns?: string;
+  aspect?: string;
+}) {
+  const normalizedLayout = normalizeShowcaseLayout(layout);
+  const categories = React.useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const item of items) {
+      const cat = typeof item.category === "string" ? item.category.trim() : "";
+      if (cat && !seen.has(cat)) {
+        seen.add(cat);
+        list.push(cat);
+      }
+    }
+    return list;
+  }, [items]);
+
+  const [activeCategory, setActiveCategory] = React.useState("All");
+  const [spotlightIdx, setSpotlightIdx] = React.useState(0);
+  const [expandedIdx, setExpandedIdx] = React.useState<number | null>(null);
+  const trackRef = React.useRef<HTMLDivElement>(null);
+
+  const visibleEntries = React.useMemo(() => {
+    return items
+      .map((item, origIdx) => ({ item, origIdx }))
+      .filter(({ item }) => {
+        if (activeCategory === "All") return true;
+        const cat = typeof item.category === "string" ? item.category.trim() : "";
+        return cat === activeCategory;
+      });
+  }, [items, activeCategory]);
+
+  React.useEffect(() => {
+    if (visibleEntries.length === 0) return;
+    if (!visibleEntries.some((entry) => entry.origIdx === spotlightIdx)) {
+      setSpotlightIdx(visibleEntries[0]!.origIdx);
+    }
+  }, [visibleEntries, spotlightIdx]);
+
+  function stepCarousel(dir: -1 | 1) {
+    const track = trackRef.current;
+    if (!track) return;
+    const distance = Math.max(280, Math.round(track.clientWidth * 0.78)) * dir;
+    track.scrollBy({ left: distance, behavior: "smooth" });
+  }
+
+  function renderDetailsDrawer(item: ResolvedItem, origIdx: number) {
+    if (!showDetails) return null;
+    const details = typeof item.details === "string" ? item.details.trim() : "";
+    if (!details) return null;
+    const open = expandedIdx === origIdx;
+    return (
+      <div className="gs-sc-details-wrap">
+        <button
+          type="button"
+          className="gs-sc-details-btn"
+          data-gs-sc-expand=""
+          aria-expanded={open}
+          onClick={() => setExpandedIdx(open ? null : origIdx)}
+        >
+          {open ? "Hide details" : "Details"}
+        </button>
+        {open ? (
+          <p className="gs-sc-details-panel" data-gs-sc-details="">
+            {details}
+          </p>
+        ) : null}
+      </div>
+    );
+  }
+
+  function renderItemLink(item: ResolvedItem, buttonStyle = false) {
+    const label = typeof item.buttonLabel === "string" ? item.buttonLabel.trim() : "";
+    if (!label) return null;
+    const href = item._href || "#contact";
+    return (
+      <a
+        href={href}
+        className={buttonStyle ? (item.highlighted ? "gs-btn" : "gs-btn gs-btn--secondary") : "gs-sc-link"}
+      >
+        {label}
+      </a>
+    );
+  }
+
+  function renderItemCard(item: ResolvedItem, origIdx: number, variant: string) {
+    const title = String(item.title ?? item.name ?? `Item ${origIdx + 1}`);
+    const role = typeof item.role === "string" ? item.role.trim() : "";
+    const category = typeof item.category === "string" ? item.category.trim() : "";
+    const badge = typeof item.badge === "string" ? item.badge.trim() : "";
+    const year = typeof item.year === "string" ? item.year.trim() : "";
+    const price = typeof item.price === "string" ? item.price.trim() : "";
+    const copy =
+      typeof item.text === "string" && item.text.trim()
+        ? item.text.trim()
+        : typeof item.description === "string"
+          ? item.description.trim()
+          : "";
+    const features = Array.isArray(item.features)
+      ? item.features.map((f) => String(f).trim()).filter(Boolean)
+      : [];
+    const metaHeader = [badge, category, year].filter(Boolean).join(" · ");
+
+    if (variant === "overlay-gallery") {
+      return (
+        <article
+          key={origIdx}
+          className="gs-sc-overlay-card"
+          data-gs-part={`item-${origIdx}`}
+          data-gs-category={category || undefined}
+          data-gs-highlighted={item.highlighted ? "true" : undefined}
+        >
+          <ShowcaseVisual item={item} index={origIdx} className="gs-sc-overlay-bg" />
+          <div className="gs-sc-overlay-scrim">
+            {metaHeader ? <p className="gs-sc-overlay-meta">{metaHeader}</p> : null}
+            <div className="gs-sc-overlay-head">
+              <h3>{title}</h3>
+              {price ? <span className="gs-sc-overlay-price">{price}</span> : null}
+            </div>
+            {copy ? <p className="gs-sc-overlay-copy">{copy}</p> : null}
+            {item.buttonLabel ? (
+              <div className="gs-sc-overlay-action">{renderItemLink(item)}</div>
+            ) : null}
+          </div>
+        </article>
+      );
+    }
+
+    if (variant === "editorial-list") {
+      return (
+        <article
+          key={origIdx}
+          className="gs-sc-list-row"
+          data-gs-part={`item-${origIdx}`}
+          data-gs-category={category || undefined}
+          data-gs-highlighted={item.highlighted ? "true" : undefined}
+        >
+          <span className="gs-sc-index">{String(origIdx + 1).padStart(2, "0")}</span>
+          <ShowcaseVisual item={item} index={origIdx} className="gs-sc-list-thumb" />
+          <div className="gs-sc-list-main">
+            {metaHeader ? <p className="gs-sc-meta">{metaHeader}</p> : null}
+            <div className="gs-sc-head">
+              <div>
+                <h3>{title}</h3>
+                {role ? <p className="gs-sc-role">{role}</p> : null}
+              </div>
+              {price ? <span className="gs-sc-price">{price}</span> : null}
+            </div>
+            {copy ? <p className="gs-sc-copy">{copy}</p> : null}
+            {features.length > 0 ? (
+              <p className="gs-sc-inline-specs">{features.join(" · ")}</p>
+            ) : null}
+            <div className="gs-sc-actions">
+              {renderItemLink(item)}
+              {renderDetailsDrawer(item, origIdx)}
+            </div>
+          </div>
+        </article>
+      );
+    }
+
+    if (variant === "directory-table") {
+      return (
+        <article
+          key={origIdx}
+          className="gs-sc-dir-row"
+          data-gs-part={`item-${origIdx}`}
+          data-gs-category={category || undefined}
+          data-gs-highlighted={item.highlighted ? "true" : undefined}
+        >
+          <div className="gs-sc-dir-primary">
+            <ShowcaseVisual item={item} index={origIdx} contain className="gs-sc-dir-thumb" />
+            <div className="gs-sc-dir-title-wrap">
+              <h3>{title}</h3>
+              {copy ? <p className="gs-sc-dir-copy">{copy}</p> : null}
+            </div>
+          </div>
+          <div className="gs-sc-dir-cell" data-label="Category">
+            {category || "—"}
+          </div>
+          <div className="gs-sc-dir-cell" data-label="Stage / Role">
+            {[role, badge, year].filter(Boolean).join(" · ") || "—"}
+          </div>
+          <div className="gs-sc-dir-cell gs-sc-price" data-label="Metric / Rate">
+            {price || "—"}
+          </div>
+          <div className="gs-sc-dir-action">
+            {renderItemLink(item)}
+          </div>
+        </article>
+      );
+    }
+
+    if (variant === "logo-wall") {
+      return (
+        <article
+          key={origIdx}
+          className="gs-sc-logo-card"
+          data-gs-part={`item-${origIdx}`}
+          data-gs-category={category || undefined}
+          data-gs-highlighted={item.highlighted ? "true" : undefined}
+        >
+          <ShowcaseVisual item={item} index={origIdx} contain className="gs-sc-logo-frame" />
+          <div className="gs-sc-logo-body">
+            {metaHeader ? <p className="gs-sc-meta">{metaHeader}</p> : null}
+            <div className="gs-sc-head">
+              <h3>{title}</h3>
+              {price ? <span className="gs-sc-price">{price}</span> : null}
+            </div>
+            {role ? <p className="gs-sc-role">{role}</p> : null}
+            {copy ? <p className="gs-sc-copy">{copy}</p> : null}
+            <div className="gs-sc-actions">
+              {renderItemLink(item)}
+              {renderDetailsDrawer(item, origIdx)}
+            </div>
+          </div>
+        </article>
+      );
+    }
+
+    if (variant === "alternating-rows") {
+      const reversed = origIdx % 2 === 1;
+      return (
+        <article
+          key={origIdx}
+          className="gs-sc-alt-row"
+          data-gs-part={`item-${origIdx}`}
+          data-gs-category={category || undefined}
+          data-gs-reverse={reversed ? "true" : undefined}
+          data-gs-highlighted={item.highlighted ? "true" : undefined}
+        >
+          <ShowcaseVisual item={item} index={origIdx} className="gs-sc-alt-media" />
+          <div className="gs-sc-alt-body">
+            {metaHeader ? <p className="gs-sc-meta">{metaHeader}</p> : null}
+            <div className="gs-sc-head">
+              <div>
+                <h3>{title}</h3>
+                {role ? <p className="gs-sc-role">{role}</p> : null}
+              </div>
+              {price ? <span className="gs-sc-price">{price}</span> : null}
+            </div>
+            {copy ? <p className="gs-sc-copy">{copy}</p> : null}
+            {features.length > 0 ? (
+              <ul className="gs-sc-features">
+                {features.map((feat, fIdx) => (
+                  <li key={fIdx}>{feat}</li>
+                ))}
+              </ul>
+            ) : null}
+            <div className="gs-sc-actions">
+              {renderItemLink(item, true)}
+              {renderDetailsDrawer(item, origIdx)}
+            </div>
+          </div>
+        </article>
+      );
+    }
+
+    if (variant === "timeline-milestones") {
+      return (
+        <article
+          key={origIdx}
+          className="gs-sc-timeline-item"
+          data-gs-part={`item-${origIdx}`}
+          data-gs-category={category || undefined}
+          data-gs-highlighted={item.highlighted ? "true" : undefined}
+        >
+          <div className="gs-sc-timeline-marker" aria-hidden>
+            <span>{year || String(origIdx + 1).padStart(2, "0")}</span>
+          </div>
+          <div className="gs-sc-timeline-card">
+            {metaHeader ? <p className="gs-sc-meta">{metaHeader}</p> : null}
+            <div className="gs-sc-head">
+              <div>
+                <h3>{title}</h3>
+                {role ? <p className="gs-sc-role">{role}</p> : null}
+              </div>
+              {price ? <span className="gs-sc-price">{price}</span> : null}
+            </div>
+            {copy ? <p className="gs-sc-copy">{copy}</p> : null}
+            {features.length > 0 ? (
+              <ul className="gs-sc-features">
+                {features.map((feat, fIdx) => (
+                  <li key={fIdx}>{feat}</li>
+                ))}
+              </ul>
+            ) : null}
+            <div className="gs-sc-actions">
+              {renderItemLink(item)}
+              {renderDetailsDrawer(item, origIdx)}
+            </div>
+          </div>
+        </article>
+      );
+    }
+
+    if (variant === "comparison-tiers") {
+      return (
+        <article
+          key={origIdx}
+          className="gs-sc-tier-card"
+          data-gs-part={`item-${origIdx}`}
+          data-gs-category={category || undefined}
+          data-gs-highlighted={item.highlighted ? "true" : undefined}
+        >
+          <div className="gs-sc-tier-top">
+            {metaHeader ? <p className="gs-sc-meta">{metaHeader}</p> : null}
+            <h3>{title}</h3>
+            {role ? <p className="gs-sc-role">{role}</p> : null}
+            {price ? <p className="gs-sc-tier-price">{price}</p> : null}
+            {copy ? <p className="gs-sc-copy">{copy}</p> : null}
+          </div>
+          {features.length > 0 ? (
+            <ul className="gs-sc-features gs-sc-features--check">
+              {features.map((feat, fIdx) => (
+                <li key={fIdx}>{feat}</li>
+              ))}
+            </ul>
+          ) : null}
+          <div className="gs-sc-tier-foot">
+            {renderDetailsDrawer(item, origIdx)}
+            {renderItemLink(item, true)}
+          </div>
+        </article>
+      );
+    }
+
+    const cardClass =
+      variant === "bento" && origIdx === visibleEntries[0]?.origIdx
+        ? "gs-sc-card gs-sc-bento-lead"
+        : variant === "masonry"
+          ? `gs-sc-card gs-sc-masonry-card gs-sc-masonry-card--${origIdx % 3}`
+          : "gs-sc-card";
+
+    return (
+      <article
+        key={origIdx}
+        className={cardClass}
+        data-gs-part={`item-${origIdx}`}
+        data-gs-category={category || undefined}
+        data-gs-highlighted={item.highlighted ? "true" : undefined}
+      >
+        <ShowcaseVisual item={item} index={origIdx} />
+        <div className="gs-sc-card-body">
+          {metaHeader ? <p className="gs-sc-meta">{metaHeader}</p> : null}
+          <div className="gs-sc-head">
+            <div>
+              <h3>{title}</h3>
+              {role ? <p className="gs-sc-role">{role}</p> : null}
+            </div>
+            {price ? <span className="gs-sc-price">{price}</span> : null}
+          </div>
+          {copy ? <p className="gs-sc-copy">{copy}</p> : null}
+          {features.length > 0 ? (
+            <ul className="gs-sc-features">
+              {features.map((feat, fIdx) => (
+                <li key={fIdx}>{feat}</li>
+              ))}
+            </ul>
+          ) : null}
+          <div className="gs-sc-actions">
+            {renderItemLink(item)}
+            {renderDetailsDrawer(item, origIdx)}
+          </div>
+        </div>
+      </article>
+    );
+  }
+
+  const spotlightEntry =
+    visibleEntries.find((entry) => entry.origIdx === spotlightIdx) ?? visibleEntries[0];
+
+  return (
+    <div
+      className="gs-sc-wrap"
+      data-gs-showcase=""
+      data-gs-sc-layout={normalizedLayout}
+      data-gs-cols={columns}
+      data-gs-aspect={aspect}
+    >
+      {showFilters && categories.length >= 2 ? (
+        <div className="gs-sc-filters" role="tablist" aria-label="Filter items">
+          {["All", ...categories].map((cat) => {
+            const active = activeCategory === cat;
+            return (
+              <button
+                key={cat}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                data-gs-sc-filter={cat}
+                className={`gs-sc-filter-btn${active ? " is-active" : ""}`}
+                onClick={() => setActiveCategory(cat)}
+              >
+                {cat}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {normalizedLayout === "carousel-strip" ? (
+        <div className="gs-sc-carousel-wrap">
+          <div className="gs-sc-carousel-controls">
+            <span className="gs-sc-carousel-count">
+              {visibleEntries.length} {visibleEntries.length === 1 ? "item" : "items"}
+            </span>
+            <div className="gs-sc-carousel-btns">
+              <button
+                type="button"
+                className="gs-sc-arrow-btn"
+                data-gs-sc-prev=""
+                aria-label="Scroll previous"
+                onClick={() => stepCarousel(-1)}
+              >
+                ←
+              </button>
+              <button
+                type="button"
+                className="gs-sc-arrow-btn"
+                data-gs-sc-next=""
+                aria-label="Scroll next"
+                onClick={() => stepCarousel(1)}
+              >
+                →
+              </button>
+            </div>
+          </div>
+          <div ref={trackRef} className="gs-sc-carousel-track" data-gs-sc-track="">
+            {visibleEntries.map(({ item, origIdx }) =>
+              renderItemCard(item, origIdx, "carousel-strip"),
+            )}
+          </div>
+        </div>
+      ) : normalizedLayout === "split-spotlight" && spotlightEntry ? (
+        <div className="gs-sc-spotlight">
+          <div className="gs-sc-spot-nav" role="tablist" aria-label="Select item to inspect">
+            {visibleEntries.map(({ item, origIdx }) => {
+              const selected = origIdx === spotlightEntry.origIdx;
+              const title = String(item.title ?? item.name ?? `Item ${origIdx + 1}`);
+              const sub = [item.category, item.year, item.price]
+                .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+                .join(" · ");
+              return (
+                <button
+                  key={origIdx}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  data-gs-sc-spot-btn={String(origIdx)}
+                  data-gs-part={`item-${origIdx}`}
+                  className={`gs-sc-spot-btn${selected ? " is-active" : ""}`}
+                  onClick={() => setSpotlightIdx(origIdx)}
+                >
+                  <span className="gs-sc-index">{String(origIdx + 1).padStart(2, "0")}</span>
+                  <span className="gs-sc-spot-btn-text">
+                    <strong>{title}</strong>
+                    {sub ? <small>{sub}</small> : null}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <div
+            className="gs-sc-spot-stage"
+            data-gs-sc-spot-panel={String(spotlightEntry.origIdx)}
+            data-gs-part={`item-${spotlightEntry.origIdx}`}
+          >
+            <ShowcaseVisual
+              item={spotlightEntry.item}
+              index={spotlightEntry.origIdx}
+              className="gs-sc-spot-media"
+            />
+            <div className="gs-sc-spot-body">
+              <p className="gs-sc-meta">
+                {[
+                  spotlightEntry.item.badge,
+                  spotlightEntry.item.category,
+                  spotlightEntry.item.year,
+                ]
+                  .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+                  .join(" · ")}
+              </p>
+              <div className="gs-sc-head">
+                <div>
+                  <h3>
+                    {String(
+                      spotlightEntry.item.title ??
+                        spotlightEntry.item.name ??
+                        `Item ${spotlightEntry.origIdx + 1}`,
+                    )}
+                  </h3>
+                  {typeof spotlightEntry.item.role === "string" &&
+                  spotlightEntry.item.role.trim() ? (
+                    <p className="gs-sc-role">{spotlightEntry.item.role.trim()}</p>
+                  ) : null}
+                </div>
+                {typeof spotlightEntry.item.price === "string" &&
+                spotlightEntry.item.price.trim() ? (
+                  <span className="gs-sc-price">{spotlightEntry.item.price.trim()}</span>
+                ) : null}
+              </div>
+              {typeof spotlightEntry.item.text === "string" &&
+              spotlightEntry.item.text.trim() ? (
+                <p className="gs-sc-copy">{spotlightEntry.item.text.trim()}</p>
+              ) : null}
+              {typeof spotlightEntry.item.details === "string" &&
+              spotlightEntry.item.details.trim() ? (
+                <p className="gs-sc-spot-details">{spotlightEntry.item.details.trim()}</p>
+              ) : null}
+              {Array.isArray(spotlightEntry.item.features) &&
+              spotlightEntry.item.features.length > 0 ? (
+                <ul className="gs-sc-features gs-sc-features--check">
+                  {spotlightEntry.item.features
+                    .map((f) => String(f).trim())
+                    .filter(Boolean)
+                    .map((feat, fIdx) => (
+                      <li key={fIdx}>{feat}</li>
+                    ))}
+                </ul>
+              ) : null}
+              {spotlightEntry.item.buttonLabel ? (
+                <div className="gs-sc-actions">
+                  {renderItemLink(spotlightEntry.item, true)}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ) : normalizedLayout === "directory-table" ? (
+        <div className="gs-sc-directory">
+          <div className="gs-sc-dir-header" aria-hidden>
+            <span>Name</span>
+            <span>Category</span>
+            <span>Stage / Role</span>
+            <span>Metric / Rate</span>
+            <span>Link</span>
+          </div>
+          {visibleEntries.map(({ item, origIdx }) =>
+            renderItemCard(item, origIdx, "directory-table"),
+          )}
+        </div>
+      ) : (
+        <div className={`gs-sc-container gs-sc-container--${normalizedLayout}`}>
+          {visibleEntries.map(({ item, origIdx }) =>
+            renderItemCard(item, origIdx, normalizedLayout),
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -27,6 +27,7 @@ import { getR2Object, hasWorkerCredentials } from "@/lib/cloudflare/storage";
 import { markReferralPublished } from "@/lib/referral-rewards";
 import { logTeamActivity } from "@/lib/activity/log";
 import { isSubscribePluginEnabled } from "@/lib/subscribe/store";
+import { isShowcasePluginEnabled } from "@/lib/showcase/store";
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
 
@@ -189,6 +190,10 @@ async function loadSite(
   if (!activePlugins.includes("subscribe")) {
     const subEnabled = await isSubscribePluginEnabled(supabase, projectId, project.settings);
     if (subEnabled) activePlugins.push("subscribe");
+  }
+  if (!activePlugins.includes("showcase")) {
+    const scEnabled = await isShowcasePluginEnabled(supabase, projectId, project.settings);
+    if (scEnabled) activePlugins.push("showcase");
   }
   const statsEnabled =
     (settings as { stats_enabled?: boolean | null } | null)?.stats_enabled !== false;

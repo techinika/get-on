@@ -27,7 +27,7 @@ describe("AI text task definitions", () => {
     const task = textTask("agent.chat");
     expect(task?.taskId).toBe("agent.chat");
     expect(task?.purpose).toBe("writer");
-    expect(task?.maxChars).toBe(4000);
+    expect(task?.maxChars).toBe(8000);
   });
 
   it("has a character limit and a task version for every task", () => {

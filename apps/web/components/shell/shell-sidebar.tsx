@@ -29,6 +29,7 @@ import {
   Shield,
   ShieldCheck,
   Sparkles,
+  Stethoscope,
   UserCircle,
   Users,
 } from "lucide-react";
@@ -219,6 +220,16 @@ export function ShellSidebar({
           },
         ]
       : []),
+    ...(project?.showcaseEnabled
+      ? [
+          {
+            key: "showcase",
+            label: "Showcase",
+            icon: LayoutGrid,
+            href: `${base}/plugins/showcase`,
+          },
+        ]
+      : []),
   ];
   const projectTailEntries: NavEntry[] = [
     { key: "settings", label: "Settings", icon: Settings, href: `${base}/settings` },
@@ -237,7 +248,8 @@ export function ShellSidebar({
     router.prefetch(`${projectBase}/plugins`);
     if (project?.contactEnabled) router.prefetch(`${projectBase}/messages`);
     if (project?.subscribeEnabled) router.prefetch(`${projectBase}/subscribers`);
-  }, [projectId, project?.contactEnabled, project?.subscribeEnabled, router]);
+    if (project?.showcaseEnabled) router.prefetch(`${projectBase}/plugins/showcase`);
+  }, [projectId, project?.contactEnabled, project?.subscribeEnabled, project?.showcaseEnabled, router]);
 
   const projectRoot = project ? `/dashboard/projects/${project.id}` : null;
 
@@ -604,6 +616,19 @@ export function ShellSidebar({
                 <Sparkles size={20} strokeWidth={1.75} aria-hidden className="shrink-0" />
                 <span className={cn("min-w-0 flex-1 truncate", collapsed ? "sr-only" : undefined)}>
                   AI
+                </span>
+              </Link>
+              <Link
+                href="/admin/diagnostics"
+                title={collapsed ? "Admin diagnostics" : undefined}
+                className={cn(
+                  "group relative flex h-11 items-center gap-3 rounded-input px-3 text-text transition-colors hover:bg-row-hover",
+                  collapsed && "mx-auto w-12 justify-center px-0",
+                )}
+              >
+                <Stethoscope size={20} strokeWidth={1.75} aria-hidden className="shrink-0" />
+                <span className={cn("min-w-0 flex-1 truncate", collapsed ? "sr-only" : undefined)}>
+                  Diagnostics
                 </span>
               </Link>
             </div>

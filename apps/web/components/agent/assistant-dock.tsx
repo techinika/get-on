@@ -346,7 +346,7 @@ export function AssistantDock({
   React.useEffect(() => {
     if (typeof window === "undefined") return;
     const timeout = window.setTimeout(() => {
-      const value = draft.slice(0, 4000);
+      const value = draft.slice(0, 8000);
       if (value) writeStorage(draftKey, value);
       else removeStorage(draftKey);
     }, 250);
@@ -809,21 +809,41 @@ export function AssistantDock({
   }
 
   async function confirmAction() {
-    if (!pendingConfirmation || sending) return;
+    if (!pendingConfirmation || sending || sendingRef.current) return;
+    sendingRef.current = true;
     setSending(true);
+    setError(null);
+    setStatusLabel(
+      pendingConfirmation.tool === "generate_site" || pendingConfirmation.tool === "create_site"
+        ? "Creating your website..."
+        : "Confirming action...",
+    );
     try {
       const response = await fetch(`/api/agent/actions/${pendingConfirmation.id}/confirm`, {
         method: "POST",
       });
       const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
       if (!response.ok) {
-        setError(
+        const message =
           typeof data.message === "string"
             ? data.message
             : typeof data.error === "string"
               ? data.error
-              : "We could not confirm that action.",
-        );
+              : "We could not confirm that action.";
+        setError(message);
+        const errorCode = typeof data.error === "string" ? data.error : "";
+        if (
+          response.status === 404 ||
+          errorCode === "AGENT_ACTION_RESOLVED" ||
+          errorCode === "AGENT_ACTION_EXPIRED" ||
+          errorCode === "AGENT_ACTION_NOT_FOUND"
+        ) {
+          setPendingConfirmation(null);
+          setEditingBrief(false);
+          if (conversationIdRef.current) {
+            void loadConversation(conversationIdRef.current);
+          }
+        }
         return;
       }
       setPendingConfirmation(null);
@@ -840,7 +860,9 @@ export function AssistantDock({
     } catch {
       setError("We could not confirm that action. Please try again.");
     } finally {
+      sendingRef.current = false;
       setSending(false);
+      setStatusLabel("");
     }
   }
 
@@ -1310,7 +1332,7 @@ export function AssistantDock({
               <div className="flex items-end gap-2">
                 <textarea
                   value={draft}
-                  onChange={(event) => setDraft(event.target.value.slice(0, 4000))}
+                  onChange={(event) => setDraft(event.target.value.slice(0, 8000))}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" && !event.shiftKey) {
                       event.preventDefault();
@@ -1318,7 +1340,7 @@ export function AssistantDock({
                     }
                   }}
                   rows={1}
-                  maxLength={4000}
+                  maxLength={8000}
                   placeholder="Ask the assistant..."
                   aria-label="Message the assistant"
                   className="max-h-40 min-h-11 flex-1 resize-none rounded-input border border-border bg-surface px-3 py-2.5 text-base text-text placeholder:text-text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
@@ -1339,6 +1361,9 @@ export function AssistantDock({
               </div>
               <div className="mt-2 flex items-center justify-between gap-3 text-xs text-text-muted">
                 <span>
+                  {draft.length >= 1500
+                    ? `${draft.length.toLocaleString("en-GB")} / 8,000 chars · `
+                    : ""}
                   {ASSISTANT_CHAT_CREDITS} credit per reply. Check important details.
                 </span>
                 <span className="shrink-0">{balance.toLocaleString("en-GB")} credits</span>

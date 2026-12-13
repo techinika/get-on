@@ -267,6 +267,120 @@ export const MODEL_SEEDS: AiModel[] = [
   },
 ];
 
+export type BedrockModelOverrides = {
+  quality?: string;
+  fast?: string;
+  vision?: string;
+  guard?: string;
+  image?: string;
+};
+
+export const DEFAULT_BEDROCK_MODELS: Required<BedrockModelOverrides> = {
+  quality: "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+  fast: "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+  vision: "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+  guard: "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+  image: "amazon.nova-canvas-v1:0",
+};
+
+export function bedrockModelSeeds(overrides?: BedrockModelOverrides): AiModel[] {
+  const qualityId = overrides?.quality?.trim() || DEFAULT_BEDROCK_MODELS.quality;
+  const fastId = overrides?.fast?.trim() || DEFAULT_BEDROCK_MODELS.fast;
+  const visionId = overrides?.vision?.trim() || qualityId || DEFAULT_BEDROCK_MODELS.vision;
+  const guardId = overrides?.guard?.trim() || fastId || DEFAULT_BEDROCK_MODELS.guard;
+  const imageId = overrides?.image?.trim() || DEFAULT_BEDROCK_MODELS.image;
+
+  return [
+    {
+      id: "bedrock-writer-pro",
+      provider: "bedrock",
+      modelId: qualityId,
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 3000,
+      neuronsPerMOutput: 15000,
+      neuronsPerImage: null,
+      contextTokens: 200000,
+      maxOutputTokens: 16384,
+      supportsJson: true,
+      supportsVision: true,
+      enabled: true,
+      fallbackId: "bedrock-writer-fast",
+      notes: "Claude Sonnet 4.5 on Amazon Bedrock — top coding and website generation model",
+      verifiedAt: null,
+    },
+    {
+      id: "bedrock-writer-fast",
+      provider: "bedrock",
+      modelId: fastId,
+      purposes: ["writer", "brief"],
+      neuronsPerMInput: 800,
+      neuronsPerMOutput: 4000,
+      neuronsPerImage: null,
+      contextTokens: 200000,
+      maxOutputTokens: 8192,
+      supportsJson: true,
+      supportsVision: true,
+      enabled: true,
+      fallbackId: null,
+      notes: "Claude Haiku 4.5 on Amazon Bedrock — fast coding and copy edits",
+      verifiedAt: null,
+    },
+    {
+      id: "bedrock-vision-pro",
+      provider: "bedrock",
+      modelId: visionId,
+      purposes: ["vision"],
+      neuronsPerMInput: 3000,
+      neuronsPerMOutput: 15000,
+      neuronsPerImage: null,
+      contextTokens: 200000,
+      maxOutputTokens: 4096,
+      supportsJson: true,
+      supportsVision: true,
+      enabled: true,
+      fallbackId: null,
+      notes: "Claude Sonnet 4.5 multimodal vision on Amazon Bedrock",
+      verifiedAt: null,
+    },
+    {
+      id: "bedrock-guard-default",
+      provider: "bedrock",
+      modelId: guardId,
+      purposes: ["guard"],
+      neuronsPerMInput: 800,
+      neuronsPerMOutput: 4000,
+      neuronsPerImage: null,
+      contextTokens: 200000,
+      maxOutputTokens: 512,
+      supportsJson: true,
+      supportsVision: false,
+      enabled: true,
+      fallbackId: null,
+      notes: "Claude Haiku 4.5 content safety check on Amazon Bedrock",
+      verifiedAt: null,
+    },
+    {
+      id: "bedrock-image-canvas",
+      provider: "bedrock",
+      modelId: imageId,
+      purposes: ["image"],
+      neuronsPerMInput: null,
+      neuronsPerMOutput: null,
+      neuronsPerImage: 173,
+      contextTokens: 4096,
+      maxOutputTokens: 0,
+      supportsJson: false,
+      supportsVision: false,
+      enabled: true,
+      fallbackId: null,
+      notes: "Amazon Nova Canvas on Amazon Bedrock",
+      verifiedAt: null,
+    },
+  ];
+}
+
+export const BEDROCK_MODEL_SEEDS: AiModel[] = bedrockModelSeeds();
+
 export type ModelRequirement = {
   needsJson?: boolean;
   needsVision?: boolean;

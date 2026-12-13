@@ -6,6 +6,7 @@ import { planLimits } from "@/lib/team";
 import { PLUGIN_MANIFESTS } from "@get-on/plugins";
 import { PluginsContent, type PluginCardData } from "@/components/project/plugins-content";
 import { isSubscribePluginEnabled } from "@/lib/subscribe/store";
+import { isShowcasePluginEnabled } from "@/lib/showcase/store";
 
 export const dynamic = "force-dynamic";
 
@@ -33,12 +34,13 @@ export default async function PluginsPage({ params, searchParams }: Props) {
     .maybeSingle();
   if (!project) notFound();
 
-  const [{ data: installs }, subscribeEnabled] = await Promise.all([
+  const [{ data: installs }, subscribeEnabled, showcaseEnabled] = await Promise.all([
     supabase
       .from("plugin_installs")
       .select("plugin_id, state")
       .eq("project_id", projectId),
     isSubscribePluginEnabled(supabase, projectId, project.settings),
+    isShowcasePluginEnabled(supabase, projectId, project.settings),
   ]);
 
   const installStates = new Map(
@@ -46,6 +48,9 @@ export default async function PluginsPage({ params, searchParams }: Props) {
   );
   if (subscribeEnabled) {
     installStates.set("subscribe", "active");
+  }
+  if (showcaseEnabled) {
+    installStates.set("showcase", "active");
   }
   const plan = planLimits(data.currentTeam.planId);
   const used = [...installStates.values()].filter((state) => state === "active").length;

@@ -230,6 +230,18 @@ export function ShellBottomTabs({
                   </Link>
                 </li>
               ) : null}
+              {project.showcaseEnabled ? (
+                <li>
+                  <Link
+                    href={`${base}/plugins/showcase`}
+                    onClick={() => setMoreOpen(false)}
+                    className="flex min-h-14 items-center gap-3 border-b border-border px-5 text-base font-semibold text-text"
+                  >
+                    <LayoutGrid size={22} strokeWidth={1.75} aria-hidden className="text-text-muted" />
+                    <span className="flex-1">Showcase</span>
+                  </Link>
+                </li>
+              ) : null}
               <li>
                 <Link
                   href={`${base}/visitors`}

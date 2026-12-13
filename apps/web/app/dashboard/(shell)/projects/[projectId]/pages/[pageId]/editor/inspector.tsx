@@ -28,10 +28,12 @@ import {
 import {
   DESIGN_OPTIONS,
   GOOGLE_FONT_CATALOG,
+  SHOWCASE_PRESETS,
   STYLE_GROUPS,
   STYLE_SELECT_OPTIONS,
   THEME_TOKENS,
   customCodeLimits,
+  getShowcasePreset,
   resolveThemeColors,
   richTextFromPlain,
   richTextToPlain,
@@ -39,6 +41,7 @@ import {
   type LinkTarget,
   type PageDiagnostic,
   type RichNode,
+  type ShowcasePresetId,
   type Theme,
 } from "@get-on/blocks";
 import { templateImageById } from "@get-on/templates";
@@ -1869,6 +1872,22 @@ function starterItemForKind(kind: string): Record<string, unknown> {
       return { title: "Project photo", text: "Short caption." };
     case "steps":
       return { title: "Next step", text: "Describe what happens in this step." };
+    case "showcase":
+      return {
+        title: "Featured item",
+        category: "Featured",
+        badge: "",
+        role: "Subtitle or stage",
+        year: "2026",
+        price: "",
+        text: "Describe what makes this project, product, service, or company stand out.",
+        details: "",
+        features: ["Key highlight 1", "Key highlight 2"],
+        imageId: null,
+        buttonLabel: "Learn more",
+        buttonLink: { type: "none" },
+        highlighted: false,
+      };
     default:
       return { title: "New item", text: "Write a short description here." };
   }
@@ -2002,8 +2021,8 @@ function SmartFields({
         const val = props[key];
         const showAlways =
           key === "heading" ||
-          (key === "subheading" && (kind === "hero" || kind === "cta" || kind === "subscribe-form")) ||
-          (key === "eyebrow" && kind === "subscribe-form");
+          (key === "subheading" && (kind === "hero" || kind === "cta" || kind === "subscribe-form" || kind === "showcase")) ||
+          (key === "eyebrow" && (kind === "subscribe-form" || kind === "showcase"));
         if (!showAlways && (val === undefined || val === null || val === "")) return null;
         const meta = SMART_PROP_LABELS[key] ?? { label: key };
         const strVal = typeof val === "string" ? val : "";
@@ -2290,6 +2309,87 @@ function SmartFields({
         />
       ) : null}
 
+      {kind === "showcase" ? (
+        <div className="space-y-3 rounded-input border border-border p-2.5">
+          <div className="space-y-1.5">
+            <p className="text-xs font-semibold text-text">Quick-start preset</p>
+            <p className="text-[11px] text-text-muted">
+              Load starter items and a tailored layout for what you are showcasing.
+            </p>
+            <div className="grid grid-cols-2 gap-1.5 pt-1">
+              {SHOWCASE_PRESETS.map((preset) => {
+                const isActive = props.preset === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => {
+                      const nextPreset = getShowcasePreset(preset.id as ShowcasePresetId);
+                      updateProps(node.id, {
+                        preset: nextPreset.id,
+                        layout: nextPreset.defaultLayout,
+                        eyebrow: nextPreset.eyebrow,
+                        heading: nextPreset.heading,
+                        subheading: nextPreset.subheading,
+                        items: nextPreset.items.map((item) => ({ ...item })),
+                      });
+                    }}
+                    className={cn(
+                      "rounded-input border px-2 py-1.5 text-left text-xs font-semibold transition-colors",
+                      isActive
+                        ? "border-primary bg-primary-soft text-text"
+                        : "border-border bg-surface text-text-muted hover:border-primary hover:text-text",
+                    )}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 border-t border-border pt-2.5">
+            <Field label="Columns per row">
+              <select
+                value={String(props.columns ?? "auto")}
+                onChange={(event) => updateProps(node.id, { columns: event.target.value })}
+                className="h-9 w-full rounded-input border border-border bg-surface px-2 text-xs"
+              >
+                <option value="auto">Automatic</option>
+                <option value="2">2 columns</option>
+                <option value="3">3 columns</option>
+                <option value="4">4 columns</option>
+              </select>
+            </Field>
+            <Field label="Image shape">
+              <select
+                value={String(props.aspect ?? "landscape")}
+                onChange={(event) => updateProps(node.id, { aspect: event.target.value })}
+                className="h-9 w-full rounded-input border border-border bg-surface px-2 text-xs"
+              >
+                <option value="landscape">Landscape (16:10)</option>
+                <option value="square">Square (1:1)</option>
+                <option value="portrait">Portrait (4:5)</option>
+                <option value="wide">Wide (16:9)</option>
+              </select>
+            </Field>
+          </div>
+
+          <div className="space-y-2 border-t border-border pt-2.5">
+            <Switch
+              label="Show category filter tabs"
+              checked={props.showFilters !== false}
+              onChange={(checked) => updateProps(node.id, { showFilters: checked })}
+            />
+            <Switch
+              label="Let visitors open full details"
+              checked={props.showDetails !== false}
+              onChange={(checked) => updateProps(node.id, { showDetails: checked })}
+            />
+          </div>
+        </div>
+      ) : null}
+
       {rawItems !== null ? (
         <div className="space-y-2">
           <div className="flex items-center justify-between">
@@ -2405,8 +2505,8 @@ function SmartFields({
                         </Field>
                       ) : null}
 
-                      {"role" in item || kind === "team" ? (
-                        <Field label="Role / Job title">
+                      {"role" in item || kind === "team" || kind === "showcase" ? (
+                        <Field label={kind === "showcase" ? "Role / Material / Subtitle" : "Role / Job title"}>
                           <input
                             value={String(item.role ?? "")}
                             onChange={(event) => updateItem(idx, { role: event.target.value }, "role")}
@@ -2415,14 +2515,48 @@ function SmartFields({
                         </Field>
                       ) : null}
 
-                      {"price" in item || kind === "pricing" || kind === "menu" ? (
-                        <Field label="Price">
-                          <input
-                            value={String(item.price ?? "")}
-                            onChange={(event) => updateItem(idx, { price: event.target.value }, "price")}
-                            className="h-8 w-full rounded-input border border-border bg-surface px-2 text-xs"
-                          />
-                        </Field>
+                      {kind === "showcase" ? (
+                        <div className="grid grid-cols-2 gap-2">
+                          <Field label="Category tag">
+                            <input
+                              value={String(item.category ?? "")}
+                              placeholder="e.g. Web, Lighting"
+                              onChange={(event) => updateItem(idx, { category: event.target.value }, "category")}
+                              className="h-8 w-full rounded-input border border-border bg-surface px-2 text-xs"
+                            />
+                          </Field>
+                          <Field label="Badge / Stage">
+                            <input
+                              value={String(item.badge ?? "")}
+                              placeholder="e.g. Featured, Series A"
+                              onChange={(event) => updateItem(idx, { badge: event.target.value }, "badge")}
+                              className="h-8 w-full rounded-input border border-border bg-surface px-2 text-xs"
+                            />
+                          </Field>
+                        </div>
+                      ) : null}
+
+                      {"price" in item || kind === "pricing" || kind === "menu" || kind === "showcase" ? (
+                        <div className={cn(kind === "showcase" && "grid grid-cols-2 gap-2")}>
+                          <Field label={kind === "showcase" ? "Price / Result metric" : "Price"}>
+                            <input
+                              value={String(item.price ?? "")}
+                              placeholder={kind === "showcase" ? "e.g. $240 or +40%" : undefined}
+                              onChange={(event) => updateItem(idx, { price: event.target.value }, "price")}
+                              className="h-8 w-full rounded-input border border-border bg-surface px-2 text-xs"
+                            />
+                          </Field>
+                          {kind === "showcase" ? (
+                            <Field label="Year / Period">
+                              <input
+                                value={String(item.year ?? "")}
+                                placeholder="e.g. 2026"
+                                onChange={(event) => updateItem(idx, { year: event.target.value }, "year")}
+                                className="h-8 w-full rounded-input border border-border bg-surface px-2 text-xs"
+                              />
+                            </Field>
+                          ) : null}
+                        </div>
                       ) : null}
 
                       {"quote" in item || kind === "testimonials" ? (
@@ -2460,6 +2594,18 @@ function SmartFields({
                         </Field>
                       )}
 
+                      {kind === "showcase" ? (
+                        <Field label="Expanded details (shown on 'More details')">
+                          <textarea
+                            value={String(item.details ?? "")}
+                            onChange={(event) => updateItem(idx, { details: event.target.value }, "details")}
+                            rows={2}
+                            placeholder="Case study outcomes, specs, or milestones…"
+                            className="w-full rounded-input border border-border bg-surface p-2 text-xs"
+                          />
+                        </Field>
+                      ) : null}
+
                       {"author" in item || kind === "testimonials" ? (
                         <Field label="Customer name">
                           <input
@@ -2470,8 +2616,8 @@ function SmartFields({
                         </Field>
                       ) : null}
 
-                      {Array.isArray(item.features) || kind === "pricing" ? (
-                        <Field label="Included points (one per line)">
+                      {Array.isArray(item.features) || kind === "pricing" || kind === "showcase" ? (
+                        <Field label={kind === "showcase" ? "Key highlights (one per line)" : "Included points (one per line)"}>
                           <textarea
                             value={(Array.isArray(item.features) ? item.features : []).join("\n")}
                             onChange={(event) =>
@@ -2487,7 +2633,7 @@ function SmartFields({
                         </Field>
                       ) : null}
 
-                      {(kind === "gallery" || kind === "team" || kind === "services" || "imageId" in item || "photoId" in item) ? (
+                      {(kind === "gallery" || kind === "team" || kind === "services" || kind === "showcase" || "imageId" in item || "photoId" in item) ? (
                         <AssetPickerField
                           projectId={projectId}
                           label="Item picture"
@@ -2499,9 +2645,30 @@ function SmartFields({
                         />
                       ) : null}
 
-                      {kind === "pricing" ? (
+                      {kind === "showcase" ? (
+                        <div className="space-y-2 rounded-input border border-border p-2">
+                          <Field label="Action button text">
+                            <input
+                              value={String(item.buttonLabel ?? "")}
+                              placeholder="e.g. View project"
+                              onChange={(event) => updateItem(idx, { buttonLabel: event.target.value }, "buttonLabel")}
+                              className="h-8 w-full rounded-input border border-border bg-surface px-2 text-xs"
+                            />
+                          </Field>
+                          {typeof item.buttonLabel === "string" && item.buttonLabel.trim().length > 0 ? (
+                            <LinkPicker
+                              label="Button destination"
+                              link={(item.buttonLink ?? { type: "none" }) as LinkTarget}
+                              onChange={(next) => updateItem(idx, { buttonLink: next }, "buttonLink")}
+                              navPages={navPages}
+                            />
+                          ) : null}
+                        </div>
+                      ) : null}
+
+                      {kind === "pricing" || kind === "showcase" ? (
                         <Switch
-                          label="Highlight this plan as recommended"
+                          label={kind === "showcase" ? "Highlight this item as featured" : "Highlight this plan as recommended"}
                           checked={Boolean(item.highlighted)}
                           onChange={(checked) => updateItem(idx, { highlighted: checked }, "highlight")}
                         />

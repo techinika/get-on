@@ -107,9 +107,13 @@ export async function validateSiteBrief(
     return rate;
   }
 
-  const { data: available } = await admin.rpc("is_subdomain_available", {
+  const { data: available, error: availError } = await admin.rpc("is_subdomain_available", {
     candidate: address,
   });
+  if (availError) {
+    console.error("[agent] is_subdomain_available failed", availError);
+    return { ok: false, code: "AGENT_CREATE_FAILED" };
+  }
   if (available !== true) return { ok: false, code: "SUBDOMAIN_TAKEN" };
 
   return {
@@ -120,7 +124,9 @@ export async function validateSiteBrief(
       businessType,
       about,
       style: brief.style ?? null,
-      designPrefs: brief.designPrefs ?? parseDesignPrefs({ styles: [brief.style ?? "Modern"] }),
+      designPrefs: parseDesignPrefs(
+        brief.designPrefs ?? { styles: [brief.style ?? "Modern"] },
+      ),
       contact: brief.contact ?? { phone: "", email: "", address: "" },
       includeContactForm: brief.includeContactForm ?? false,
       includeSubscribeForm: brief.includeSubscribeForm ?? false,
@@ -131,12 +137,31 @@ export async function validateSiteBrief(
   };
 }
 
+function replaceStringDeep(value: unknown, from: string, to: string): unknown {
+  if (typeof value === "string") return value === from ? to : value;
+  if (Array.isArray(value)) return value.map((item) => replaceStringDeep(item, from, to));
+  if (!value || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(value)) {
+    out[key] = replaceStringDeep(child, from, to);
+  }
+  return out;
+}
+
 export async function createSiteFromBrief(
   admin: ReturnType<typeof createAdminClient>,
   actor: AgentActor,
   conversationId: string,
   brief: SiteBrief,
 ): Promise<CreateSiteResult> {
+  if (!["owner", "admin", "editor"].includes(actor.role)) {
+    return {
+      ok: false,
+      code: "FORBIDDEN",
+      message: "Only editors, admins and the owner can create websites.",
+    };
+  }
+
   const validated = await validateSiteBrief(actor, brief);
   if (!validated.ok) {
     return {
@@ -165,7 +190,7 @@ export async function createSiteFromBrief(
   await syncTeamPlanCache(admin, actor.teamId, actor.planId);
 
   const supabase = await createClient();
-  const { data: project, error } = await supabase
+  const { data: project, error } = await admin
     .from("projects")
     .insert({
       team_id: actor.teamId,
@@ -201,8 +226,17 @@ export async function createSiteFromBrief(
     if (dbCode) {
       return { ok: false, code: dbCode, message: siteGenerationMessage(dbCode) };
     }
+    console.error("[agent] createSiteFromBrief projects.insert failed", error);
     return { ok: false, code: "AGENT_CREATE_FAILED", message: "We could not create the website." };
   }
+
+  const rollbackProject = async () => {
+    try {
+      await admin.from("projects").delete().eq("id", project.id);
+    } catch (cleanupError) {
+      console.error("[agent] createSiteFromBrief rollback failed", cleanupError);
+    }
+  };
 
   if (brief.includeContactForm) {
     const { error: pluginError } = await supabase.rpc("enable_plugin", {
@@ -212,12 +246,20 @@ export async function createSiteFromBrief(
     if (pluginError) {
       const pluginCode = extractQuotaErrorCode(pluginError);
       if (pluginCode && pluginCode !== "PLUGIN_ALREADY_ENABLED") {
-        await supabase.from("projects").delete().eq("id", project.id);
+        await rollbackProject();
         return {
           ok: false,
           code: pluginCode,
           message: siteGenerationMessage(pluginCode),
         };
+      }
+      if (!pluginCode) {
+        await admin
+          .from("plugin_installs")
+          .upsert(
+            { project_id: project.id, plugin_id: "contact", state: "active" },
+            { onConflict: "project_id,plugin_id" },
+          );
       }
     }
   }
@@ -231,7 +273,7 @@ export async function createSiteFromBrief(
       brief.subscribeFields,
     );
     if (!subRes.ok) {
-      await supabase.from("projects").delete().eq("id", project.id);
+      await rollbackProject();
       return {
         ok: false,
         code: subRes.code,
@@ -240,7 +282,6 @@ export async function createSiteFromBrief(
     }
   }
 
-  const pkg = requireSystemTemplate(chosen.decision.archetype);
   const profile = {
     businessName: brief.name,
     tagline: "",
@@ -258,6 +299,7 @@ export async function createSiteFromBrief(
 
   let pages;
   try {
+    const pkg = requireSystemTemplate(chosen.decision.archetype);
     const materialized = materializeTemplate(pkg, {
       profile,
       maxPages: plan.maxPagesPerSite,
@@ -295,12 +337,13 @@ export async function createSiteFromBrief(
       includeSubscribeForm: Boolean(brief.includeSubscribeForm),
       subscribeBlock: subscribeBlock as Block | null,
     });
-  } catch {
-    await supabase.from("projects").delete().eq("id", project.id);
+  } catch (designError) {
+    console.error("[agent] createSiteFromBrief design build failed", designError);
+    await rollbackProject();
     return { ok: false, code: "AGENT_CREATE_FAILED", message: "We could not build the website design." };
   }
 
-  const { error: settingsError } = await supabase
+  const { error: settingsError } = await admin
     .from("project_settings")
     .upsert(
       {
@@ -313,27 +356,45 @@ export async function createSiteFromBrief(
       { onConflict: "project_id" },
     );
   if (settingsError) {
-    await supabase.from("projects").delete().eq("id", project.id);
+    console.error("[agent] createSiteFromBrief project_settings.upsert failed", settingsError);
+    await rollbackProject();
     const dbCode = extractQuotaErrorCode(settingsError) ?? "AGENT_CREATE_FAILED";
     return { ok: false, code: dbCode, message: siteGenerationMessage(dbCode) };
   }
 
-  const { error: pageError } = await supabase.from("pages").insert(
-    pages.map((page) => ({
-      id: page.id,
+  const pageIdMap = new Map<string, string>();
+  const generatedIds = pages.map((page) => {
+    const nextId = crypto.randomUUID();
+    if (page.id) pageIdMap.set(page.id, nextId);
+    return nextId;
+  });
+  const remapBlocks = (input: unknown): unknown => {
+    let current = input;
+    for (const [fromId, toId] of pageIdMap) {
+      if (fromId !== toId) {
+        current = replaceStringDeep(current, fromId, toId);
+      }
+    }
+    return current;
+  };
+
+  const { error: pageError } = await admin.from("pages").insert(
+    pages.map((page, index) => ({
+      id: generatedIds[index]!,
       project_id: project.id,
       title: page.title,
       path: page.path,
       position: page.position,
       is_homepage: page.isHome,
-      blocks: page.blocks,
+      blocks: remapBlocks(page.blocks),
       show_in_menu: page.showInMenu,
       seo_title: page.seoTitle || null,
       seo_description: page.seoDescription || null,
     })),
   );
   if (pageError) {
-    await supabase.from("projects").delete().eq("id", project.id);
+    console.error("[agent] createSiteFromBrief pages.insert failed", pageError);
+    await rollbackProject();
     const dbCode = extractQuotaErrorCode(pageError) ?? "AGENT_CREATE_FAILED";
     return { ok: false, code: dbCode, message: siteGenerationMessage(dbCode) };
   }
@@ -344,6 +405,11 @@ export async function createSiteFromBrief(
       projectId: project.id,
       taskId: "site.generate",
       compact: true,
+      actor: {
+        teamId: actor.teamId,
+        userId: actor.userId,
+        role: actor.role,
+      },
       context: [
         designSummary(chosen.decision),
         `Business: ${brief.name}.`,
@@ -352,24 +418,40 @@ export async function createSiteFromBrief(
       ].filter(Boolean).join(" "),
       notes: "Write the whole first draft from these text slots. Keep the chosen design and the business facts.",
     });
-  } catch {
+  } catch (aiError) {
+    console.error("[agent] createSiteFromBrief fillTemplateTextWithAi threw", aiError);
     aiResult = null;
   }
 
-  if (!aiResult || !aiResult.ok) {
+  try {
     await logTeamActivity({
       teamId: actor.teamId,
       actor: { userId: actor.userId },
       event: "website_created",
       summary: `${actor.teamName} created the website ${brief.name} with AI`,
       project: { id: project.id, name: brief.name },
-      meta: { via: "assistant", fallback: true },
+      meta: !aiResult || !aiResult.ok
+        ? { via: "assistant", fallback: true }
+        : { via: "assistant", design: chosen.decision.archetype },
     });
+  } catch (logError) {
+    console.error("[agent] logTeamActivity failed", logError);
+  }
+  try {
     await invalidateQuickFind(actor.teamId);
+  } catch {
+    // Non-fatal cache invalidation.
+  }
+  try {
     await admin
       .from("agent_conversations")
       .update({ project_id: project.id })
       .eq("id", conversationId);
+  } catch {
+    // Non-fatal conversation link.
+  }
+
+  if (!aiResult || !aiResult.ok) {
     return {
       ok: true,
       project: { id: project.id, name: project.name, subdomain: project.subdomain, status: project.status },
@@ -377,20 +459,6 @@ export async function createSiteFromBrief(
       ai: { status: "fallback", code: aiResult && !aiResult.ok ? aiResult.code : "UNKNOWN" },
     };
   }
-
-  await logTeamActivity({
-    teamId: actor.teamId,
-    actor: { userId: actor.userId },
-    event: "website_created",
-    summary: `${actor.teamName} created the website ${brief.name} with AI`,
-    project: { id: project.id, name: brief.name },
-    meta: { via: "assistant", design: chosen.decision.archetype },
-  });
-  await invalidateQuickFind(actor.teamId);
-  await admin
-    .from("agent_conversations")
-    .update({ project_id: project.id })
-    .eq("id", conversationId);
 
   return {
     ok: true,

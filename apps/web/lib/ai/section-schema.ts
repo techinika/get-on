@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { blockSchema, createBlock } from "@get-on/blocks";
+import {
+  SHOWCASE_LAYOUT_IDS,
+  blockSchema,
+  createBlock,
+  normalizeShowcaseLayout,
+} from "@get-on/blocks";
 import type { SubscribeSettings } from "@/lib/subscribe/types";
 import {
   normalizeSubscribeFieldConfig,
@@ -42,6 +47,13 @@ export const SUBSCRIBE_DESIGNS = [
   "dark",
 ] as const;
 
+export const SHOWCASE_SECTION_TYPES = [
+  ...SECTION_TYPES,
+  "showcase",
+] as const;
+
+export const SHOWCASE_LAYOUTS = SHOWCASE_LAYOUT_IDS;
+
 const itemSchema = z.object({
   title: z.string().min(1).max(60),
   text: z.string().max(200),
@@ -68,12 +80,62 @@ const subscribeEnabledBlockSchema = z.object({
   showPhone: z.boolean().optional(),
 });
 
+export function dynamicDraftSchemaForPlugins(options: {
+  subscribeEnabled?: boolean;
+  showcaseEnabled?: boolean;
+  maxBlocks: number;
+}): z.ZodType<DynamicSectionDraft> {
+  const allowed: string[] = [...SECTION_TYPES];
+  if (options.subscribeEnabled) allowed.push("subscribe-form");
+  if (options.showcaseEnabled) allowed.push("showcase");
+  const typeEnum = z.enum(allowed as [string, ...string[]]);
+  const blockObj = z.object({
+    type: typeEnum,
+    eyebrow: z.string().max(40),
+    heading: z.string().min(1).max(120),
+    text: z.string().max(300),
+    items: z.array(itemSchema).max(6),
+    ...(options.subscribeEnabled
+      ? {
+          subscribeLayout: z.enum([...SUBSCRIBE_LAYOUTS]).optional(),
+          subscribeDesign: z.enum([...SUBSCRIBE_DESIGNS]).optional(),
+          showName: z.boolean().optional(),
+          showEmail: z.boolean().optional(),
+          showPhone: z.boolean().optional(),
+        }
+      : {}),
+    ...(options.showcaseEnabled
+      ? {
+          showcaseLayout: z.enum([...SHOWCASE_LAYOUTS]).optional(),
+        }
+      : {}),
+  });
+  return z.object({
+    blocks: z.array(blockObj).min(1).max(options.maxBlocks),
+  }) as unknown as z.ZodType<DynamicSectionDraft>;
+}
+
 export const sectionDraftSchema = z.object({
   blocks: z.array(baseSectionBlockSchema).min(1).max(3),
 });
 
 export type SectionDraft = z.infer<typeof sectionDraftSchema>;
 export type SubscribeSectionDraft = z.infer<typeof sectionWithSubscribeDraftSchema>;
+export type DynamicSectionDraft = {
+  blocks: Array<{
+    type: string;
+    eyebrow: string;
+    heading: string;
+    text: string;
+    items: Array<{ title: string; text: string }>;
+    subscribeLayout?: (typeof SUBSCRIBE_LAYOUTS)[number];
+    subscribeDesign?: (typeof SUBSCRIBE_DESIGNS)[number];
+    showName?: boolean;
+    showEmail?: boolean;
+    showPhone?: boolean;
+    showcaseLayout?: (typeof SHOWCASE_LAYOUTS)[number];
+  }>;
+};
 export type SectionBlock = z.infer<typeof blockSchema> & { id: string };
 
 export const pageDraftSchema = z.object({
@@ -200,6 +262,72 @@ export const pageWithSubscribeJsonSchema = {
   },
 };
 
+export function dynamicJsonSchemaForPlugins(options: {
+  subscribeEnabled?: boolean;
+  showcaseEnabled?: boolean;
+  maxBlocks: number;
+}): Record<string, unknown> {
+  const allowed: string[] = [...SECTION_TYPES];
+  const required = ["type", "eyebrow", "heading", "text", "items"];
+  const props: Record<string, unknown> = {
+    type: { type: "string", enum: allowed },
+    eyebrow: { type: "string", maxLength: 40 },
+    heading: { type: "string", minLength: 1, maxLength: 120 },
+    text: { type: "string", maxLength: 300 },
+    items: {
+      type: "array",
+      maxItems: 6,
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["title", "text"],
+        properties: {
+          title: { type: "string", minLength: 1, maxLength: 60 },
+          text: { type: "string", maxLength: 200 },
+        },
+      },
+    },
+  };
+  if (options.subscribeEnabled) {
+    allowed.push("subscribe-form");
+    required.push(
+      "subscribeLayout",
+      "subscribeDesign",
+      "showName",
+      "showEmail",
+      "showPhone",
+    );
+    props.subscribeLayout = { type: "string", enum: [...SUBSCRIBE_LAYOUTS] };
+    props.subscribeDesign = { type: "string", enum: [...SUBSCRIBE_DESIGNS] };
+    props.showName = { type: "boolean" };
+    props.showEmail = { type: "boolean" };
+    props.showPhone = { type: "boolean" };
+  }
+  if (options.showcaseEnabled) {
+    allowed.push("showcase");
+    required.push("showcaseLayout");
+    props.showcaseLayout = { type: "string", enum: [...SHOWCASE_LAYOUTS] };
+  }
+  return {
+    type: "object",
+    additionalProperties: false,
+    required: ["blocks"],
+    properties: {
+      blocks: {
+        type: "array",
+        minItems: 1,
+        maxItems: options.maxBlocks,
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required,
+          properties: props,
+        },
+      },
+    },
+  };
+}
+
 function textDoc(text: string) {
   return {
     type: "doc",
@@ -256,8 +384,12 @@ function parseStatTitle(title: string): { value: string; title: string } {
 }
 
 export function blocksFromDraft(
-  draft: SectionDraft | SubscribeSectionDraft,
-  options?: { subscribeEnabled?: boolean; subscribeDefaults?: Partial<SubscribeSettings> },
+  draft: SectionDraft | SubscribeSectionDraft | DynamicSectionDraft,
+  options?: {
+    subscribeEnabled?: boolean;
+    subscribeDefaults?: Partial<SubscribeSettings>;
+    showcaseEnabled?: boolean;
+  },
 ): { ok: true; data: SectionBlock[] } | { ok: false; issues: string[] } {
   const blocks: SectionBlock[] = [];
   const issues: string[] = [];
@@ -457,6 +589,31 @@ export function blocksFromDraft(
           submitLabel: defaults?.submitLabel ?? "Subscribe",
           successMessage:
             defaults?.successMessage ?? "You're subscribed! Thanks for joining.",
+        });
+        break;
+      }
+      case "showcase": {
+        if (!options?.showcaseEnabled) {
+          result = { issue: "showcase: Showcase & Lists plugin is not enabled on this project." };
+          break;
+        }
+        const scItem = item as DynamicSectionDraft["blocks"][number];
+        result = build("showcase", {
+          eyebrow: scItem.eyebrow || "Showcase",
+          heading: scItem.heading,
+          subheading: scItem.text,
+          layout: normalizeShowcaseLayout(scItem.showcaseLayout),
+          showFilters: true,
+          showDetails: true,
+          columns: "auto",
+          aspect: "landscape",
+          items: scItem.items.map((entry) => ({
+            title: entry.title,
+            text: entry.text,
+            category: "Featured",
+            buttonLabel: "Learn more",
+            buttonLink: contactActionLink,
+          })),
         });
         break;
       }

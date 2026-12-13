@@ -8,6 +8,7 @@ import {
   Info,
   KeyRound,
   Languages,
+  LayoutGrid,
   Lock,
   Mail,
   MailPlus,
@@ -45,6 +46,7 @@ export type PluginCardData = {
 const ICONS: Record<string, React.ComponentType<{ size?: number; strokeWidth?: number; "aria-hidden"?: boolean }>> = {
   mail: Mail,
   "mail-plus": MailPlus,
+  "layout-grid": LayoutGrid,
   newspaper: Newspaper,
   languages: Languages,
   moon: Moon,
@@ -61,6 +63,12 @@ const SUBSCRIBE_ROWS = [
   "A Subscribers page appears in your project menu.",
   "Add customizable subscribe forms (Name, Email, and/or Phone) in the page builder and AI.",
   "Import or export CSV lists and send rich email campaigns with images and videos.",
+];
+
+const SHOWCASE_ROWS = [
+  "A Showcase overview page appears in your project menu.",
+  "Add Showcase blocks for portfolios, products, services, or companies directly in the Visual Editor.",
+  "Switch anytime between 12 responsive layouts with category filters and expandable details.",
 ];
 
 function statusOf(plugin: PluginCardData) {
@@ -153,7 +161,7 @@ export function PluginsContent({
         ) : null}
         {planName === "Free" ? (
           <p className="mt-2 text-sm text-text-muted">
-            Your Free plan includes 1 active plugin — choose Contact forms or Subscriptions.
+            Your Free plan includes 1 active plugin — choose Contact forms, Subscriptions, or Showcase &amp; Lists.
           </p>
         ) : null}
       </AppCard>
@@ -312,7 +320,9 @@ export function PluginsContent({
             ? CONTACT_ROWS
             : enableTarget?.id === "subscribe"
               ? SUBSCRIBE_ROWS
-              : ["This feature appears in your project menu."]
+              : enableTarget?.id === "showcase"
+                ? SHOWCASE_ROWS
+                : ["This feature appears in your project menu."]
           ).map((row) => (
             <li key={row} className="flex gap-2.5 text-[15px] text-text">
               <CheckCircle2 size={18} strokeWidth={1.75} aria-hidden className="mt-0.5 shrink-0 text-success" />
@@ -359,6 +369,12 @@ export function PluginsContent({
             <li>Subscribe forms will be hidden on your live website the next time you publish.</li>
             <li>Your subscriber list and campaign history are kept safely if you turn it on again.</li>
             <li>The Subscribers page is hidden from your menu.</li>
+          </ul>
+        ) : disableTarget?.id === "showcase" ? (
+          <ul className="flex flex-col gap-3 text-[15px] text-text">
+            <li>Showcase sections will be hidden on your live website the next time you publish.</li>
+            <li>Your items, layouts, and content stay saved in the Visual Editor if you turn it on again.</li>
+            <li>The Showcase page is hidden from your menu.</li>
           </ul>
         ) : (
           <ul className="flex flex-col gap-3 text-[15px] text-text">

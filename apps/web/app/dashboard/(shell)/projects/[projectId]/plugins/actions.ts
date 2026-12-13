@@ -17,6 +17,10 @@ import {
   loadProjectActivePluginIds,
   syncSubscribeEnabledFlag,
 } from "@/lib/subscribe/store";
+import {
+  isShowcasePluginEnabled,
+  syncShowcaseEnabledFlag,
+} from "@/lib/showcase/store";
 
 export type PluginResult = { ok: true; token?: string } | { ok: false; error: string };
 
@@ -69,14 +73,17 @@ export async function enablePlugin(projectId: string, pluginId: string): Promise
 
   const admin = createAdminClient();
 
-  if (pluginId === "subscribe") {
-    const already = await isSubscribePluginEnabled(admin, projectId);
+  if (pluginId === "subscribe" || pluginId === "showcase") {
+    const isSubscribe = pluginId === "subscribe";
+    const already = isSubscribe
+      ? await isSubscribePluginEnabled(admin, projectId)
+      : await isShowcasePluginEnabled(admin, projectId);
     if (already) return { ok: false, error: "PLUGIN_ALREADY_ENABLED" };
 
     const limit = planLimits(allowed.planId).maxPlugins;
     if (limit !== null) {
       const activeIds = await loadProjectActivePluginIds(admin, projectId);
-      if (activeIds.filter((id) => id !== "subscribe").length >= limit) {
+      if (activeIds.filter((id) => id !== pluginId).length >= limit) {
         return { ok: false, error: "PLUGIN_LIMIT_REACHED" };
       }
     }
@@ -93,7 +100,7 @@ export async function enablePlugin(projectId: string, pluginId: string): Promise
       await admin
         .from("plugin_installs")
         .upsert(
-          { project_id: projectId, plugin_id: "subscribe", state: "active" },
+          { project_id: projectId, plugin_id: pluginId, state: "active" },
           { onConflict: "project_id,plugin_id" },
         )
         .then(
@@ -101,7 +108,11 @@ export async function enablePlugin(projectId: string, pluginId: string): Promise
           () => undefined,
         );
     }
-    await syncSubscribeEnabledFlag(admin, projectId, true);
+    if (isSubscribe) {
+      await syncSubscribeEnabledFlag(admin, projectId, true);
+    } else {
+      await syncShowcaseEnabledFlag(admin, projectId, true);
+    }
   } else {
     const { error } = await allowed.supabase.rpc("enable_plugin", {
       p_project_id: projectId,
@@ -113,6 +124,7 @@ export async function enablePlugin(projectId: string, pluginId: string): Promise
   invalidateQuickFind(allowed.teamId);
   revalidatePath(pluginPath(projectId));
   revalidatePath(pluginPath(projectId, "/subscribe"));
+  revalidatePath(pluginPath(projectId, "/showcase"));
   revalidatePath(`/dashboard/projects/${projectId}/subscribers`);
   revalidatePath(`/dashboard/projects/${projectId}`);
   revalidatePath("/dashboard");
@@ -125,7 +137,8 @@ export async function disablePlugin(projectId: string, pluginId: string): Promis
 
   const admin = createAdminClient();
 
-  if (pluginId === "subscribe") {
+  if (pluginId === "subscribe" || pluginId === "showcase") {
+    const isSubscribe = pluginId === "subscribe";
     const { error: rpcError } = await allowed.supabase.rpc("disable_plugin", {
       p_project_id: projectId,
       p_plugin_id: pluginId,
@@ -139,13 +152,17 @@ export async function disablePlugin(projectId: string, pluginId: string): Promis
         .from("plugin_installs")
         .update({ state: "disabled" })
         .eq("project_id", projectId)
-        .eq("plugin_id", "subscribe")
+        .eq("plugin_id", pluginId)
         .then(
           () => undefined,
           () => undefined,
         );
     }
-    await syncSubscribeEnabledFlag(admin, projectId, false);
+    if (isSubscribe) {
+      await syncSubscribeEnabledFlag(admin, projectId, false);
+    } else {
+      await syncShowcaseEnabledFlag(admin, projectId, false);
+    }
   } else {
     const { error } = await allowed.supabase.rpc("disable_plugin", {
       p_project_id: projectId,
@@ -158,6 +175,7 @@ export async function disablePlugin(projectId: string, pluginId: string): Promis
   revalidatePath(pluginPath(projectId));
   revalidatePath(pluginPath(projectId, "/contact"));
   revalidatePath(pluginPath(projectId, "/subscribe"));
+  revalidatePath(pluginPath(projectId, "/showcase"));
   revalidatePath(`/dashboard/projects/${projectId}/subscribers`);
   revalidatePath(`/dashboard/projects/${projectId}`);
   revalidatePath("/dashboard");

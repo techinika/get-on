@@ -143,6 +143,7 @@ vi.mock("@/lib/ai/config", () => ({
     dailyCapCredits: 5000,
     usdPerNeuron: 0.000011,
   }),
+  hasAiProviderCredentials: () => true,
 }));
 
 vi.mock("@/lib/ai/provider-factory", () => ({

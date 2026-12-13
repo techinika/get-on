@@ -1,5 +1,6 @@
 import { PLAN_IDS } from "@get-on/billing";
 import type { ApprovalKind } from "@get-on/permissions";
+import { validateCreditGrantReason } from "@/lib/credit-reasons";
 
 export type ApprovalRequestExtra =
   | "refund_amount"
@@ -274,13 +275,14 @@ export function buildApprovalRequest(
     return { ok: false, error: `Add a valid ${config.targetLabel.toLowerCase()}.` };
   }
 
-  const reason = clean(input.reason);
-  if (reason.length < 10 || reason.length > 500) {
+  const reasonCheck = validateCreditGrantReason(input.reason, { min: 10, max: 500 });
+  if (!reasonCheck.ok) {
     return {
       ok: false,
-      error: "Add a reason between 10 and 500 characters.",
+      error: reasonCheck.error,
     };
   }
+  const reason = reasonCheck.reason;
 
   const payload: Record<string, unknown> = {};
   let amountUsd: number | null = null;
