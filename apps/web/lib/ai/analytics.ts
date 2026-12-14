@@ -116,7 +116,7 @@ type MutableAccumulator = {
 };
 
 const BEDROCK_PREFIX_RE =
-  /^(?:bedrock-|us\.|eu\.|ap\.|global\.|anthropic\.|amazon\.|meta\.|mistral\.|cohere\.|ai21\.)/i;
+  /^(?:bedrock-|us\.|eu\.|apac\.|ap\.|global\.|anthropic\.|amazon\.|meta\.|mistral\.|cohere\.|ai21\.)/i;
 
 function num(value: unknown): number {
   const parsed = Number(value);

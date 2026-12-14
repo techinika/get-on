@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   AiError,
   toAiError,
@@ -18,12 +18,12 @@ import {
   type ModerateInput,
 } from "@get-on/ai";
 
+export type BedrockApiMode = "converse-stream" | "converse";
+
 export type BedrockConfig = {
   region: string;
   bearerToken?: string;
-  accessKeyId?: string;
-  secretAccessKey?: string;
-  sessionToken?: string;
+  apiMode?: BedrockApiMode;
   baseUrl?: string;
 };
 
@@ -55,6 +55,14 @@ type ConverseMessage = {
   content: ConverseContentBlock[];
 };
 
+type ParsedConverseResult = {
+  text: string;
+  toolCalls: AgentToolCall[];
+  usage: AiUsage;
+  stopReason?: string;
+  raw: Record<string, unknown>;
+};
+
 function timeoutSignal(timeoutMs: number): {
   signal: AbortSignal;
   clear: () => void;
@@ -64,38 +72,11 @@ function timeoutSignal(timeoutMs: number): {
   return { signal: controller.signal, clear: () => clearTimeout(timer) };
 }
 
-function sha256Hex(value: string): string {
-  return createHash("sha256").update(value, "utf8").digest("hex");
-}
-
-function hmacSha256(key: Buffer | string, data: string): Buffer {
-  return createHmac("sha256", key).update(data, "utf8").digest();
-}
-
-function hmacSha256Hex(key: Buffer | string, data: string): string {
-  return createHmac("sha256", key).update(data, "utf8").digest("hex");
-}
-
 function rfc3986Encode(value: string): string {
   return encodeURIComponent(value).replace(
     /[!'()*]/g,
     (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
   );
-}
-
-function canonicalUriForPath(pathname: string): string {
-  return pathname
-    .split("/")
-    .map((segment) => (segment ? rfc3986Encode(decodeURIComponent(segment)) : ""))
-    .join("/") || "/";
-}
-
-function amzTimestamps(now: Date): { amzDate: string; dateStamp: string } {
-  const iso = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
-  return {
-    amzDate: iso,
-    dateStamp: iso.slice(0, 8),
-  };
 }
 
 function stripCodeFence(text: string): string {
@@ -252,69 +233,397 @@ function snapCanvasDimension(value: number | undefined, fallback: number): numbe
   return Math.round(clamped / 16) * 16;
 }
 
-export function signBedrockRequest(options: {
-  method: string;
-  url: URL;
-  body: string;
-  region: string;
-  accessKeyId: string;
-  secretAccessKey: string;
-  sessionToken?: string;
-  now?: Date;
-}): Record<string, string> {
-  const { amzDate, dateStamp } = amzTimestamps(options.now ?? new Date());
-  const payloadHash = sha256Hex(options.body);
-  const host = options.url.host;
-  const canonicalHeadersList: Array<[string, string]> = [
-    ["content-type", "application/json"],
-    ["host", host],
-    ["x-amz-content-sha256", payloadHash],
-    ["x-amz-date", amzDate],
-  ];
-  if (options.sessionToken?.trim()) {
-    canonicalHeadersList.push(["x-amz-security-token", options.sessionToken.trim()]);
+function throwMappedBedrockHttpError(
+  status: number,
+  errCode: string,
+  errMessage: string,
+): never {
+  if (status === 429 || /throttling|too many/i.test(`${errCode} ${errMessage}`)) {
+    throw new AiError("AI_RATE_LIMIT", {
+      message: errMessage,
+      status,
+      providerCode: errCode,
+    });
   }
-  canonicalHeadersList.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  if (/guardrail|content.*filter|safety|blocked/i.test(`${errCode} ${errMessage}`)) {
+    throw new AiError("AI_REFUSED", {
+      message: errMessage,
+      status,
+      providerCode: errCode,
+    });
+  }
+  throw toAiError({
+    status,
+    code: errCode,
+    message: errMessage,
+  });
+}
 
-  const canonicalHeaders = canonicalHeadersList
-    .map(([key, value]) => `${key}:${value}\n`)
-    .join("");
-  const signedHeaders = canonicalHeadersList.map(([key]) => key).join(";");
+function parseEventStreamHeaders(
+  frame: Buffer,
+  headersLength: number,
+): Record<string, string | number | boolean> {
+  const headers: Record<string, string | number | boolean> = {};
+  let pos = 12;
+  const end = Math.min(frame.length - 4, 12 + headersLength);
 
-  const canonicalUri = canonicalUriForPath(options.url.pathname);
-  const canonicalRequest = [
-    options.method.toUpperCase(),
-    canonicalUri,
-    "",
-    canonicalHeaders,
-    signedHeaders,
-    payloadHash,
-  ].join("\n");
+  while (pos < end) {
+    const nameLen = frame.readUInt8(pos);
+    pos += 1;
+    if (pos + nameLen >= end) break;
+    const name = frame.toString("utf8", pos, pos + nameLen);
+    pos += nameLen;
+    if (pos >= end) break;
+    const valueType = frame.readUInt8(pos);
+    pos += 1;
 
-  const credentialScope = `${dateStamp}/${options.region}/bedrock/aws4_request`;
-  const stringToSign = [
-    "AWS4-HMAC-SHA256",
-    amzDate,
-    credentialScope,
-    sha256Hex(canonicalRequest),
-  ].join("\n");
-
-  const kDate = hmacSha256(`AWS4${options.secretAccessKey}`, dateStamp);
-  const kRegion = hmacSha256(kDate, options.region);
-  const kService = hmacSha256(kRegion, "bedrock");
-  const kSigning = hmacSha256(kService, "aws4_request");
-  const signature = hmacSha256Hex(kSigning, stringToSign);
-
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    "x-amz-content-sha256": payloadHash,
-    "x-amz-date": amzDate,
-    Authorization: `AWS4-HMAC-SHA256 Credential=${options.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
-  };
-  if (options.sessionToken?.trim()) {
-    headers["x-amz-security-token"] = options.sessionToken.trim();
+    switch (valueType) {
+      case 0:
+        headers[name] = true;
+        break;
+      case 1:
+        headers[name] = false;
+        break;
+      case 2:
+        headers[name] = frame.readInt8(pos);
+        pos += 1;
+        break;
+      case 3:
+        headers[name] = frame.readInt16BE(pos);
+        pos += 2;
+        break;
+      case 4:
+        headers[name] = frame.readInt32BE(pos);
+        pos += 4;
+        break;
+      case 5:
+        pos += 8;
+        break;
+      case 6: {
+        const len = frame.readUInt16BE(pos);
+        pos += 2 + len;
+        break;
+      }
+      case 7: {
+        const len = frame.readUInt16BE(pos);
+        pos += 2;
+        headers[name] = frame.toString("utf8", pos, Math.min(end, pos + len));
+        pos += len;
+        break;
+      }
+      case 8:
+        pos += 8;
+        break;
+      case 9:
+        pos += 16;
+        break;
+      default:
+        return headers;
+    }
   }
   return headers;
+}
+
+class ConverseStreamAccumulator {
+  private readonly textParts: string[] = [];
+  private readonly activeTools = new Map<
+    number,
+    { toolUseId: string; name: string; inputChunks: string[]; rawInput?: unknown }
+  >();
+  private readonly completedTools: AgentToolCall[] = [];
+  private usage: AiUsage = {};
+  private stopReason: string | undefined;
+  private eventCount = 0;
+
+  private finalizeToolBlock(index: number): void {
+    const pending = this.activeTools.get(index);
+    if (!pending) return;
+    this.activeTools.delete(index);
+
+    const joined = pending.inputChunks.join("").trim();
+    let parsedArgs: Record<string, unknown> | unknown = {};
+    if (pending.rawInput !== undefined) {
+      parsedArgs = pending.rawInput;
+    } else if (joined) {
+      try {
+        parsedArgs = JSON.parse(joined);
+      } catch {
+        parsedArgs = { _raw: joined };
+      }
+    }
+
+    this.completedTools.push({
+      id: pending.toolUseId || randomUUID(),
+      name: pending.name,
+      arguments: parsedArgs,
+    });
+  }
+
+  handleEvent(
+    headers: Record<string, string | number | boolean>,
+    payload: Record<string, unknown>,
+  ): void {
+    this.eventCount += 1;
+    const messageType = String(headers[":message-type"] ?? "event");
+
+    if (messageType === "exception" || messageType === "error") {
+      const exceptionType = String(
+        headers[":exception-type"] ??
+          headers[":error-code"] ??
+          payload.__type ??
+          "BedrockStreamException",
+      );
+      const errMessage =
+        typeof payload.message === "string"
+          ? payload.message
+          : typeof payload.Message === "string"
+            ? payload.Message
+            : `Amazon Bedrock stream error: ${exceptionType}`;
+      const status = /throttl/i.test(exceptionType)
+        ? 429
+        : /validation/i.test(exceptionType)
+          ? 400
+          : /accessDenied|unauthorized/i.test(exceptionType)
+            ? 403
+            : 502;
+      throwMappedBedrockHttpError(status, exceptionType, errMessage);
+    }
+
+    const eventType = String(headers[":event-type"] ?? "");
+    const blockIdx =
+      typeof payload.contentBlockIndex === "number" ? payload.contentBlockIndex : 0;
+
+    if (eventType === "contentBlockStart") {
+      const start =
+        payload.start && typeof payload.start === "object"
+          ? (payload.start as Record<string, unknown>)
+          : {};
+      if (start.toolUse && typeof start.toolUse === "object") {
+        const tu = start.toolUse as Record<string, unknown>;
+        this.activeTools.set(blockIdx, {
+          toolUseId: typeof tu.toolUseId === "string" ? tu.toolUseId : randomUUID(),
+          name: typeof tu.name === "string" ? tu.name : "",
+          inputChunks: [],
+        });
+      }
+      return;
+    }
+
+    if (eventType === "contentBlockDelta") {
+      const delta =
+        payload.delta && typeof payload.delta === "object"
+          ? (payload.delta as Record<string, unknown>)
+          : {};
+      if (typeof delta.text === "string") {
+        this.textParts.push(delta.text);
+      }
+      if (delta.toolUse && typeof delta.toolUse === "object") {
+        const tu = delta.toolUse as Record<string, unknown>;
+        let entry = this.activeTools.get(blockIdx);
+        if (!entry) {
+          entry = {
+            toolUseId: randomUUID(),
+            name: typeof tu.name === "string" ? tu.name : "",
+            inputChunks: [],
+          };
+          this.activeTools.set(blockIdx, entry);
+        }
+        if (typeof tu.input === "string") {
+          entry.inputChunks.push(tu.input);
+        } else if (tu.input && typeof tu.input === "object") {
+          entry.rawInput = tu.input;
+        }
+      }
+      return;
+    }
+
+    if (eventType === "contentBlockStop") {
+      this.finalizeToolBlock(blockIdx);
+      return;
+    }
+
+    if (eventType === "messageStop") {
+      if (typeof payload.stopReason === "string") {
+        this.stopReason = payload.stopReason;
+      }
+      return;
+    }
+
+    if (eventType === "metadata") {
+      const parsed = usageFromBedrock(payload.usage);
+      this.usage = {
+        ...this.usage,
+        ...parsed,
+      };
+    }
+  }
+
+  finish(): ParsedConverseResult {
+    for (const index of [...this.activeTools.keys()]) {
+      this.finalizeToolBlock(index);
+    }
+
+    if (
+      this.stopReason === "content_filtered" ||
+      this.stopReason === "guardrail_intervened"
+    ) {
+      throw new AiError("AI_REFUSED", {
+        details: { stopReason: this.stopReason },
+      });
+    }
+
+    return {
+      text: this.textParts.join("").trim(),
+      toolCalls: this.completedTools.filter((call) => call.name.length > 0),
+      usage: this.usage,
+      stopReason: this.stopReason,
+      raw: {
+        stream: true,
+        events: this.eventCount,
+        stopReason: this.stopReason,
+        usage: this.usage,
+      },
+    };
+  }
+}
+
+function parseJsonConversePayload(raw: Record<string, unknown>): ParsedConverseResult {
+  const stopReason = typeof raw.stopReason === "string" ? raw.stopReason : undefined;
+  if (stopReason === "content_filtered" || stopReason === "guardrail_intervened") {
+    throw new AiError("AI_REFUSED", {
+      details: { stopReason },
+    });
+  }
+
+  const output =
+    raw.output && typeof raw.output === "object"
+      ? (raw.output as Record<string, unknown>)
+      : {};
+  const message =
+    output.message && typeof output.message === "object"
+      ? (output.message as Record<string, unknown>)
+      : {};
+  const blocks = Array.isArray(message.content) ? message.content : [];
+
+  const textParts: string[] = [];
+  const toolCalls: AgentToolCall[] = [];
+
+  for (const block of blocks) {
+    if (!block || typeof block !== "object") continue;
+    const item = block as Record<string, unknown>;
+    if (typeof item.text === "string") {
+      textParts.push(item.text);
+    } else if (item.toolUse && typeof item.toolUse === "object") {
+      const use = item.toolUse as Record<string, unknown>;
+      const name = typeof use.name === "string" ? use.name : "";
+      if (name) {
+        toolCalls.push({
+          id: typeof use.toolUseId === "string" ? use.toolUseId : randomUUID(),
+          name,
+          arguments:
+            use.input && typeof use.input === "object"
+              ? use.input
+              : typeof use.input === "string"
+                ? (() => {
+                    try {
+                      return JSON.parse(use.input);
+                    } catch {
+                      return { _raw: use.input };
+                    }
+                  })()
+                : {},
+        });
+      }
+    }
+  }
+
+  return {
+    text: textParts.join("").trim(),
+    toolCalls,
+    usage: usageFromBedrock(raw.usage),
+    stopReason,
+    raw,
+  };
+}
+
+export async function readConverseEventStream(
+  response: Response,
+): Promise<ParsedConverseResult> {
+  const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+  if (contentType.includes("application/json")) {
+    const parsed = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    return parseJsonConversePayload(parsed);
+  }
+
+  const acc = new ConverseStreamAccumulator();
+  let buffer = Buffer.alloc(0);
+
+  const processAvailableFrames = () => {
+    while (buffer.length >= 16) {
+      const totalLength = buffer.readUInt32BE(0);
+      const headersLength = buffer.readUInt32BE(4);
+      if (totalLength < 16 || headersLength > totalLength - 16) {
+        throw new AiError("AI_BAD_RESULT", {
+          details: { reason: "invalid_eventstream_frame" },
+        });
+      }
+      if (buffer.length < totalLength) {
+        break;
+      }
+
+      const frame = buffer.subarray(0, totalLength);
+      buffer = buffer.subarray(totalLength);
+
+      const headers = parseEventStreamHeaders(frame, headersLength);
+      const payloadBuf = frame.subarray(12 + headersLength, totalLength - 4);
+      const payloadText = payloadBuf.toString("utf8").trim();
+      let payload: Record<string, unknown> = {};
+      if (payloadText) {
+        try {
+          const decoded = JSON.parse(payloadText) as unknown;
+          if (decoded && typeof decoded === "object") {
+            payload = decoded as Record<string, unknown>;
+          }
+        } catch {
+          payload = {};
+        }
+      }
+      acc.handleEvent(headers, payload);
+    }
+  };
+
+  if (response.body) {
+    const reader = response.body.getReader();
+    while (true) {
+      const { value, done } = await reader.read();
+      if (value && value.byteLength > 0) {
+        buffer = Buffer.concat([buffer, Buffer.from(value)]);
+        // If a proxy returned plain JSON without application/json content-type, handle once read finishes
+        if (buffer[0] !== 0x7b) {
+          processAvailableFrames();
+        }
+      }
+      if (done) break;
+    }
+  } else {
+    const raw = Buffer.from(await response.arrayBuffer());
+    buffer = raw;
+  }
+
+  if (buffer.length > 0) {
+    const trimmedText = buffer.toString("utf8").trim();
+    if (trimmedText.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(trimmedText) as Record<string, unknown>;
+        return parseJsonConversePayload(parsed);
+      } catch {
+        // Fall through to frame processing
+      }
+    }
+    processAvailableFrames();
+  }
+
+  return acc.finish();
 }
 
 export class BedrockAiProvider implements AiProvider {
@@ -325,6 +634,7 @@ export class BedrockAiProvider implements AiProvider {
     this.config = {
       ...config,
       region: config.region.trim() || "us-east-1",
+      apiMode: config.apiMode === "converse" ? "converse" : "converse-stream",
     };
   }
 
@@ -335,44 +645,33 @@ export class BedrockAiProvider implements AiProvider {
     );
   }
 
-  private async request(
+  private bearerHeader(): string {
+    const bearer = this.config.bearerToken?.trim();
+    if (!bearer) {
+      throw new AiError("AI_NOT_CONFIGURED", {
+        details: { reason: "missing_bedrock_api_key" },
+      });
+    }
+    return `Bearer ${bearer}`;
+  }
+
+  private async requestJsonEndpoint(
     path: string,
     body: Record<string, unknown>,
     timeoutMs: number,
   ): Promise<Record<string, unknown>> {
-    const bearer = this.config.bearerToken?.trim();
-    const accessKeyId = this.config.accessKeyId?.trim();
-    const secretAccessKey = this.config.secretAccessKey?.trim();
-
-    if (!bearer && !(accessKeyId && secretAccessKey)) {
-      throw new AiError("AI_NOT_CONFIGURED", {
-        details: { reason: "missing_bedrock_credentials" },
-      });
-    }
-
-    const serialized = JSON.stringify(body);
+    const authorization = this.bearerHeader();
     const url = new URL(`${this.baseUrl()}${path}`);
-    const headers: Record<string, string> = bearer
-      ? {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${bearer}`,
-        }
-      : signBedrockRequest({
-          method: "POST",
-          url,
-          body: serialized,
-          region: this.config.region,
-          accessKeyId: accessKeyId!,
-          secretAccessKey: secretAccessKey!,
-          sessionToken: this.config.sessionToken,
-        });
-
     const timer = timeoutSignal(timeoutMs);
+
     try {
       const response = await fetch(url.toString(), {
         method: "POST",
-        headers,
-        body: serialized,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: authorization,
+        },
+        body: JSON.stringify(body),
         signal: timer.signal,
       });
 
@@ -398,26 +697,7 @@ export class BedrockAiProvider implements AiProvider {
           response.headers.get("x-amzn-errortype") ??
           (typeof parsed.__type === "string" ? parsed.__type : undefined) ??
           String(response.status);
-
-        if (response.status === 429 || /throttling|too many/i.test(`${errCode} ${errMessage}`)) {
-          throw new AiError("AI_RATE_LIMIT", {
-            message: errMessage,
-            status: response.status,
-            providerCode: errCode,
-          });
-        }
-        if (/guardrail|content.*filter|safety|blocked/i.test(`${errCode} ${errMessage}`)) {
-          throw new AiError("AI_REFUSED", {
-            message: errMessage,
-            status: response.status,
-            providerCode: errCode,
-          });
-        }
-        throw toAiError({
-          status: response.status,
-          code: errCode,
-          message: errMessage,
-        });
+        throwMappedBedrockHttpError(response.status, errCode, errMessage);
       }
 
       return parsed;
@@ -445,13 +725,7 @@ export class BedrockAiProvider implements AiProvider {
       toolConfig?: Record<string, unknown>;
       timeoutMs?: number;
     },
-  ): Promise<{
-    text: string;
-    toolCalls: AgentToolCall[];
-    usage: AiUsage;
-    stopReason?: string;
-    raw: Record<string, unknown>;
-  }> {
+  ): Promise<ParsedConverseResult> {
     if (!modelId) {
       throw new AiError("AI_PROVIDER_ERROR", {
         details: { reason: "missing_bedrock_model_id" },
@@ -473,68 +747,67 @@ export class BedrockAiProvider implements AiProvider {
       ...(payload.toolConfig ? { toolConfig: payload.toolConfig } : {}),
     };
 
-    const raw = await this.request(
-      `/model/${rfc3986Encode(modelId)}/converse`,
-      body,
-      payload.timeoutMs ?? 60000,
-    );
+    if (this.config.apiMode === "converse") {
+      const raw = await this.requestJsonEndpoint(
+        `/model/${rfc3986Encode(modelId)}/converse`,
+        body,
+        payload.timeoutMs ?? 60000,
+      );
+      return parseJsonConversePayload(raw);
+    }
 
-    const stopReason = typeof raw.stopReason === "string" ? raw.stopReason : undefined;
-    if (stopReason === "content_filtered" || stopReason === "guardrail_intervened") {
-      throw new AiError("AI_REFUSED", {
-        details: { stopReason },
+    const authorization = this.bearerHeader();
+    const url = new URL(`${this.baseUrl()}/model/${rfc3986Encode(modelId)}/converse-stream`);
+    const timer = timeoutSignal(payload.timeoutMs ?? 60000);
+
+    try {
+      const response = await fetch(url.toString(), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: authorization,
+        },
+        body: JSON.stringify(body),
+        signal: timer.signal,
       });
-    }
 
-    const output =
-      raw.output && typeof raw.output === "object"
-        ? (raw.output as Record<string, unknown>)
-        : {};
-    const message =
-      output.message && typeof output.message === "object"
-        ? (output.message as Record<string, unknown>)
-        : {};
-    const blocks = Array.isArray(message.content) ? message.content : [];
-
-    const textParts: string[] = [];
-    const toolCalls: AgentToolCall[] = [];
-
-    for (const block of blocks) {
-      if (!block || typeof block !== "object") continue;
-      const item = block as Record<string, unknown>;
-      if (typeof item.text === "string") {
-        textParts.push(item.text);
-      } else if (item.toolUse && typeof item.toolUse === "object") {
-        const use = item.toolUse as Record<string, unknown>;
-        const name = typeof use.name === "string" ? use.name : "";
-        if (name) {
-          toolCalls.push({
-            id: typeof use.toolUseId === "string" ? use.toolUseId : randomUUID(),
-            name,
-            arguments:
-              use.input && typeof use.input === "object"
-                ? use.input
-                : typeof use.input === "string"
-                  ? (() => {
-                      try {
-                        return JSON.parse(use.input);
-                      } catch {
-                        return { _raw: use.input };
-                      }
-                    })()
-                  : {},
-          });
+      if (!response.ok) {
+        const rawText = await response.text();
+        let parsed: Record<string, unknown> = {};
+        try {
+          const json = rawText ? (JSON.parse(rawText) as unknown) : {};
+          if (json && typeof json === "object") {
+            parsed = json as Record<string, unknown>;
+          }
+        } catch {
+          parsed = {};
         }
+        const errMessage =
+          typeof parsed.message === "string"
+            ? parsed.message
+            : typeof parsed.Message === "string"
+              ? parsed.Message
+              : rawText || `Amazon Bedrock returned ${response.status}`;
+        const errCode =
+          response.headers.get("x-amzn-errortype") ??
+          (typeof parsed.__type === "string" ? parsed.__type : undefined) ??
+          String(response.status);
+        throwMappedBedrockHttpError(response.status, errCode, errMessage);
       }
-    }
 
-    return {
-      text: textParts.join("").trim(),
-      toolCalls,
-      usage: usageFromBedrock(raw.usage),
-      stopReason,
-      raw,
-    };
+      return await readConverseEventStream(response);
+    } catch (error) {
+      if (error instanceof AiError) throw error;
+      if (
+        error instanceof Error &&
+        (error.name === "AbortError" || error.name === "TimeoutError")
+      ) {
+        throw new AiError("AI_TIMEOUT", { cause: error });
+      }
+      throw toAiError(error);
+    } finally {
+      timer.clear();
+    }
   }
 
   async generateText(input: GenerateTextInput): Promise<AiResult<string>> {
@@ -590,7 +863,8 @@ export class BedrockAiProvider implements AiProvider {
       },
     });
 
-    const matchingCall = result.toolCalls.find((call) => call.name === toolName) ?? result.toolCalls[0];
+    const matchingCall =
+      result.toolCalls.find((call) => call.name === toolName) ?? result.toolCalls[0];
     if (matchingCall) {
       return {
         value: matchingCall.arguments,
@@ -662,7 +936,7 @@ export class BedrockAiProvider implements AiProvider {
     const width = snapCanvasDimension(input.width, 1024);
     const height = snapCanvasDimension(input.height, 1024);
 
-    const raw = await this.request(
+    const raw = await this.requestJsonEndpoint(
       `/model/${rfc3986Encode(input.modelId)}/invoke`,
       {
         taskType: "TEXT_IMAGE",
@@ -752,7 +1026,9 @@ export class BedrockAiProvider implements AiProvider {
     input: ChatWithToolsInput,
   ): Promise<ChatWithToolsOutput> {
     const { system, messages } = toConversePayload(input.messages);
-    const hasTools = Boolean(input.tools && input.tools.length > 0 && input.toolChoice !== "none");
+    const hasTools = Boolean(
+      input.tools && input.tools.length > 0 && input.toolChoice !== "none",
+    );
 
     let toolConfig: Record<string, unknown> | undefined;
     if (hasTools && input.tools) {
@@ -775,9 +1051,10 @@ export class BedrockAiProvider implements AiProvider {
         toolChoice = { auto: {} };
       } else if (input.toolChoice && typeof input.toolChoice === "object") {
         const tc = input.toolChoice as Record<string, unknown>;
-        const fn = tc.function && typeof tc.function === "object"
-          ? (tc.function as Record<string, unknown>)
-          : tc;
+        const fn =
+          tc.function && typeof tc.function === "object"
+            ? (tc.function as Record<string, unknown>)
+            : tc;
         if (typeof fn.name === "string" && fn.name.trim()) {
           toolChoice = { tool: { name: fn.name.trim() } };
         }

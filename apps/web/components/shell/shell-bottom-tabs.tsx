@@ -17,6 +17,9 @@ import {
   Mail,
   MailPlus,
   Settings,
+  Shield,
+  Sparkles,
+  Stethoscope,
   Users,
   X,
 } from "lucide-react";
@@ -82,24 +85,33 @@ export function ShellBottomTabs({
     return () => document.removeEventListener("keydown", onKey);
   }, [moreOpen]);
 
+  const isAdminRoute = pathname.startsWith("/admin");
   const base = project ? `/dashboard/projects/${project.id}` : "/dashboard";
   const unread = project?.unreadMessages ?? 0;
 
-  const tabs: Tab[] = project
+  const tabs: Tab[] = isAdminRoute
     ? [
-        { key: "overview", label: "Overview", icon: LayoutDashboard, href: base },
-        { key: "pages", label: "Pages", icon: FileText, href: `${base}/pages` },
-        { key: "pictures", label: "Assets", icon: ImageIcon, href: `${base}/assets` },
-        { key: "templates", label: "Templates", icon: LayoutTemplate, href: `${base}/templates` },
-        { key: "more", label: "More", icon: Ellipsis },
+        { key: "admin-overview", label: "Admin", icon: Shield, href: "/admin" },
+        { key: "admin-teams", label: "Teams", icon: Users, href: "/admin/teams" },
+        { key: "admin-ai", label: "AI", icon: Sparkles, href: "/admin/ai" },
+        { key: "admin-email", label: "Email", icon: Mail, href: "/admin/email" },
+        { key: "admin-diagnostics", label: "Diagnostics", icon: Stethoscope, href: "/admin/diagnostics" },
       ]
-    : [
-        { key: "websites", label: "Websites", icon: LayoutGrid, href: "/dashboard" },
-        { key: "templates", label: "Templates", icon: LayoutTemplate, href: "/dashboard/templates" },
-        { key: "team", label: "Team", icon: Users, href: "/dashboard/team" },
-        { key: "plan", label: "Plan", icon: CreditCard, href: "/dashboard/plan" },
-        { key: "account", label: "Account", icon: Users, href: "/dashboard/account" },
-      ];
+    : project
+      ? [
+          { key: "overview", label: "Overview", icon: LayoutDashboard, href: base },
+          { key: "pages", label: "Pages", icon: FileText, href: `${base}/pages` },
+          { key: "pictures", label: "Assets", icon: ImageIcon, href: `${base}/assets` },
+          { key: "templates", label: "Templates", icon: LayoutTemplate, href: `${base}/templates` },
+          { key: "more", label: "More", icon: Ellipsis },
+        ]
+      : [
+          { key: "websites", label: "Websites", icon: LayoutGrid, href: "/dashboard" },
+          { key: "templates", label: "Templates", icon: LayoutTemplate, href: "/dashboard/templates" },
+          { key: "team", label: "Team", icon: Users, href: "/dashboard/team" },
+          { key: "plan", label: "Plan", icon: CreditCard, href: "/dashboard/plan" },
+          { key: "account", label: "Account", icon: Users, href: "/dashboard/account" },
+        ];
 
   return (
     <>
@@ -114,7 +126,7 @@ export function ShellBottomTabs({
           {tabs.map((tab) => {
             const legacyHref = project && tab.key === "pictures" ? `${base}/images` : null;
             const active =
-              tab.href === "/dashboard" || tab.href === base
+              tab.href === "/dashboard" || tab.href === "/admin" || tab.href === base
                 ? pathname === tab.href
                 : tab.href
                   ? pathname === tab.href ||

@@ -169,7 +169,7 @@ async function resolveImageModel(
   }
 
   return config.provider === "bedrock"
-    ? modelFor("image", {}, bedrockModelSeeds(config.bedrock.models))
+    ? modelFor("image", {}, bedrockModelSeeds(config.bedrock.models, config.bedrock.region))
     : modelFor("image", {}, MODEL_SEEDS);
 }
 

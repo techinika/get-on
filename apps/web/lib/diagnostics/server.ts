@@ -576,7 +576,7 @@ async function probeAiSupplier(): Promise<ProbeResult> {
       summary: "Missing credentials",
       detail:
         config.provider === "bedrock"
-          ? `Amazon Bedrock (${config.bedrock.region}) has neither AWS_BEARER_TOKEN_BEDROCK nor AWS/Bedrock IAM keys.`
+          ? `Amazon Bedrock (${config.bedrock.region}, ${config.bedrock.apiMode}) is missing AWS_BEARER_TOKEN_BEDROCK (or BEDROCK_API_KEY).`
           : "Workers AI lacks AI_WORKER_URL + WORKER_SHARED_SECRET and CF_AI_ACCOUNT_ID + CF_AI_API_TOKEN.",
       checkedAt,
     };
@@ -615,7 +615,7 @@ async function probeAiSupplier(): Promise<ProbeResult> {
         config.provider === "fake"
           ? `Fake provider responded (${latencyMs} ms)`
           : `${result.modelId ?? probeModelId} responded (${latencyMs} ms)`,
-      detail: `Model ${result.modelId ?? probeModelId} succeeded${tokens > 0 ? ` · Tokens: ${tokens}` : ""}${config.provider === "bedrock" ? ` · Region: ${config.bedrock.region}` : ""}.`,
+      detail: `Model ${result.modelId ?? probeModelId} succeeded${tokens > 0 ? ` · Tokens: ${tokens}` : ""}${config.provider === "bedrock" ? ` · Region: ${config.bedrock.region} · Mode: ${config.bedrock.apiMode}` : ""}.`,
       checkedAt,
       meta: {
         provider: config.provider,

@@ -193,6 +193,38 @@ describe("collectConfigDiagnostics", () => {
     expect(result.summary.warning).toBe(0);
   });
 
+  it("detects Bedrock regional prefix mismatches and resolves eu-north-1 defaults automatically", () => {
+    const mismatch = collectConfigDiagnostics({
+      env: {
+        NODE_ENV: "production",
+        APP_ORIGIN: "https://get-on.tech",
+        NEXT_PUBLIC_SITE_URL: "https://get-on.tech",
+        AI_PROVIDER: "bedrock",
+        BEDROCK_REGION: "eu-north-1",
+        AWS_BEARER_TOKEN_BEDROCK: "token-ok",
+        BEDROCK_MODEL_QUALITY: "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+      } as unknown as NodeJS.ProcessEnv,
+    });
+    const mismatchCheck = mismatch.checks.find((c) => c.id === "ai_models_routing");
+    expect(mismatchCheck?.status).toBe("error");
+    expect(mismatchCheck?.details).toContain('uses "us." instead of "eu."');
+
+    const euDefaults = collectConfigDiagnostics({
+      env: {
+        NODE_ENV: "production",
+        APP_ORIGIN: "https://get-on.tech",
+        NEXT_PUBLIC_SITE_URL: "https://get-on.tech",
+        AI_PROVIDER: "bedrock",
+        BEDROCK_REGION: "eu-north-1",
+        AWS_BEARER_TOKEN_BEDROCK: "token-ok",
+        AI_IMAGES_ENABLED: "false",
+      } as unknown as NodeJS.ProcessEnv,
+    });
+    const euCheck = euDefaults.checks.find((c) => c.id === "ai_models_routing");
+    expect(euCheck?.details).toContain("eu.anthropic.claude-sonnet-4-5-20250929-v1:0");
+    expect(euCheck?.details).toContain("eu.anthropic.claude-haiku-4-5-20251001-v1:0");
+  });
+
   it("masks email addresses safely", () => {
     expect(maskEmailAddress("owner@acme.co")).toBe("ow***@acme.co");
     expect(maskEmailAddress("a@b.com")).toBe("a***@b.com");

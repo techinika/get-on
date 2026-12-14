@@ -1,13 +1,12 @@
-import { DEFAULT_BEDROCK_MODELS } from "@get-on/ai";
+import { defaultBedrockModelsForRegion } from "@get-on/ai";
+import type { BedrockApiMode } from "./bedrock";
 
 export type AiProviderName = "fake" | "bedrock" | "workers-ai";
 
 export type BedrockEnvConfig = {
   region: string;
   bearerToken: string;
-  accessKeyId: string;
-  secretAccessKey: string;
-  sessionToken: string;
+  apiMode: BedrockApiMode;
   models: {
     quality: string;
     fast: string;
@@ -71,49 +70,36 @@ export function aiConfig(): AiConfig {
     process.env.AWS_BEDROCK_REGION ||
     process.env.AWS_REGION ||
     "us-east-1"
-  ).trim();
+  ).trim() || "us-east-1";
+  const regionalDefaults = defaultBedrockModelsForRegion(bedrockRegion);
   const bedrockBearerToken = (
     process.env.AWS_BEARER_TOKEN_BEDROCK ||
     process.env.BEDROCK_API_KEY ||
     ""
   ).trim();
-  const bedrockAccessKeyId = (
-    process.env.BEDROCK_ACCESS_KEY_ID ||
-    process.env.AWS_ACCESS_KEY_ID ||
-    ""
-  ).trim();
-  const bedrockSecretAccessKey = (
-    process.env.BEDROCK_SECRET_ACCESS_KEY ||
-    process.env.AWS_SECRET_ACCESS_KEY ||
-    ""
-  ).trim();
-  const bedrockSessionToken = (
-    process.env.BEDROCK_SESSION_TOKEN ||
-    process.env.AWS_SESSION_TOKEN ||
-    ""
-  ).trim();
+  const rawApiMode = (process.env.BEDROCK_API_MODE ?? "").trim().toLowerCase();
+  const apiMode: BedrockApiMode =
+    rawApiMode === "converse" ? "converse" : "converse-stream";
 
   const bedrock: BedrockEnvConfig = {
-    region: bedrockRegion || "us-east-1",
+    region: bedrockRegion,
     bearerToken: bedrockBearerToken,
-    accessKeyId: bedrockAccessKeyId,
-    secretAccessKey: bedrockSecretAccessKey,
-    sessionToken: bedrockSessionToken,
+    apiMode,
     models: {
       quality:
-        process.env.BEDROCK_MODEL_QUALITY?.trim() || DEFAULT_BEDROCK_MODELS.quality,
+        process.env.BEDROCK_MODEL_QUALITY?.trim() || regionalDefaults.quality,
       fast:
-        process.env.BEDROCK_MODEL_FAST?.trim() || DEFAULT_BEDROCK_MODELS.fast,
+        process.env.BEDROCK_MODEL_FAST?.trim() || regionalDefaults.fast,
       vision:
         process.env.BEDROCK_MODEL_VISION?.trim() ||
         process.env.BEDROCK_MODEL_QUALITY?.trim() ||
-        DEFAULT_BEDROCK_MODELS.vision,
+        regionalDefaults.vision,
       guard:
         process.env.BEDROCK_MODEL_GUARD?.trim() ||
         process.env.BEDROCK_MODEL_FAST?.trim() ||
-        DEFAULT_BEDROCK_MODELS.guard,
+        regionalDefaults.guard,
       image:
-        process.env.BEDROCK_MODEL_IMAGE?.trim() || DEFAULT_BEDROCK_MODELS.image,
+        process.env.BEDROCK_MODEL_IMAGE?.trim() || regionalDefaults.image,
     },
   };
 
@@ -144,10 +130,7 @@ export function aiConfig(): AiConfig {
 export function hasAiProviderCredentials(config: AiConfig = aiConfig()): boolean {
   if (config.provider === "fake") return true;
   if (config.provider === "bedrock") {
-    return Boolean(
-      config.bedrock.bearerToken.trim() ||
-        (config.bedrock.accessKeyId.trim() && config.bedrock.secretAccessKey.trim()),
-    );
+    return Boolean(config.bedrock.bearerToken.trim());
   }
   return Boolean(
     (config.workerUrl?.trim() && config.workerSecret?.trim()) ||

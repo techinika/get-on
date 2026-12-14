@@ -1,5 +1,5 @@
 import type { AiModel, SkillBlock } from "@get-on/ai";
-import { MODEL_SEEDS, bedrockModelSeeds } from "@get-on/ai";
+import { MODEL_SEEDS, adaptBedrockModelIdForRegion, bedrockModelSeeds } from "@get-on/ai";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { aiConfig, type AiConfig } from "./config";
 import { EMPTY_DESIGN_PREFS, parseDesignPrefs, type DesignPrefs } from "./design-prefs";
@@ -149,8 +149,11 @@ export async function loadAiModels(
   if (config.provider === "bedrock") {
     const bedrockRows = rows.filter((model) => model.provider === "bedrock");
     return bedrockRows.length > 0
-      ? bedrockRows
-      : bedrockModelSeeds(config.bedrock.models);
+      ? bedrockRows.map((model) => ({
+          ...model,
+          modelId: adaptBedrockModelIdForRegion(model.modelId, config.bedrock.region),
+        }))
+      : bedrockModelSeeds(config.bedrock.models, config.bedrock.region);
   }
 
   const workersRows = rows.filter((model) => model.provider !== "bedrock");

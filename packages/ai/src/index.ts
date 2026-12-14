@@ -275,20 +275,73 @@ export type BedrockModelOverrides = {
   image?: string;
 };
 
-export const DEFAULT_BEDROCK_MODELS: Required<BedrockModelOverrides> = {
-  quality: "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
-  fast: "us.anthropic.claude-haiku-4-5-20251001-v1:0",
-  vision: "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
-  guard: "us.anthropic.claude-haiku-4-5-20251001-v1:0",
-  image: "amazon.nova-canvas-v1:0",
-};
+export type BedrockGeoPrefix = "us" | "eu" | "apac";
 
-export function bedrockModelSeeds(overrides?: BedrockModelOverrides): AiModel[] {
-  const qualityId = overrides?.quality?.trim() || DEFAULT_BEDROCK_MODELS.quality;
-  const fastId = overrides?.fast?.trim() || DEFAULT_BEDROCK_MODELS.fast;
-  const visionId = overrides?.vision?.trim() || qualityId || DEFAULT_BEDROCK_MODELS.vision;
-  const guardId = overrides?.guard?.trim() || fastId || DEFAULT_BEDROCK_MODELS.guard;
-  const imageId = overrides?.image?.trim() || DEFAULT_BEDROCK_MODELS.image;
+export function bedrockRegionPrefix(region: string): BedrockGeoPrefix {
+  const normalized = region.trim().toLowerCase();
+  if (normalized.startsWith("eu-")) return "eu";
+  if (normalized.startsWith("ap-")) return "apac";
+  return "us";
+}
+
+export function defaultBedrockModelsForRegion(
+  region: string,
+): Required<BedrockModelOverrides> {
+  const prefix = bedrockRegionPrefix(region);
+  return {
+    quality: `${prefix}.anthropic.claude-sonnet-4-5-20250929-v1:0`,
+    fast: `${prefix}.anthropic.claude-haiku-4-5-20251001-v1:0`,
+    vision: `${prefix}.anthropic.claude-sonnet-4-5-20250929-v1:0`,
+    guard: `${prefix}.anthropic.claude-haiku-4-5-20251001-v1:0`,
+    // Image models use regional model IDs without cross-region prefixes.
+    image: "amazon.nova-canvas-v1:0",
+  };
+}
+
+export function adaptBedrockModelIdForRegion(
+  modelId: string,
+  region: string,
+): string {
+  const trimmed = modelId.trim();
+  if (!trimmed) return trimmed;
+  if (/^global\./i.test(trimmed)) return trimmed;
+  if (/^(?:amazon\.(?:nova-canvas|titan-image)|stability\.)/i.test(trimmed)) {
+    return trimmed;
+  }
+
+  const prefix = bedrockRegionPrefix(region);
+  const geoMatch = trimmed.match(/^(us|eu|apac|ap)\.(.+)$/i);
+  if (geoMatch?.[2]) {
+    if (/^(?:amazon\.(?:nova-canvas|titan-image)|stability\.)/i.test(geoMatch[2])) {
+      return geoMatch[2];
+    }
+    return `${prefix}.${geoMatch[2]}`;
+  }
+
+  if (
+    /^anthropic\.claude-(?:sonnet-4|haiku-4|opus-4|3-7-sonnet|3-5-sonnet-20241022)/i.test(
+      trimmed,
+    )
+  ) {
+    return `${prefix}.${trimmed}`;
+  }
+
+  return trimmed;
+}
+
+export const DEFAULT_BEDROCK_MODELS: Required<BedrockModelOverrides> =
+  defaultBedrockModelsForRegion("us-east-1");
+
+export function bedrockModelSeeds(
+  overrides?: BedrockModelOverrides,
+  region = "us-east-1",
+): AiModel[] {
+  const defaults = defaultBedrockModelsForRegion(region);
+  const qualityId = overrides?.quality?.trim() || defaults.quality;
+  const fastId = overrides?.fast?.trim() || defaults.fast;
+  const visionId = overrides?.vision?.trim() || qualityId || defaults.vision;
+  const guardId = overrides?.guard?.trim() || fastId || defaults.guard;
+  const imageId = overrides?.image?.trim() || defaults.image;
 
   return [
     {

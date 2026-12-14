@@ -32,6 +32,7 @@ import {
   Stethoscope,
   UserCircle,
   Users,
+  Wrench,
 } from "lucide-react";
 import { ShellMenu } from "@/components/shell/shell-menu";
 import { Badge } from "@/components/ui/badge";
@@ -235,6 +236,38 @@ export function ShellSidebar({
     { key: "settings", label: "Settings", icon: Settings, href: `${base}/settings` },
   ];
 
+  const isAdminRoute = isAdmin && pathname.startsWith("/admin");
+  const adminPlatformEntries: NavEntry[] = [
+    { key: "admin-overview", label: "Overview", icon: Shield, href: "/admin" },
+    { key: "admin-teams", label: "Teams", icon: Users, href: "/admin/teams" },
+    { key: "admin-sites", label: "Websites", icon: LayoutGrid, href: "/admin/sites" },
+    { key: "admin-domains", label: "Domains", icon: Globe, href: "/admin/domains" },
+    { key: "admin-billing", label: "Billing", icon: CreditCard, href: "/admin/billing" },
+    { key: "admin-approvals", label: "Approvals", icon: ShieldCheck, href: "/admin/approvals" },
+    ...(isSuperAdmin
+      ? [
+          {
+            key: "admin-templates",
+            label: "Templates",
+            icon: LayoutTemplate,
+            href: "/admin/templates",
+          },
+        ]
+      : []),
+    { key: "admin-referrals", label: "Referrals", icon: Gift, href: "/admin/referrals" },
+  ];
+  const adminSystemEntries: NavEntry[] = [
+    { key: "admin-ai", label: "AI", icon: Sparkles, href: "/admin/ai" },
+    { key: "admin-email", label: "Email", icon: Mail, href: "/admin/email" },
+    { key: "admin-operations", label: "Operations", icon: Wrench, href: "/admin/operations" },
+    {
+      key: "admin-diagnostics",
+      label: "Diagnostics",
+      icon: Stethoscope,
+      href: "/admin/diagnostics",
+    },
+  ];
+
   // Prefetch the project routes when the sidebar mounts, so the first click
   // on Overview, Pages or Pictures is instant (spec §7.2).
   const projectId = project?.id;
@@ -257,7 +290,12 @@ export function ShellSidebar({
     if (!href) return false;
     // The overview and the websites index are roots, so they must match
     // exactly. Otherwise every child route would keep them highlighted.
-    if (href === "/dashboard" || href === "/dashboard/team" || href === projectRoot) {
+    if (
+      href === "/dashboard" ||
+      href === "/dashboard/team" ||
+      href === "/admin" ||
+      href === projectRoot
+    ) {
       return pathname === href;
     }
     if (projectRoot && href === `${projectRoot}/assets`) {
@@ -279,11 +317,39 @@ export function ShellSidebar({
 
   return (
     <aside
-      aria-label="Main"
+      aria-label={isAdminRoute ? "Admin navigation" : "Main"}
       className="fixed bottom-0 left-0 top-16 z-30 hidden w-[var(--sidebar-w)] flex-col overflow-y-auto border-r border-border bg-sidebar-bg p-3 overscroll-contain min-[1024px]:flex"
       style={{ scrollbarWidth: "thin" }}
     >
-      {project ? (
+      {isAdminRoute ? (
+        <>
+          <SectionLabel collapsed={collapsed}>Admin</SectionLabel>
+          <nav aria-label="Admin" className="flex flex-col">
+            {adminPlatformEntries.map((entry) => (
+              <NavLink
+                key={entry.key}
+                entry={entry}
+                active={isActive(entry.href)}
+                collapsed={collapsed}
+              />
+            ))}
+          </nav>
+
+          <SectionLabel collapsed={collapsed}>Systems</SectionLabel>
+          <nav aria-label="Systems" className="flex flex-col">
+            {adminSystemEntries.map((entry) => (
+              <NavLink
+                key={entry.key}
+                entry={entry}
+                active={isActive(entry.href)}
+                collapsed={collapsed}
+              />
+            ))}
+          </nav>
+
+          <div className="flex-1" />
+        </>
+      ) : project ? (
         <>
           <Link
             href="/dashboard"
@@ -522,117 +588,6 @@ export function ShellSidebar({
           </nav>
 
           <div className="flex-1" />
-
-          {isAdmin && pathname.startsWith("/admin") ? (
-            <div className="mb-2">
-              <Link
-                href="/admin"
-                title={collapsed ? "Admin" : undefined}
-                className={cn(
-                  "group relative flex h-11 items-center gap-3 rounded-input px-3 text-text transition-colors hover:bg-row-hover",
-                  collapsed && "mx-auto w-12 justify-center px-0",
-                )}
-              >
-                <Shield size={20} strokeWidth={1.75} aria-hidden className="shrink-0" />
-                <span className={cn("min-w-0 flex-1 truncate", collapsed ? "sr-only" : undefined)}>
-                  Admin
-                </span>
-              </Link>
-              <Link
-                href="/admin/domains"
-                title={collapsed ? "Admin domains" : undefined}
-                className={cn(
-                  "group relative flex h-11 items-center gap-3 rounded-input px-3 text-text transition-colors hover:bg-row-hover",
-                  collapsed && "mx-auto w-12 justify-center px-0",
-                )}
-              >
-                <Globe size={20} strokeWidth={1.75} aria-hidden className="shrink-0" />
-                <span className={cn("min-w-0 flex-1 truncate", collapsed ? "sr-only" : undefined)}>
-                  Domains
-                </span>
-              </Link>
-              <Link
-                href="/admin/teams"
-                title={collapsed ? "Admin teams" : undefined}
-                className={cn(
-                  "group relative flex h-11 items-center gap-3 rounded-input px-3 text-text transition-colors hover:bg-row-hover",
-                  collapsed && "mx-auto w-12 justify-center px-0",
-                )}
-              >
-                <Users size={20} strokeWidth={1.75} aria-hidden className="shrink-0" />
-                <span className={cn("min-w-0 flex-1 truncate", collapsed ? "sr-only" : undefined)}>
-                  Teams
-                </span>
-              </Link>
-              <Link
-                href="/admin/approvals"
-                title={collapsed ? "Admin approvals" : undefined}
-                className={cn(
-                  "group relative flex h-11 items-center gap-3 rounded-input px-3 text-text transition-colors hover:bg-row-hover",
-                  collapsed && "mx-auto w-12 justify-center px-0",
-                )}
-              >
-                <ShieldCheck size={20} strokeWidth={1.75} aria-hidden className="shrink-0" />
-                <span className={cn("min-w-0 flex-1 truncate", collapsed ? "sr-only" : undefined)}>
-                  Approvals
-                </span>
-              </Link>
-              {isSuperAdmin ? (
-                <Link
-                  href="/admin/templates"
-                  title={collapsed ? "Admin templates" : undefined}
-                  className={cn(
-                    "group relative flex h-11 items-center gap-3 rounded-input px-3 text-text transition-colors hover:bg-row-hover",
-                    collapsed && "mx-auto w-12 justify-center px-0",
-                  )}
-                >
-                  <LayoutTemplate size={20} strokeWidth={1.75} aria-hidden className="shrink-0" />
-                  <span className={cn("min-w-0 flex-1 truncate", collapsed ? "sr-only" : undefined)}>
-                    Templates
-                  </span>
-                </Link>
-              ) : null}
-              <Link
-                href="/admin/referrals"
-                title={collapsed ? "Admin referrals" : undefined}
-                className={cn(
-                  "group relative flex h-11 items-center gap-3 rounded-input px-3 text-text transition-colors hover:bg-row-hover",
-                  collapsed && "mx-auto w-12 justify-center px-0",
-                )}
-              >
-                <Gift size={20} strokeWidth={1.75} aria-hidden className="shrink-0" />
-                <span className={cn("min-w-0 flex-1 truncate", collapsed ? "sr-only" : undefined)}>
-                  Referrals
-                </span>
-              </Link>
-              <Link
-                href="/admin/ai"
-                title={collapsed ? "Admin AI" : undefined}
-                className={cn(
-                  "group relative flex h-11 items-center gap-3 rounded-input px-3 text-text transition-colors hover:bg-row-hover",
-                  collapsed && "mx-auto w-12 justify-center px-0",
-                )}
-              >
-                <Sparkles size={20} strokeWidth={1.75} aria-hidden className="shrink-0" />
-                <span className={cn("min-w-0 flex-1 truncate", collapsed ? "sr-only" : undefined)}>
-                  AI
-                </span>
-              </Link>
-              <Link
-                href="/admin/diagnostics"
-                title={collapsed ? "Admin diagnostics" : undefined}
-                className={cn(
-                  "group relative flex h-11 items-center gap-3 rounded-input px-3 text-text transition-colors hover:bg-row-hover",
-                  collapsed && "mx-auto w-12 justify-center px-0",
-                )}
-              >
-                <Stethoscope size={20} strokeWidth={1.75} aria-hidden className="shrink-0" />
-                <span className={cn("min-w-0 flex-1 truncate", collapsed ? "sr-only" : undefined)}>
-                  Diagnostics
-                </span>
-              </Link>
-            </div>
-          ) : null}
 
           {planId === "enterprise" ? (
             collapsed ? (

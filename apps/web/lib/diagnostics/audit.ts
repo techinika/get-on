@@ -1,4 +1,7 @@
-import { DEFAULT_BEDROCK_MODELS } from "@get-on/ai";
+import {
+  bedrockRegionPrefix,
+  defaultBedrockModelsForRegion,
+} from "@get-on/ai";
 
 export type DiagnosticCategory =
   | "email"
@@ -263,8 +266,8 @@ export function collectConfigDiagnostics(options?: {
         if (!smtpFrom) missing.push("SMTP_FROM");
         if (smtpUser && !smtpPasswordSet) missing.push("SMTP_PASSWORD");
       }
-      if (usesTransport("ses") && !workerReady && !hasValue(env, "AWS_ACCESS_KEY_ID")) {
-        missing.push("WORKER_SHARED_SECRET (or AWS SES credentials)");
+      if (usesTransport("ses") && !workerReady) {
+        missing.push("WORKER_SHARED_SECRET + AI_WORKER_URL (or switch transport)");
       }
       if (missing.length > 0) {
         status = "error";
@@ -428,12 +431,11 @@ export function collectConfigDiagnostics(options?: {
     "us-east-1";
   const bedrockBearer =
     trimmed(env, "AWS_BEARER_TOKEN_BEDROCK") || trimmed(env, "BEDROCK_API_KEY");
-  const bedrockAccessKey =
-    trimmed(env, "BEDROCK_ACCESS_KEY_ID") || trimmed(env, "AWS_ACCESS_KEY_ID");
-  const bedrockSecretKey =
-    trimmed(env, "BEDROCK_SECRET_ACCESS_KEY") || trimmed(env, "AWS_SECRET_ACCESS_KEY");
-  const bedrockHasIam = Boolean(bedrockAccessKey && bedrockSecretKey);
-  const bedrockHasCreds = Boolean(bedrockBearer || bedrockHasIam);
+  const bedrockApiMode =
+    trimmed(env, "BEDROCK_API_MODE").toLowerCase() === "converse"
+      ? "converse"
+      : "converse-stream";
+  const bedrockHasCreds = Boolean(bedrockBearer);
 
   const cfAiAccount = trimmed(env, "CF_AI_ACCOUNT_ID");
   const cfAiToken = trimmed(env, "CF_AI_API_TOKEN");
@@ -460,17 +462,11 @@ export function collectConfigDiagnostics(options?: {
     } else if (aiProvider === "bedrock") {
       if (!bedrockHasCreds) {
         status = "error";
-        if (!bedrockBearer && !bedrockAccessKey && !bedrockSecretKey) {
-          missing.push("AWS_BEARER_TOKEN_BEDROCK (or BEDROCK_ACCESS_KEY_ID + BEDROCK_SECRET_ACCESS_KEY)");
-        } else {
-          if (!bedrockAccessKey) missing.push("BEDROCK_ACCESS_KEY_ID / AWS_ACCESS_KEY_ID");
-          if (!bedrockSecretKey) missing.push("BEDROCK_SECRET_ACCESS_KEY / AWS_SECRET_ACCESS_KEY");
-        }
-        details = `Amazon Bedrock is selected in ${bedrockRegion}, but credentials are missing.`;
-        remediation = `Configure ${missing.join(" and ")} for Amazon Bedrock access.`;
+        missing.push("AWS_BEARER_TOKEN_BEDROCK (or BEDROCK_API_KEY)");
+        details = `Amazon Bedrock (${bedrockApiMode}) is selected in ${bedrockRegion}, but the Bedrock API key is missing.`;
+        remediation = "Set AWS_BEARER_TOKEN_BEDROCK (or BEDROCK_API_KEY) and BEDROCK_REGION.";
       } else {
-        const authMode = bedrockBearer ? "Bearer token" : "AWS SigV4 IAM keys";
-        details = `Amazon Bedrock active in ${bedrockRegion} using ${authMode}.`;
+        details = `Amazon Bedrock active in ${bedrockRegion} via ${bedrockApiMode} (Bearer API key).`;
       }
     } else {
       // workers-ai
@@ -490,20 +486,16 @@ export function collectConfigDiagnostics(options?: {
     checks.push({
       id: "ai_primary_supplier",
       category: "ai",
-      title: "Primary AI Supplier & Credentials",
+      title: "Primary AI Supplier & API Key",
       status,
-      activeSummary: `${aiProvider}${aiProvider === "bedrock" ? ` (${bedrockRegion})` : ""} · ${!aiEnabledEnv || !dbAiEnabled ? "Disabled" : "Enabled"}`,
+      activeSummary: `${aiProvider}${aiProvider === "bedrock" ? ` (${bedrockRegion} · ${bedrockApiMode})` : ""} · ${!aiEnabledEnv || !dbAiEnabled ? "Disabled" : "Enabled"}`,
       envVars: [
         "AI_PROVIDER",
         "AI_ENABLED",
         "BEDROCK_REGION",
-        "AWS_REGION",
+        "BEDROCK_API_MODE",
         "AWS_BEARER_TOKEN_BEDROCK",
         "BEDROCK_API_KEY",
-        "BEDROCK_ACCESS_KEY_ID",
-        "BEDROCK_SECRET_ACCESS_KEY",
-        "AWS_ACCESS_KEY_ID",
-        "AWS_SECRET_ACCESS_KEY",
       ],
       missingVars: missing,
       details,
@@ -513,25 +505,60 @@ export function collectConfigDiagnostics(options?: {
 
   // Bedrock Model Routing & Image Pipeline check
   (() => {
-    const qualityModel = trimmed(env, "BEDROCK_MODEL_QUALITY") || DEFAULT_BEDROCK_MODELS.quality;
-    const fastModel = trimmed(env, "BEDROCK_MODEL_FAST") || DEFAULT_BEDROCK_MODELS.fast;
+    const regionalDefaults = defaultBedrockModelsForRegion(bedrockRegion);
+    const expectedPrefix = bedrockRegionPrefix(bedrockRegion);
+    const qualityModel = trimmed(env, "BEDROCK_MODEL_QUALITY") || regionalDefaults.quality;
+    const fastModel = trimmed(env, "BEDROCK_MODEL_FAST") || regionalDefaults.fast;
     const visionModel =
       trimmed(env, "BEDROCK_MODEL_VISION") ||
       trimmed(env, "BEDROCK_MODEL_QUALITY") ||
-      DEFAULT_BEDROCK_MODELS.vision;
+      regionalDefaults.vision;
     const guardModel =
       trimmed(env, "BEDROCK_MODEL_GUARD") ||
       trimmed(env, "BEDROCK_MODEL_FAST") ||
-      DEFAULT_BEDROCK_MODELS.guard;
-    const imageModel = trimmed(env, "BEDROCK_MODEL_IMAGE") || DEFAULT_BEDROCK_MODELS.image;
+      regionalDefaults.guard;
+    const imageModel = trimmed(env, "BEDROCK_MODEL_IMAGE") || regionalDefaults.image;
     const activeDbModels = db?.aiModelsCount ?? null;
 
-    const status: DiagnosticStatus =
-      !aiImagesEnabledEnv
-        ? "warning"
-        : aiProvider === "bedrock" && !bedrockHasCreds
-          ? "warning"
-          : "ready";
+    const mismatchDetails: string[] = [];
+    for (const [slot, modelId] of [
+      ["Quality", qualityModel],
+      ["Fast", fastModel],
+      ["Vision", visionModel],
+      ["Guard", guardModel],
+    ] as const) {
+      const geoMatch = modelId.match(/^(us|eu|apac|ap)\./i);
+      if (geoMatch) {
+        const usedPrefix = geoMatch[1].toLowerCase() === "ap" ? "apac" : geoMatch[1].toLowerCase();
+        if (usedPrefix !== expectedPrefix) {
+          mismatchDetails.push(`${slot} ("${modelId}" uses "${usedPrefix}." instead of "${expectedPrefix}.")`);
+        }
+      } else if (/^anthropic\.claude-(?:sonnet-4|haiku-4|opus-4|3-7-sonnet|3-5-sonnet-20241022)/i.test(modelId)) {
+        mismatchDetails.push(`${slot} ("${modelId}" needs "${expectedPrefix}." or "global." cross-region prefix)`);
+      }
+    }
+
+    const novaCanvasUnsupportedInRegion =
+      aiProvider === "bedrock" &&
+      aiImagesEnabledEnv &&
+      /^amazon\.nova-canvas/i.test(imageModel) &&
+      bedrockRegion.toLowerCase() === "eu-north-1";
+
+    let status: DiagnosticStatus = "ready";
+    let remediation: string | null = null;
+    if (mismatchDetails.length > 0 && aiProvider === "bedrock") {
+      status = "error";
+      remediation = `Update BEDROCK_MODEL_* env vars to match ${expectedPrefix}.* (or unset them to use ${bedrockRegion} defaults).`;
+    } else if (!aiImagesEnabledEnv) {
+      status = "warning";
+      remediation = "Set AI_IMAGES_ENABLED=true if AI image generation should be active.";
+    } else if (aiProvider === "bedrock" && !bedrockHasCreds) {
+      status = "warning";
+    } else if (novaCanvasUnsupportedInRegion) {
+      status = "warning";
+      remediation =
+        "amazon.nova-canvas-v1:0 is not natively hosted in eu-north-1 (and does not take an eu. prefix). Set AI_IMAGES_ENABLED=false or switch BEDROCK_REGION if you need image generation.";
+    }
 
     checks.push({
       id: "ai_models_routing",
@@ -549,8 +576,19 @@ export function collectConfigDiagnostics(options?: {
         "ASSISTANT_ENABLED",
       ],
       missingVars: [],
-      details: `Quality: ${qualityModel} · Fast: ${fastModel} · Vision: ${visionModel} · Guard: ${guardModel} · Image: ${imageModel}${!aiImagesEnabledEnv ? " (Images disabled via AI_IMAGES_ENABLED=false)" : ""}${activeDbModels !== null ? ` · DB enabled models: ${activeDbModels}` : ""}.`,
-      remediation: !aiImagesEnabledEnv ? "Set AI_IMAGES_ENABLED=true if AI image generation should be active." : null,
+      details: [
+        `Region prefix: ${expectedPrefix}.`,
+        `Quality: ${qualityModel} · Fast: ${fastModel} · Vision: ${visionModel} · Guard: ${guardModel} · Image: ${imageModel}${!aiImagesEnabledEnv ? " (Images disabled via AI_IMAGES_ENABLED=false)" : ""}${activeDbModels !== null ? ` · DB enabled models: ${activeDbModels}` : ""}.`,
+        mismatchDetails.length > 0
+          ? `Region/prefix mismatch: ${mismatchDetails.join("; ")}.`
+          : "",
+        novaCanvasUnsupportedInRegion
+          ? "Note: amazon.nova-canvas-v1:0 uses no eu. prefix and is not hosted in eu-north-1."
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" "),
+      remediation,
     });
   })();
 

@@ -11,9 +11,7 @@ export function createAiProvider(config: AiConfig = aiConfig()): AiProvider {
     return new BedrockAiProvider({
       region: config.bedrock.region,
       bearerToken: config.bedrock.bearerToken,
-      accessKeyId: config.bedrock.accessKeyId,
-      secretAccessKey: config.bedrock.secretAccessKey,
-      sessionToken: config.bedrock.sessionToken,
+      apiMode: config.bedrock.apiMode,
     });
   }
   return new WorkersAiProvider({
