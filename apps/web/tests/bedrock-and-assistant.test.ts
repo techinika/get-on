@@ -3,10 +3,12 @@ import {
   BEDROCK_MODEL_SEEDS,
   DEFAULT_BEDROCK_MODELS,
   adaptBedrockModelIdForRegion,
+  bedrockCatalogSeeds,
   bedrockModelSeeds,
   bedrockRegionPrefix,
   defaultBedrockModelsForRegion,
   isAiError,
+  isBedrockVisionModel,
   modelFor,
 } from "@get-on/ai";
 import { BedrockAiProvider } from "@/lib/ai/bedrock";
@@ -149,6 +151,7 @@ describe("Amazon Bedrock AI integration", () => {
     );
 
     vi.stubEnv("AI_PROVIDER", "bedrock");
+    vi.stubEnv("AI_IMAGE_PROVIDER", "");
     vi.stubEnv("AWS_BEARER_TOKEN_BEDROCK", "test-bedrock-bearer");
     vi.stubEnv("BEDROCK_REGION", "eu-north-1");
     vi.stubEnv("BEDROCK_MODEL_QUALITY", "");
@@ -159,11 +162,13 @@ describe("Amazon Bedrock AI integration", () => {
 
     const cfg = aiConfig();
     expect(cfg.bedrock.region).toBe("eu-north-1");
+    expect(cfg.imageProvider).toBe("workers-ai");
     expect(cfg.bedrock.models.quality).toBe("eu.anthropic.claude-sonnet-4-5-20250929-v1:0");
     expect(cfg.bedrock.models.fast).toBe("eu.anthropic.claude-haiku-4-5-20251001-v1:0");
     expect(cfg.bedrock.models.image).toBe("amazon.nova-canvas-v1:0");
 
     // Verify loadAiModels normalizes existing US-prefixed DB rows for eu-north-1
+    // and routes image generation to FLUX.1 Schnell when imageProvider is workers-ai
     const fakeAdmin = {
       from: () => ({
         select: () => ({
@@ -215,8 +220,8 @@ describe("Amazon Bedrock AI integration", () => {
     expect(loaded.find((m) => m.id === "bedrock-writer-pro")?.modelId).toBe(
       "eu.anthropic.claude-sonnet-4-5-20250929-v1:0",
     );
-    expect(loaded.find((m) => m.id === "bedrock-image-canvas")?.modelId).toBe(
-      "amazon.nova-canvas-v1:0",
+    expect(modelFor("image", {}, loaded)?.modelId).toBe(
+      "@cf/black-forest-labs/flux-1-schnell",
     );
     // Missing guard/fast slots should also be filled from regional Bedrock seeds
     expect(modelFor("guard", {}, loaded)?.modelId).toBe(
@@ -224,6 +229,14 @@ describe("Amazon Bedrock AI integration", () => {
     );
     expect(modelFor("writer", { preferCheap: true }, loaded)?.modelId).toBe(
       "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
+    );
+
+    vi.stubEnv("AI_IMAGE_PROVIDER", "bedrock");
+    const bedrockImageCfg = aiConfig();
+    expect(bedrockImageCfg.imageProvider).toBe("bedrock");
+    const loadedBedrockImages = await loadAiModels(fakeAdmin, bedrockImageCfg);
+    expect(modelFor("image", {}, loadedBedrockImages)?.modelId).toBe(
+      "amazon.nova-canvas-v1:0",
     );
   });
 
@@ -513,5 +526,194 @@ describe("Expanded assistant input limits (> 2000 chars)", () => {
       },
     );
     expect(prompt).toContain(longMessage.trim());
+  });
+
+  it("handles GPT-OSS text-only vision fallback, reasoning blocks, and toolChoice fallbacks cleanly", async () => {
+    vi.stubEnv("AI_PROVIDER", "bedrock");
+    vi.stubEnv("BEDROCK_REGION", "eu-north-1");
+    vi.stubEnv("AWS_BEARER_TOKEN_BEDROCK", "test-bedrock-bearer");
+    vi.stubEnv("BEDROCK_MODEL_QUALITY", "openai.gpt-oss-120b-1:0");
+    vi.stubEnv("BEDROCK_MODEL_FAST", "openai.gpt-oss-20b-1:0");
+    vi.stubEnv("BEDROCK_MODEL_VISION", "");
+    vi.stubEnv("BEDROCK_MODEL_GUARD", "");
+
+    const gptCfg = aiConfig();
+    expect(gptCfg.bedrock.models.quality).toBe("openai.gpt-oss-120b-1:0");
+    expect(gptCfg.bedrock.models.fast).toBe("openai.gpt-oss-20b-1:0");
+    expect(gptCfg.bedrock.models.guard).toBe("openai.gpt-oss-20b-1:0");
+    expect(gptCfg.bedrock.models.vision).toBe("eu.anthropic.claude-sonnet-4-5-20250929-v1:0");
+
+    const gptSeeds = bedrockModelSeeds(
+      {
+        quality: "openai.gpt-oss-120b-1:0",
+        fast: "openai.gpt-oss-20b-1:0",
+        vision: "eu.amazon.nova-pro-v1:0",
+        guard: "openai.gpt-oss-20b-1:0",
+      },
+      "eu-north-1",
+    );
+    expect(modelFor("writer", { preferQuality: true }, gptSeeds)?.modelId).toBe(
+      "openai.gpt-oss-120b-1:0",
+    );
+    expect(modelFor("writer", { preferQuality: true }, gptSeeds)?.supportsVision).toBe(false);
+    expect(modelFor("vision", { needsVision: true }, gptSeeds)?.modelId).toBe(
+      "eu.amazon.nova-pro-v1:0",
+    );
+
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        toolConfig?: { toolChoice?: Record<string, unknown> };
+      };
+      if (body.toolConfig?.toolChoice && "tool" in body.toolConfig.toolChoice) {
+        return jsonResponse(
+          { message: "toolChoice of type tool is not supported for this model" },
+          400,
+          { "x-amzn-errortype": "ValidationException" },
+        );
+      }
+      if (body.toolConfig?.toolChoice && "any" in body.toolConfig.toolChoice) {
+        return jsonResponse(
+          { message: "toolChoice any is not supported" },
+          400,
+          { "x-amzn-errortype": "ValidationException" },
+        );
+      }
+
+      if (body.toolConfig?.toolChoice && "auto" in body.toolConfig.toolChoice) {
+        return eventStreamResponse([
+          {
+            headers: { ":message-type": "event", ":event-type": "contentBlockDelta" },
+            payload: {
+              contentBlockIndex: 0,
+              delta: { reasoningContent: { text: "Internal chain of thought..." } },
+            },
+          },
+          {
+            headers: { ":message-type": "event", ":event-type": "contentBlockDelta" },
+            payload: {
+              contentBlockIndex: 1,
+              delta: { text: '<reasoning>Hidden</reasoning>{"title":"Built with GPT-OSS"}' },
+            },
+          },
+          {
+            headers: { ":message-type": "event", ":event-type": "messageStop" },
+            payload: { stopReason: "end_turn" },
+          },
+          {
+            headers: { ":message-type": "event", ":event-type": "metadata" },
+            payload: { usage: { inputTokens: 60, outputTokens: 20, totalTokens: 80 } },
+          },
+        ]);
+      }
+
+      return jsonResponse({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const provider = new BedrockAiProvider({
+      region: "eu-north-1",
+      bearerToken: "bedrock-key-123",
+    });
+
+    const structured = await provider.generateStructured({
+      modelId: "openai.gpt-oss-120b-1:0",
+      messages: [{ role: "user", content: "Generate title JSON" }],
+      schemaName: "title_schema",
+      jsonSchema: { type: "object", properties: { title: { type: "string" } } },
+    });
+    expect(structured.value).toEqual({ title: "Built with GPT-OSS" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    const chatOut = await provider.chatWithTools({
+      modelId: "openai.gpt-oss-120b-1:0",
+      messages: [{ role: "user", content: "Help" }],
+      tools: [
+        {
+          name: "create_site",
+          description: "Create site",
+          inputSchema: { type: "object", properties: {} },
+        },
+      ],
+      toolChoice: "required",
+    });
+    expect(chatOut.text).toBe('{"title":"Built with GPT-OSS"}');
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("registers all 28 suitable Bedrock catalog options with immediate non-Anthropic defaults in eu-north-1", async () => {
+    const euCatalog = bedrockCatalogSeeds("eu-north-1");
+    expect(euCatalog).toHaveLength(28);
+    expect(euCatalog.some((m) => /nova.*sonic|pegasus/i.test(m.modelId))).toBe(false);
+
+    const enabledByDefault = euCatalog.filter((m) => m.enabled).map((m) => m.id).sort();
+    expect(enabledByDefault).toEqual(["bedrock-glm-5-4", "bedrock-gpt-6-luna"]);
+
+    expect(adaptBedrockModelIdForRegion("zai.glm-5.4", "eu-north-1")).toBe("global.zai.glm-5.4");
+    expect(adaptBedrockModelIdForRegion("openai.gpt-6.2-sol", "eu-north-1")).toBe("global.openai.gpt-6.2-sol");
+    expect(adaptBedrockModelIdForRegion("moonshotai.kimi-k3.1", "eu-north-1")).toBe("global.moonshotai.kimi-k3.1");
+    expect(adaptBedrockModelIdForRegion("xai.grok-4.7", "eu-north-1")).toBe("global.xai.grok-4.7");
+    expect(adaptBedrockModelIdForRegion("amazon.ergo-1.0", "eu-north-1")).toBe("global.amazon.ergo-1.0");
+    expect(adaptBedrockModelIdForRegion("anthropic.claude-sonnet-5-5", "eu-north-1")).toBe(
+      "eu.anthropic.claude-sonnet-5-5",
+    );
+    expect(adaptBedrockModelIdForRegion("anthropic.claude-fable-5-2", "eu-north-1")).toBe(
+      "eu.anthropic.claude-fable-5-2",
+    );
+
+    expect(isBedrockVisionModel("global.zai.glm-5.4")).toBe(true);
+    expect(isBedrockVisionModel("global.zai.glm-5.3")).toBe(false);
+    expect(isBedrockVisionModel("global.amazon.ergo-1.0")).toBe(false);
+
+    // Even when legacy Anthropic defaults are also enabled, quality uses GLM 5.4 and guard/cheap uses GPT-6 Luna
+    const legacyPlusCatalog = [...bedrockModelSeeds(undefined, "eu-north-1"), ...euCatalog];
+    expect(modelFor("writer", { preferQuality: true }, legacyPlusCatalog)?.modelId).toBe(
+      "global.zai.glm-5.4",
+    );
+    expect(modelFor("guard", {}, legacyPlusCatalog)?.modelId).toBe("global.openai.gpt-6-luna");
+    expect(modelFor("writer", { preferCheap: true }, legacyPlusCatalog)?.modelId).toBe(
+      "global.openai.gpt-6-luna",
+    );
+
+    // When DB already covers writer, brief, vision, and guard via non-Anthropic rows, disabled legacy Anthropic fast model is not injected
+    vi.stubEnv("AI_PROVIDER", "bedrock");
+    vi.stubEnv("BEDROCK_REGION", "eu-north-1");
+    vi.stubEnv("AI_IMAGE_PROVIDER", "workers-ai");
+    const cfg = aiConfig();
+    const fakeAdmin = {
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            order: async () => ({
+              data: euCatalog
+                .filter((m) => m.enabled)
+                .map((m) => ({
+                  id: m.id,
+                  provider: m.provider,
+                  model_id: m.modelId,
+                  purposes: m.purposes,
+                  neurons_per_m_input: m.neuronsPerMInput,
+                  neurons_per_m_output: m.neuronsPerMOutput,
+                  neurons_per_image: m.neuronsPerImage,
+                  context_tokens: m.contextTokens,
+                  max_output_tokens: m.maxOutputTokens,
+                  supports_json: m.supportsJson,
+                  supports_vision: m.supportsVision,
+                  enabled: m.enabled,
+                  fallback_id: m.fallbackId,
+                  notes: m.notes,
+                  verified_at: m.verifiedAt,
+                })),
+            }),
+          }),
+        }),
+      }),
+    } as unknown as Parameters<typeof loadAiModels>[0];
+
+    const loaded = await loadAiModels(fakeAdmin, cfg);
+    expect(loaded.some((m) => m.id === "bedrock-writer-fast")).toBe(false);
+    expect(modelFor("guard", {}, loaded)?.modelId).toBe("global.openai.gpt-6-luna");
+    expect(modelFor("writer", { preferQuality: true }, loaded)?.modelId).toBe(
+      "global.zai.glm-5.4",
+    );
   });
 });

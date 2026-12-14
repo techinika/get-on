@@ -116,7 +116,7 @@ type MutableAccumulator = {
 };
 
 const BEDROCK_PREFIX_RE =
-  /^(?:bedrock-|us\.|eu\.|apac\.|ap\.|global\.|anthropic\.|amazon\.|meta\.|mistral\.|cohere\.|ai21\.)/i;
+  /^(?:bedrock-|us\.|eu\.|apac\.|ap\.|global\.|anthropic\.|amazon\.|openai\.|zai\.|moonshotai\.|xai\.|qwen\.|deepseek\.|meta\.|mistral\.|cohere\.|ai21\.)/i;
 
 function num(value: unknown): number {
   const parsed = Number(value);
@@ -370,6 +370,7 @@ export function aggregateBedrockAnalytics(input: {
   const byModel: BedrockModelMetrics[] = [];
   for (const [id, meta] of catalogByCanonical.entries()) {
     const acc = modelAccs.get(id) ?? emptyAccumulator();
+    if (!meta.enabled && acc.requests === 0) continue;
     byModel.push({
       id: meta.id,
       awsModelId: meta.awsModelId,

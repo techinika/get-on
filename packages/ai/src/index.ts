@@ -319,7 +319,15 @@ export function adaptBedrockModelIdForRegion(
   }
 
   if (
-    /^anthropic\.claude-(?:sonnet-4|haiku-4|opus-4|3-7-sonnet|3-5-sonnet-20241022)/i.test(
+    /^(?:zai\.glm-5\.|openai\.(?:gpt-6|gpt-5\.(?:4|5|6))|amazon\.ergo-|moonshotai\.kimi-|xai\.grok-)/i.test(
+      trimmed,
+    )
+  ) {
+    return `global.${trimmed}`;
+  }
+
+  if (
+    /^anthropic\.claude-(?:sonnet-5|haiku-5|opus-5|fable-5|sonnet-4|haiku-4|opus-4|3-7-sonnet|3-5-sonnet-20241022)/i.test(
       trimmed,
     )
   ) {
@@ -332,6 +340,19 @@ export function adaptBedrockModelIdForRegion(
 export const DEFAULT_BEDROCK_MODELS: Required<BedrockModelOverrides> =
   defaultBedrockModelsForRegion("us-east-1");
 
+export function isBedrockVisionModel(modelId: string): boolean {
+  const id = modelId.trim().toLowerCase();
+  if (!id) return true;
+  if (
+    /(?:^|\.)(?:openai\.gpt-oss|qwen\.|deepseek\.|amazon\.nova-micro|amazon\.ergo|zai\.glm-5\.3|cohere\.|ai21\.|meta\.llama3-1|meta\.llama3-3)/.test(
+      id,
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function bedrockModelSeeds(
   overrides?: BedrockModelOverrides,
   region = "us-east-1",
@@ -339,7 +360,11 @@ export function bedrockModelSeeds(
   const defaults = defaultBedrockModelsForRegion(region);
   const qualityId = overrides?.quality?.trim() || defaults.quality;
   const fastId = overrides?.fast?.trim() || defaults.fast;
-  const visionId = overrides?.vision?.trim() || qualityId || defaults.vision;
+  const qualitySupportsVision = isBedrockVisionModel(qualityId);
+  const fastSupportsVision = isBedrockVisionModel(fastId);
+  const visionId =
+    overrides?.vision?.trim() ||
+    (qualitySupportsVision ? qualityId : defaults.vision);
   const guardId = overrides?.guard?.trim() || fastId || defaults.guard;
   const imageId = overrides?.image?.trim() || defaults.image;
 
@@ -348,17 +373,17 @@ export function bedrockModelSeeds(
       id: "bedrock-writer-pro",
       provider: "bedrock",
       modelId: qualityId,
-      purposes: ["writer", "brief", "vision"],
+      purposes: qualitySupportsVision ? ["writer", "brief", "vision"] : ["writer", "brief"],
       neuronsPerMInput: 3000,
       neuronsPerMOutput: 15000,
       neuronsPerImage: null,
       contextTokens: 200000,
       maxOutputTokens: 16384,
       supportsJson: true,
-      supportsVision: true,
+      supportsVision: qualitySupportsVision,
       enabled: true,
       fallbackId: "bedrock-writer-fast",
-      notes: "Claude Sonnet 4.5 on Amazon Bedrock — top coding and website generation model",
+      notes: "Primary coding and website generation model on Amazon Bedrock",
       verifiedAt: null,
     },
     {
@@ -372,10 +397,10 @@ export function bedrockModelSeeds(
       contextTokens: 200000,
       maxOutputTokens: 8192,
       supportsJson: true,
-      supportsVision: true,
+      supportsVision: fastSupportsVision,
       enabled: true,
       fallbackId: null,
-      notes: "Claude Haiku 4.5 on Amazon Bedrock — fast coding and copy edits",
+      notes: "Fast coding and copy edits model on Amazon Bedrock",
       verifiedAt: null,
     },
     {
@@ -392,7 +417,7 @@ export function bedrockModelSeeds(
       supportsVision: true,
       enabled: true,
       fallbackId: null,
-      notes: "Claude Sonnet 4.5 multimodal vision on Amazon Bedrock",
+      notes: "Multimodal vision model on Amazon Bedrock",
       verifiedAt: null,
     },
     {
@@ -409,7 +434,7 @@ export function bedrockModelSeeds(
       supportsVision: false,
       enabled: true,
       fallbackId: null,
-      notes: "Claude Haiku 4.5 content safety check on Amazon Bedrock",
+      notes: "Content safety classification model on Amazon Bedrock",
       verifiedAt: null,
     },
     {
@@ -433,6 +458,388 @@ export function bedrockModelSeeds(
 }
 
 export const BEDROCK_MODEL_SEEDS: AiModel[] = bedrockModelSeeds();
+
+export function bedrockCatalogSeeds(region = "us-east-1"): AiModel[] {
+  const prefix = bedrockRegionPrefix(region);
+  const entry = (
+    item: Omit<AiModel, "provider" | "neuronsPerImage" | "supportsJson" | "verifiedAt">,
+  ): AiModel => ({
+    provider: "bedrock",
+    neuronsPerImage: null,
+    supportsJson: true,
+    verifiedAt: null,
+    ...item,
+  });
+
+  return [
+    entry({
+      id: "bedrock-gpt-6-luna",
+      modelId: "global.openai.gpt-6-luna",
+      purposes: ["writer", "brief", "vision", "guard"],
+      neuronsPerMInput: 100,
+      neuronsPerMOutput: 500,
+      contextTokens: 1_000_000,
+      maxOutputTokens: 66_000,
+      supportsVision: true,
+      enabled: true,
+      fallbackId: null,
+      notes: "OpenAI GPT-6 Luna · Fast chat, moderation & fallback ($0.10 / $0.50 per 1M)",
+    }),
+    entry({
+      id: "bedrock-glm-5-4",
+      modelId: "global.zai.glm-5.4",
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 1200,
+      neuronsPerMOutput: 4800,
+      contextTokens: 1_048_576,
+      maxOutputTokens: 66_000,
+      supportsVision: true,
+      enabled: true,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "Z.AI GLM 5.4 · Active coding, website generation & vision (no Anthropic form)",
+    }),
+    entry({
+      id: "bedrock-gpt-6-3-astra",
+      modelId: "global.openai.gpt-6.3-astra",
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 8000,
+      neuronsPerMOutput: 40000,
+      contextTokens: 1_000_000,
+      maxOutputTokens: 65_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "OpenAI GPT-6.3 Astra · Flagship reasoning & site generation",
+    }),
+    entry({
+      id: "bedrock-gpt-6-2-astra",
+      modelId: "global.openai.gpt-6.2-astra",
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 8000,
+      neuronsPerMOutput: 40000,
+      contextTokens: 1_000_000,
+      maxOutputTokens: 64_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "OpenAI GPT-6.2 Astra · High-reasoning tier ($8.00 / $40.00 per 1M)",
+    }),
+    entry({
+      id: "bedrock-gpt-6-2-sol",
+      modelId: "global.openai.gpt-6.2-sol",
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 2000,
+      neuronsPerMOutput: 10000,
+      contextTokens: 1_000_000,
+      maxOutputTokens: 64_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "OpenAI GPT-6.2 Sol · Balanced coding & vision workhorse ($2.00 / $10.00 per 1M)",
+    }),
+    entry({
+      id: "bedrock-gpt-6-1-terra",
+      modelId: "global.openai.gpt-6.1-terra",
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 2000,
+      neuronsPerMOutput: 10000,
+      contextTokens: 1_000_000,
+      maxOutputTokens: 64_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "OpenAI GPT-6.1 Terra · General coding & page generation",
+    }),
+    entry({
+      id: "bedrock-gpt-6-1-sol",
+      modelId: "global.openai.gpt-6.1-sol",
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 2000,
+      neuronsPerMOutput: 10000,
+      contextTokens: 1_000_000,
+      maxOutputTokens: 131_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "OpenAI GPT-6.1 Sol · Long-output coding & copy ($2.00 / $10.00 per 1M)",
+    }),
+    entry({
+      id: "bedrock-gpt-6-astra",
+      modelId: "global.openai.gpt-6-astra",
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 10000,
+      neuronsPerMOutput: 50000,
+      contextTokens: 1_000_000,
+      maxOutputTokens: 66_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "OpenAI GPT-6 Astra · Frontier reasoning tier ($10.00 / $50.00 per 1M)",
+    }),
+    entry({
+      id: "bedrock-gpt-6-sol",
+      modelId: "global.openai.gpt-6-sol",
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 2000,
+      neuronsPerMOutput: 10000,
+      contextTokens: 1_000_000,
+      maxOutputTokens: 66_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "OpenAI GPT-6 Sol · Balanced site copy & design ($2.00 / $10.00 per 1M)",
+    }),
+    entry({
+      id: "bedrock-gpt-5-6-sol",
+      modelId: "global.openai.gpt-5.6-sol",
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 4000,
+      neuronsPerMOutput: 20000,
+      contextTokens: 1_000_000,
+      maxOutputTokens: 66_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "OpenAI GPT-5.6 Sol · High-output reasoning ($4.00 / $20.00 per 1M)",
+    }),
+    entry({
+      id: "bedrock-gpt-5-6-terra",
+      modelId: "global.openai.gpt-5.6-terra",
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 2000,
+      neuronsPerMOutput: 12000,
+      contextTokens: 1_000_000,
+      maxOutputTokens: 66_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "OpenAI GPT-5.6 Terra · Structured JSON & copy ($2.00 / $12.00 per 1M)",
+    }),
+    entry({
+      id: "bedrock-gpt-5-6-luna",
+      modelId: "global.openai.gpt-5.6-luna",
+      purposes: ["writer", "brief", "vision", "guard"],
+      neuronsPerMInput: 200,
+      neuronsPerMOutput: 1200,
+      contextTokens: 1_000_000,
+      maxOutputTokens: 66_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: null,
+      notes: "OpenAI GPT-5.6 Luna · Fast chat & safety fallback ($0.20 / $1.20 per 1M)",
+    }),
+    entry({
+      id: "bedrock-gpt-5-5",
+      modelId: "global.openai.gpt-5.5",
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 2500,
+      neuronsPerMOutput: 12500,
+      contextTokens: 1_050_000,
+      maxOutputTokens: 66_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "OpenAI GPT 5.5 · Large-context website & agent generation",
+    }),
+    entry({
+      id: "bedrock-gpt-5-4",
+      modelId: "global.openai.gpt-5.4",
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 2500,
+      neuronsPerMOutput: 12500,
+      contextTokens: 1_050_000,
+      maxOutputTokens: 66_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "OpenAI GPT 5.4 · Large-context general generation",
+    }),
+    entry({
+      id: "bedrock-glm-5-3",
+      modelId: "global.zai.glm-5.3",
+      purposes: ["writer", "brief"],
+      neuronsPerMInput: 1000,
+      neuronsPerMOutput: 4000,
+      contextTokens: 1_000_000,
+      maxOutputTokens: 64_000,
+      supportsVision: false,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "Z.AI GLM 5.3 · Text-only coding & agent tasks",
+    }),
+    entry({
+      id: "bedrock-ergo-1-0",
+      modelId: "global.amazon.ergo-1.0",
+      purposes: ["writer", "brief"],
+      neuronsPerMInput: 1500,
+      neuronsPerMOutput: 6000,
+      contextTokens: 1_000_000,
+      maxOutputTokens: 131_000,
+      supportsVision: false,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "Amazon Ergo 1.0 · Long-output reasoning & copy (text-only)",
+    }),
+    entry({
+      id: "bedrock-kimi-k3-1",
+      modelId: "global.moonshotai.kimi-k3.1",
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 3000,
+      neuronsPerMOutput: 15000,
+      contextTokens: 1_000_000,
+      maxOutputTokens: 524_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "Moonshot AI Kimi K3.1 · Ultra-long output multimodal agent & coding",
+    }),
+    entry({
+      id: "bedrock-kimi-k3",
+      modelId: "global.moonshotai.kimi-k3",
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 3000,
+      neuronsPerMOutput: 15000,
+      contextTokens: 1_000_000,
+      maxOutputTokens: 64_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "Moonshot AI Kimi K3 · Multimodal coding & copy ($3.00 / $15.00 per 1M)",
+    }),
+    entry({
+      id: "bedrock-grok-4-7",
+      modelId: "global.xai.grok-4.7",
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 2000,
+      neuronsPerMOutput: 6000,
+      contextTokens: 500_000,
+      maxOutputTokens: 262_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "SpaceXAI Grok 4.7 · Fast coding & long output ($2.00 / $6.00 per 1M)",
+    }),
+    entry({
+      id: "bedrock-grok-4-6",
+      modelId: "global.xai.grok-4.6",
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 2000,
+      neuronsPerMOutput: 6000,
+      contextTokens: 500_000,
+      maxOutputTokens: 262_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "SpaceXAI Grok 4.6 · Multimodal coding & chat ($2.00 / $6.00 per 1M)",
+    }),
+    entry({
+      id: "bedrock-claude-sonnet-5-5",
+      modelId: `${prefix}.anthropic.claude-sonnet-5-5`,
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 2200,
+      neuronsPerMOutput: 11000,
+      contextTokens: 1_000_000,
+      maxOutputTokens: 64_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "Anthropic Claude Sonnet 5.5 · Needs AWS Anthropic use-case form ($2.20 / $11.00 per 1M)",
+    }),
+    entry({
+      id: "bedrock-claude-haiku-5-5",
+      modelId: `${prefix}.anthropic.claude-haiku-5-5`,
+      purposes: ["writer", "brief", "vision", "guard"],
+      neuronsPerMInput: 110,
+      neuronsPerMOutput: 550,
+      contextTokens: 1_000_000,
+      maxOutputTokens: 64_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: null,
+      notes: "Anthropic Claude Haiku 5.5 · Fast & guard; needs AWS Anthropic use-case form ($0.11 / $0.55 per 1M)",
+    }),
+    entry({
+      id: "bedrock-claude-opus-5-5",
+      modelId: `${prefix}.anthropic.claude-opus-5-5`,
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 4400,
+      neuronsPerMOutput: 22000,
+      contextTokens: 1_000_000,
+      maxOutputTokens: 64_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "Anthropic Claude Opus 5.5 · Frontier tier; needs AWS Anthropic use-case form ($4.40 / $22.00 per 1M)",
+    }),
+    entry({
+      id: "bedrock-claude-sonnet-5",
+      modelId: `${prefix}.anthropic.claude-sonnet-5`,
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 2200,
+      neuronsPerMOutput: 11000,
+      contextTokens: 1_000_000,
+      maxOutputTokens: 64_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "Anthropic Claude Sonnet 5 · Needs AWS Anthropic use-case form ($2.20 / $11.00 per 1M)",
+    }),
+    entry({
+      id: "bedrock-claude-opus-5",
+      modelId: `${prefix}.anthropic.claude-opus-5`,
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 5500,
+      neuronsPerMOutput: 27500,
+      contextTokens: 1_000_000,
+      maxOutputTokens: 64_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "Anthropic Claude Opus 5 · Needs AWS Anthropic use-case form ($5.50 / $27.50 per 1M)",
+    }),
+    entry({
+      id: "bedrock-claude-fable-5-2",
+      modelId: `${prefix}.anthropic.claude-fable-5-2`,
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 10000,
+      neuronsPerMOutput: 50000,
+      contextTokens: 1_000_000,
+      maxOutputTokens: 64_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "Anthropic Claude Fable 5.2 · Creative flagship; needs AWS Anthropic use-case form",
+    }),
+    entry({
+      id: "bedrock-claude-fable-5-1",
+      modelId: `${prefix}.anthropic.claude-fable-5-1`,
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 10000,
+      neuronsPerMOutput: 50000,
+      contextTokens: 1_000_000,
+      maxOutputTokens: 64_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "Anthropic Claude Fable 5.1 · Creative tier; needs AWS Anthropic use-case form ($10.00 / $50.00 per 1M)",
+    }),
+    entry({
+      id: "bedrock-claude-fable-5",
+      modelId: `${prefix}.anthropic.claude-fable-5`,
+      purposes: ["writer", "brief", "vision"],
+      neuronsPerMInput: 10000,
+      neuronsPerMOutput: 50000,
+      contextTokens: 1_000_000,
+      maxOutputTokens: 64_000,
+      supportsVision: true,
+      enabled: false,
+      fallbackId: "bedrock-gpt-6-luna",
+      notes: "Anthropic Claude Fable 5 · Creative tier; needs AWS Anthropic use-case form ($10.00 / $50.00 per 1M)",
+    }),
+  ];
+}
+
+export const BEDROCK_CATALOG_SEEDS: AiModel[] = bedrockCatalogSeeds();
 
 export type ModelRequirement = {
   needsJson?: boolean;
@@ -478,15 +885,21 @@ export function modelFor(
   if (candidates.length > 1) {
     if (req.preferQuality) {
       const sorted = candidates.slice().sort((a, b) => {
-        const aFastPenalty = /\bfast\b/i.test(a.id) ? 0 : 1;
-        const bFastPenalty = /\bfast\b/i.test(b.id) ? 0 : 1;
+        const aFastPenalty =
+          /(?:\bfast\b|luna|haiku|mini|micro)/i.test(a.id) || a.purposes.includes("guard")
+            ? 0
+            : 1;
+        const bFastPenalty =
+          /(?:\bfast\b|luna|haiku|mini|micro)/i.test(b.id) || b.purposes.includes("guard")
+            ? 0
+            : 1;
         if (bFastPenalty !== aFastPenalty) return bFastPenalty - aFastPenalty;
         if (b.maxOutputTokens !== a.maxOutputTokens) return b.maxOutputTokens - a.maxOutputTokens;
         return b.contextTokens - a.contextTokens;
       });
       return sorted[0] ?? null;
     }
-    if (req.preferCheap) {
+    if (req.preferCheap || purpose === "guard") {
       const sorted = candidates.slice().sort((a, b) => {
         const aCost = (a.neuronsPerMInput ?? 250) + (a.neuronsPerMOutput ?? 750);
         const bCost = (b.neuronsPerMInput ?? 250) + (b.neuronsPerMOutput ?? 750);

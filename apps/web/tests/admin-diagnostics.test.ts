@@ -209,7 +209,7 @@ describe("collectConfigDiagnostics", () => {
     expect(mismatchCheck?.status).toBe("error");
     expect(mismatchCheck?.details).toContain('uses "us." instead of "eu."');
 
-    const euDefaults = collectConfigDiagnostics({
+    const euHybrid = collectConfigDiagnostics({
       env: {
         NODE_ENV: "production",
         APP_ORIGIN: "https://get-on.tech",
@@ -217,12 +217,14 @@ describe("collectConfigDiagnostics", () => {
         AI_PROVIDER: "bedrock",
         BEDROCK_REGION: "eu-north-1",
         AWS_BEARER_TOKEN_BEDROCK: "token-ok",
-        AI_IMAGES_ENABLED: "false",
+        WORKER_SHARED_SECRET: "worker-secret-ok",
       } as unknown as NodeJS.ProcessEnv,
     });
-    const euCheck = euDefaults.checks.find((c) => c.id === "ai_models_routing");
+    const euCheck = euHybrid.checks.find((c) => c.id === "ai_models_routing");
+    expect(euCheck?.status).toBe("ready");
     expect(euCheck?.details).toContain("eu.anthropic.claude-sonnet-4-5-20250929-v1:0");
     expect(euCheck?.details).toContain("eu.anthropic.claude-haiku-4-5-20251001-v1:0");
+    expect(euCheck?.details).toContain("@cf/black-forest-labs/flux-1-schnell (Workers AI)");
   });
 
   it("masks email addresses safely", () => {

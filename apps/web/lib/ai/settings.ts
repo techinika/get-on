@@ -1,6 +1,12 @@
 import type { AiModel, SkillBlock } from "@get-on/ai";
-import { MODEL_SEEDS, adaptBedrockModelIdForRegion, bedrockModelSeeds } from "@get-on/ai";
+import {
+  MODEL_SEEDS,
+  adaptBedrockModelIdForRegion,
+  bedrockCatalogSeeds,
+  bedrockModelSeeds,
+} from "@get-on/ai";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isAdminSupabaseConfigured } from "@/lib/supabase/fallback";
 import { aiConfig, type AiConfig } from "./config";
 import { EMPTY_DESIGN_PREFS, parseDesignPrefs, type DesignPrefs } from "./design-prefs";
 import {
@@ -11,6 +17,121 @@ import {
 } from "./prompt-tuning";
 
 type Admin = ReturnType<typeof createAdminClient>;
+
+const catalogSyncByRegion = new Map<string, Promise<void>>();
+
+export async function ensureBedrockCatalogSynced(
+  region: string = aiConfig().bedrock.region,
+): Promise<void> {
+  if (process.env.NODE_ENV === "test" || !isAdminSupabaseConfigured()) {
+    return;
+  }
+  const normalizedRegion = region.trim().toLowerCase() || "us-east-1";
+  const existing = catalogSyncByRegion.get(normalizedRegion);
+  if (existing) {
+    return existing;
+  }
+
+  const syncPromise = (async () => {
+    try {
+      const admin = createAdminClient();
+      const rows = bedrockCatalogSeeds(normalizedRegion).map((model) => ({
+        id: model.id,
+        provider: model.provider,
+        model_id: model.modelId,
+        purposes: model.purposes,
+        neurons_per_m_input: model.neuronsPerMInput,
+        neurons_per_m_output: model.neuronsPerMOutput,
+        neurons_per_image: model.neuronsPerImage,
+        context_tokens: model.contextTokens,
+        max_output_tokens: model.maxOutputTokens,
+        supports_json: model.supportsJson,
+        supports_vision: model.supportsVision,
+        enabled: model.enabled,
+        fallback_id: model.fallbackId,
+        notes: model.notes,
+      }));
+      const { error } = await admin
+        .from("ai_models")
+        .upsert(rows, { onConflict: "id", ignoreDuplicates: true });
+      if (error) {
+        throw error;
+      }
+    } catch (error) {
+      catalogSyncByRegion.delete(normalizedRegion);
+      console.error("[ai] failed to sync Bedrock catalog to ai_models", error);
+    }
+  })();
+
+  catalogSyncByRegion.set(normalizedRegion, syncPromise);
+  return syncPromise;
+}
+
+export type AdminAiModelCatalogRow = {
+  id: string;
+  provider?: string | null;
+  model_id: string | null;
+  purposes: unknown[] | null;
+  context_tokens?: number | null;
+  max_output_tokens?: number | null;
+  neurons_per_m_input?: number | null;
+  neurons_per_m_output?: number | null;
+  supports_json: boolean | null;
+  supports_vision: boolean | null;
+  fallback_id: string | null;
+  enabled: boolean | null;
+  notes?: string | null;
+};
+
+export async function loadAiModelCatalog(
+  config: AiConfig = aiConfig(),
+  rpcFallbackRows: AdminAiModelCatalogRow[] = [],
+): Promise<AdminAiModelCatalogRow[]> {
+  if (config.provider === "bedrock") {
+    await ensureBedrockCatalogSynced(config.bedrock.region).catch(() => undefined);
+  }
+
+  let rows: AdminAiModelCatalogRow[] = Array.isArray(rpcFallbackRows)
+    ? rpcFallbackRows
+    : [];
+
+  if (isAdminSupabaseConfigured()) {
+    try {
+      const admin = createAdminClient();
+      const { data } = await admin
+        .from("ai_models")
+        .select(
+          "id, provider, model_id, purposes, context_tokens, max_output_tokens, neurons_per_m_input, neurons_per_m_output, supports_json, supports_vision, fallback_id, enabled, notes",
+        )
+        .order("id");
+      if (Array.isArray(data) && data.length > 0) {
+        rows = data as AdminAiModelCatalogRow[];
+      }
+    } catch {
+      // Keep RPC fallback rows if admin enrichment query fails
+    }
+  }
+
+  return rows
+    .map((m) => ({
+      ...m,
+      model_id:
+        (m.provider === "bedrock" || String(m.id).startsWith("bedrock-")) && m.model_id
+          ? adaptBedrockModelIdForRegion(String(m.model_id), config.bedrock.region)
+          : m.model_id,
+    }))
+    .sort((a, b) => {
+      const aBedrock =
+        a.provider === "bedrock" || String(a.id).startsWith("bedrock-") ? 0 : 1;
+      const bBedrock =
+        b.provider === "bedrock" || String(b.id).startsWith("bedrock-") ? 0 : 1;
+      if (aBedrock !== bBedrock) return aBedrock - bBedrock;
+      const aEnabled = a.enabled !== false ? 0 : 1;
+      const bEnabled = b.enabled !== false ? 0 : 1;
+      if (aEnabled !== bEnabled) return aEnabled - bEnabled;
+      return String(a.id).localeCompare(String(b.id));
+    });
+}
 
 export type AiSettings = {
   enabled: boolean;
@@ -139,6 +260,10 @@ export async function loadAiModels(
   admin: Admin,
   config: AiConfig = aiConfig(),
 ): Promise<AiModel[]> {
+  if (config.provider === "bedrock") {
+    await ensureBedrockCatalogSynced(config.bedrock.region);
+  }
+
   const { data } = await admin
     .from("ai_models")
     .select("*")
@@ -147,29 +272,56 @@ export async function loadAiModels(
   const rows = (data ?? []).map((row) => toModel(row as Record<string, unknown>));
 
   if (config.provider === "bedrock") {
-    const regionalSeeds = bedrockModelSeeds(config.bedrock.models, config.bedrock.region);
+    const regionalSeeds = bedrockModelSeeds(
+      config.bedrock.models,
+      config.bedrock.region,
+    ).filter((seed) =>
+      config.imageProvider === "workers-ai"
+        ? !seed.purposes.includes("image")
+        : true,
+    );
     const bedrockRows = rows
-      .filter((model) => model.provider === "bedrock")
+      .filter(
+        (model) =>
+          model.provider === "bedrock" &&
+          (config.imageProvider === "workers-ai"
+            ? !model.purposes.includes("image")
+            : true),
+      )
       .map((model) => ({
         ...model,
         modelId: adaptBedrockModelIdForRegion(model.modelId, config.bedrock.region),
       }));
-    if (bedrockRows.length === 0) return regionalSeeds;
 
-    const coveredPurposes = new Set(bedrockRows.flatMap((model) => model.purposes));
-    const merged = [...bedrockRows];
-    for (const seed of regionalSeeds) {
-      if (merged.some((existing) => existing.id === seed.id)) continue;
-      if (
-        seed.id === "bedrock-writer-fast" ||
-        seed.purposes.some((purpose) => !coveredPurposes.has(purpose))
-      ) {
-        merged.push(seed);
-        for (const purpose of seed.purposes) {
-          coveredPurposes.add(purpose);
+    const merged = bedrockRows.length === 0 ? [...regionalSeeds] : [...bedrockRows];
+    if (bedrockRows.length > 0) {
+      const coveredPurposes = new Set(bedrockRows.flatMap((model) => model.purposes));
+      for (const seed of regionalSeeds) {
+        if (merged.some((existing) => existing.id === seed.id)) continue;
+        if (
+          (seed.id === "bedrock-writer-fast" && !coveredPurposes.has("guard")) ||
+          seed.purposes.some((purpose) => !coveredPurposes.has(purpose))
+        ) {
+          merged.push(seed);
+          for (const purpose of seed.purposes) {
+            coveredPurposes.add(purpose);
+          }
         }
       }
     }
+
+    if (config.imageProvider === "workers-ai") {
+      const workerImageRows = rows.filter(
+        (model) => model.provider !== "bedrock" && model.purposes.includes("image"),
+      );
+      if (workerImageRows.length > 0) {
+        merged.push(...workerImageRows);
+      } else {
+        const defaultFlux = MODEL_SEEDS.find((seed) => seed.purposes.includes("image"));
+        if (defaultFlux) merged.push(defaultFlux);
+      }
+    }
+
     return merged;
   }
 

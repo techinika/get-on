@@ -1,4 +1,6 @@
 import Link from "next/link";
+import type { AiModel, AiPurpose } from "@get-on/ai";
+import { modelFor } from "@get-on/ai";
 import { Activity, ArrowLeft, Clock, Coins, Cpu, Sparkles } from "lucide-react";
 import { AppCard } from "@/components/app/card";
 import { AppPage } from "@/components/app/app-page";
@@ -9,6 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/input";
 import { getAiOverview, listTeams } from "@/lib/admin";
+import type { AdminAiModel } from "@/lib/admin/screens";
 import { canStaff, requireStaff } from "@/lib/admin/staff";
 import { RequestApprovalLink } from "@/components/admin/request-approval-link";
 import { cn } from "@/lib/utils";
@@ -19,6 +22,7 @@ import {
   parseAnalyticsWindow,
 } from "@/lib/ai/analytics";
 import { aiConfig } from "@/lib/ai/config";
+import { loadAiModelCatalog } from "@/lib/ai/settings";
 import { AiCreditForm } from "./ai-credit-form";
 import { saveAiSettings, toggleAiModel, toggleAssistant } from "./actions";
 
@@ -70,6 +74,60 @@ function dayLabel(value: unknown): string {
   }).format(new Date(`${text}T00:00:00Z`));
 }
 
+function formatCompactTokens(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value) || value <= 0) {
+    return "—";
+  }
+  if (value >= 1_000_000) {
+    const millions = value / 1_000_000;
+    return `${Number.isInteger(millions) ? millions : millions.toFixed(2).replace(/\.?0+$/, "")}M`;
+  }
+  if (value >= 1000) {
+    return `${Math.round(value / 1000)}K`;
+  }
+  return String(value);
+}
+
+function formatTokenPriceRate(
+  neuronsIn: number | null | undefined,
+  neuronsOut: number | null | undefined,
+): string | null {
+  if (
+    neuronsIn === null ||
+    neuronsIn === undefined ||
+    neuronsOut === null ||
+    neuronsOut === undefined ||
+    !Number.isFinite(neuronsIn) ||
+    !Number.isFinite(neuronsOut)
+  ) {
+    return null;
+  }
+  const usdIn = neuronsIn / 1000;
+  const usdOut = neuronsOut / 1000;
+  const fmt = (v: number) => (v < 1 ? `$${v.toFixed(2)}` : `$${v.toFixed(2)}`);
+  return `${fmt(usdIn)} / ${fmt(usdOut)} per 1M`;
+}
+
+function toRuntimeModel(row: AdminAiModel): AiModel {
+  return {
+    id: String(row.id),
+    provider: String(row.provider ?? (String(row.id).startsWith("bedrock-") ? "bedrock" : "workers-ai")),
+    modelId: String(row.model_id ?? ""),
+    purposes: Array.isArray(row.purposes) ? (row.purposes as AiPurpose[]) : [],
+    neuronsPerMInput: row.neurons_per_m_input ?? null,
+    neuronsPerMOutput: row.neurons_per_m_output ?? null,
+    neuronsPerImage: null,
+    contextTokens: Number(row.context_tokens ?? 1),
+    maxOutputTokens: Number(row.max_output_tokens ?? 0),
+    supportsJson: row.supports_json === true,
+    supportsVision: row.supports_vision === true,
+    enabled: row.enabled !== false,
+    fallbackId: row.fallback_id ?? null,
+    notes: row.notes ?? null,
+    verifiedAt: null,
+  };
+}
+
 function timestampLabel(value: string): string {
   if (!value) return "—";
   const parsed = new Date(value);
@@ -93,13 +151,15 @@ export default async function AdminAiPage({
   const canRequestCredits = canStaff(staff.role, "ai.credits.request");
   const analyticsWindow = parseAnalyticsWindow(params.window);
   const config = aiConfig();
-  const [{ settings, models, daily, failures }, teamRows, bedrockAnalytics, recentGrants] =
+  const [overview, teamRows, bedrockAnalytics, recentGrants] =
     await Promise.all([
       getAiOverview(),
       canDirectCredits ? listTeams(500) : Promise.resolve([]),
       loadBedrockAnalytics(analyticsWindow),
       loadRecentCreditGrants(20),
     ]);
+  const { settings, daily, failures } = overview;
+  const models = await loadAiModelCatalog(config, overview.models);
   const teams = (teamRows as Array<{ id: string; name: string }>).map((team) => ({
     id: String(team.id),
     name: String(team.name),
@@ -108,6 +168,19 @@ export default async function AdminAiPage({
   const weekCredits = daily.reduce((sum, row) => sum + Number(row.credits ?? 0), 0);
   const weekRequests = daily.reduce((sum, row) => sum + Number(row.requests ?? 0), 0);
   const bTotals = bedrockAnalytics.totals;
+  const runtimeModels = models
+    .map(toRuntimeModel)
+    .filter((m) => m.enabled && (config.provider === "bedrock" ? m.provider === "bedrock" : m.provider !== "bedrock"));
+  const activeQualityModel =
+    modelFor("writer", { preferQuality: true }, runtimeModels)?.modelId ??
+    config.bedrock.models.quality;
+  const activeFastModel =
+    modelFor("writer", { preferCheap: true }, runtimeModels)?.modelId ??
+    config.bedrock.models.fast;
+  const activeGuardModel =
+    modelFor("guard", {}, runtimeModels)?.modelId ??
+    activeFastModel ??
+    config.bedrock.models.guard;
 
   return (
     <AppPage width="wide">
@@ -177,11 +250,20 @@ export default async function AdminAiPage({
         {config.provider === "bedrock" ? (
           <span>
             {" · "}Quality coding model:{" "}
-            <code className="text-xs">{config.bedrock.models.quality}</code>
-            {" · "}Fast model:{" "}
-            <code className="text-xs">{config.bedrock.models.fast}</code>
+            <code className="text-xs">{activeQualityModel}</code>
+            {" · "}Fast / guard model:{" "}
+            <code className="text-xs">{activeFastModel}</code>
+            {activeGuardModel !== activeFastModel ? (
+              <>
+                {" · "}Guard: <code className="text-xs">{activeGuardModel}</code>
+              </>
+            ) : null}
             {" · "}Image model:{" "}
-            <code className="text-xs">{config.bedrock.models.image}</code>
+            <code className="text-xs">
+              {config.imageProvider === "workers-ai"
+                ? "@cf/black-forest-labs/flux-1-schnell (Workers AI)"
+                : config.bedrock.models.image}
+            </code>
           </span>
         ) : null}
       </InfoBox>
@@ -735,13 +817,14 @@ export default async function AdminAiPage({
 
       <Section
         title="Models"
-        description="Turn a model off to stop new requests from using it."
+        description="Enable or disable models from your catalog. Active models control live routing right away; Anthropic models require the one-time AWS Bedrock use-case form before use."
       >
         <AppCard className="overflow-x-auto p-0">
-          <table className="w-full min-w-[900px] text-sm">
+          <table className="w-full min-w-[980px] text-sm">
             <thead>
               <tr className="border-b border-border">
                 <th className="px-5 py-3 text-left text-label-caps text-text-muted">Model</th>
+                <th className="px-5 py-3 text-left text-label-caps text-text-muted">Limits &amp; rate</th>
                 <th className="px-5 py-3 text-left text-label-caps text-text-muted">Used for</th>
                 <th className="px-5 py-3 text-left text-label-caps text-text-muted">Features</th>
                 <th className="px-5 py-3 text-left text-label-caps text-text-muted">Fallback</th>
@@ -752,7 +835,7 @@ export default async function AdminAiPage({
             <tbody>
               {models.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-5 py-6 text-text-muted">
+                  <td colSpan={7} className="px-5 py-6 text-text-muted">
                     No models are set up.
                   </td>
                 </tr>
@@ -761,15 +844,44 @@ export default async function AdminAiPage({
                   const id = String(row.id);
                   const enabled = row.enabled !== false;
                   const purposes = Array.isArray(row.purposes) ? row.purposes : [];
+                  const modelIdText = String(row.model_id ?? "");
+                  const isBedrock =
+                    row.provider === "bedrock" || id.startsWith("bedrock-");
+                  const needsAnthropicForm =
+                    isBedrock && /\.anthropic\./i.test(modelIdText);
+                  const rateLabel = formatTokenPriceRate(
+                    row.neurons_per_m_input,
+                    row.neurons_per_m_output,
+                  );
+                  const ctxLabel = formatCompactTokens(row.context_tokens);
+                  const outLabel = formatCompactTokens(row.max_output_tokens);
                   return (
                     <tr key={id} className="border-b border-border last:border-b-0">
-                      <td className="px-5 py-4">
-                        <p className="font-semibold text-text">{id}</p>
+                      <td className="px-5 py-4 align-top">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-text">{id}</span>
+                          <Badge variant={isBedrock ? "info" : "neutral"}>
+                            {isBedrock ? "Bedrock" : "Workers AI"}
+                          </Badge>
+                          {needsAnthropicForm ? (
+                            <Badge variant="draft">Anthropic form</Badge>
+                          ) : null}
+                        </div>
                         <p className="mt-0.5 break-all text-xs text-text-muted">
-                          {String(row.model_id ?? "")}
+                          <code>{modelIdText}</code>
                         </p>
+                        {row.notes ? (
+                          <p className="mt-1 text-xs text-text-muted">{row.notes}</p>
+                        ) : null}
                       </td>
-                      <td className="px-5 py-4">
+                      <td className="whitespace-nowrap px-5 py-4 align-top text-xs tabular-nums text-text-muted">
+                        <p className="font-medium text-text">
+                          {ctxLabel !== "—" ? `${ctxLabel} ctx` : "—"}
+                          {outLabel !== "—" ? ` · ${outLabel} out` : ""}
+                        </p>
+                        {rateLabel ? <p className="mt-0.5">{rateLabel}</p> : null}
+                      </td>
+                      <td className="px-5 py-4 align-top">
                         <div className="flex flex-wrap gap-1">
                           {purposes.length === 0 ? (
                             <span className="text-text-muted">—</span>
@@ -782,7 +894,7 @@ export default async function AdminAiPage({
                           )}
                         </div>
                       </td>
-                      <td className="px-5 py-4">
+                      <td className="px-5 py-4 align-top">
                         <div className="flex flex-wrap gap-1">
                           {row.supports_json === true ? (
                             <Badge variant="info">Structured</Badge>
@@ -795,15 +907,15 @@ export default async function AdminAiPage({
                           ) : null}
                         </div>
                       </td>
-                      <td className="px-5 py-4 text-text-muted">
+                      <td className="px-5 py-4 align-top text-text-muted">
                         {row.fallback_id ? String(row.fallback_id) : "—"}
                       </td>
-                      <td className="px-5 py-4 text-right">
+                      <td className="px-5 py-4 text-right align-top">
                         <Badge variant={enabled ? "live" : "neutral"} dot={enabled}>
                           {enabled ? "On" : "Off"}
                         </Badge>
                       </td>
-                      <td className="px-5 py-4 text-right">
+                      <td className="px-5 py-4 text-right align-top">
                         <form action={toggleAiModel}>
                           <input type="hidden" name="id" value={id} />
                           <input
@@ -831,6 +943,9 @@ export default async function AdminAiPage({
             </tbody>
           </table>
         </AppCard>
+        <p className="mt-3 text-xs text-text-muted">
+          Excluded from catalog as unsuitable for site copy/chat: Amazon Nova 2.5 Sonic (speech-to-speech audio only) and TwelveLabs Pegasus v1.5 (video analysis only).
+        </p>
       </Section>
 
       <p className="mt-6 flex items-start gap-2 text-sm text-text-muted">

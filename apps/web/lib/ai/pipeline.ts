@@ -120,7 +120,7 @@ function sanitizeErrorText(raw: string): string {
     .slice(0, 280);
 }
 
-function buildErrorFlags(error: AiError): Record<string, string | number> {
+export function buildErrorFlags(error: AiError): Record<string, string | number> {
   const out: Record<string, string | number> = {};
   if (typeof error.details.reason === "string" && error.details.reason) {
     out.errorReason = error.details.reason;

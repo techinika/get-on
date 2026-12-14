@@ -19,9 +19,16 @@ import { touchProject } from "@/lib/project-activity";
 import { deleteR2Objects, hasWorkerCredentials, putR2Object } from "@/lib/cloudflare/storage";
 import { publicMediaUrl } from "@/lib/media";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { aiConfig, hasAiProviderCredentials, type AiConfig } from "./config";
+import {
+  aiConfig,
+  hasAiProviderCredentials,
+  hasImageProviderCredentials,
+  hasWorkersAiCredentials,
+  type AiConfig,
+} from "./config";
 import { hasInjectionAttempt, type AiFlags } from "./guards";
 import {
+  buildErrorFlags,
   checkRateLimits,
   countInFlightDailyRequests,
   failure,
@@ -37,7 +44,7 @@ import {
   verifyProject,
   type RunTextTaskFailure,
 } from "./pipeline";
-import { createAiProvider } from "./provider-factory";
+import { createAiProvider, createImageAiProvider } from "./provider-factory";
 import { ensureTeamMonthlyCredits } from "./jobs";
 import { syncTeamPlanCache } from "@/lib/quotas";
 import {
@@ -135,7 +142,16 @@ async function resolveImageModel(
   models: AiModel[],
   config: AiConfig,
 ): Promise<AiModel | null> {
-  const enabledModel = modelFor("image", {}, models);
+  const targetProvider = config.imageProvider;
+  const enabledModel = modelFor(
+    "image",
+    {},
+    models.filter((m) =>
+      targetProvider === "bedrock"
+        ? m.provider === "bedrock"
+        : m.provider !== "bedrock",
+    ),
+  );
   if (enabledModel) return enabledModel;
 
   // If the database table exists without any image row seeded yet, fall back
@@ -154,13 +170,13 @@ async function resolveImageModel(
       };
     };
     if (typeof query.contains === "function") {
-      const { data } = await query.contains("purposes", ["image"]).limit(1);
+      const { data } = await query.contains("purposes", ["image"]).limit(5);
       const relevant = (data ?? []).filter((row) =>
-        config.provider === "bedrock"
+        targetProvider === "bedrock"
           ? row.provider === "bedrock"
           : row.provider !== "bedrock",
       );
-      if (relevant.length > 0) {
+      if (relevant.length > 0 && relevant.every((row) => row.enabled === false)) {
         return null;
       }
     }
@@ -168,7 +184,7 @@ async function resolveImageModel(
     // Ignore partial mock lookup failures and use built-in image seed.
   }
 
-  return config.provider === "bedrock"
+  return targetProvider === "bedrock"
     ? modelFor("image", {}, bedrockModelSeeds(config.bedrock.models, config.bedrock.region))
     : modelFor("image", {}, MODEL_SEEDS);
 }
@@ -182,10 +198,11 @@ export async function runImageTask(
   let storagePath: string | undefined;
   let mediaId: string | undefined;
   let reservedCredit = false;
+  const requestCreatedAt = Date.now();
 
   try {
     if (!config.enabled) throw new AiError("AI_DISABLED");
-    if (!hasAiProviderCredentials(config)) throw new AiError("AI_NOT_CONFIGURED");
+    if (!hasImageProviderCredentials(config)) throw new AiError("AI_NOT_CONFIGURED");
 
     const settings = await loadAiSettings(admin);
     if (!settings.enabled) throw new AiError("AI_DISABLED");
@@ -252,7 +269,13 @@ export async function runImageTask(
         details: { reason: "no_image_model" },
       });
     }
-    const guard = modelFor("guard", {}, models);
+    const useWorkersModeration =
+      config.imageProvider === "workers-ai" && hasWorkersAiCredentials(config);
+    const workersGuard = MODEL_SEEDS.find((m) => m.purposes.includes("guard")) ?? null;
+    const guard =
+      (useWorkersModeration ? workersGuard : null) ??
+      modelFor("guard", {}, models) ??
+      modelFor("writer", { preferCheap: true }, models);
 
     const brand = await loadBrandContext(admin, input.projectId);
     const prompt = imagePrompt(input.prompt, brand);
@@ -318,17 +341,24 @@ export async function runImageTask(
       );
     }
 
-    const provider = createAiProvider({
+    const imageProvider = createImageAiProvider({
       ...config,
       gatewayId: settings.gatewayId ?? config.gatewayId,
     });
+    const moderationProvider =
+      useWorkersModeration || !hasAiProviderCredentials(config)
+        ? imageProvider
+        : createAiProvider({
+            ...config,
+            gatewayId: settings.gatewayId ?? config.gatewayId,
+          });
     const metadata = gatewayMetadata(input.teamId, "image.generate", requestId);
 
     let moderationInputUsage: AiUsage | undefined;
     let moderationOnlyUsage: ReturnType<typeof buildRequestUsage> | undefined;
     if (settings.moderationEnabled) {
       const moderation = await moderateText(
-        provider,
+        moderationProvider,
         guard?.modelId,
         prompt,
         AI_TASKS.moderate.timeoutMs,
@@ -366,6 +396,8 @@ export async function runImageTask(
       await updateRequest(admin, requestId, {
         status: "failed",
         error_code: mapped.code,
+        flags: buildErrorFlags(mapped),
+        latency_ms: Date.now() - requestCreatedAt,
         ...(moderationOnlyUsage ? { usage: moderationOnlyUsage } : {}),
         finished_at: new Date().toISOString(),
       });
@@ -384,7 +416,7 @@ export async function runImageTask(
 
     let generated;
     try {
-      generated = await provider.generateImage({
+      generated = await imageProvider.generateImage({
         modelId: model.modelId,
         prompt,
         width: WIDTH,
@@ -402,6 +434,7 @@ export async function runImageTask(
       await updateRequest(admin, requestId, {
         status: mapped.code === "AI_REFUSED" ? "refused" : "failed",
         error_code: mapped.code,
+        flags: buildErrorFlags(mapped),
         ...(moderationOnlyUsage ? { usage: moderationOnlyUsage } : {}),
         latency_ms: Date.now() - startedAt,
         finished_at: new Date().toISOString(),
@@ -646,6 +679,8 @@ export async function runImageTask(
       await updateRequest(admin, requestId, {
         status: mapped.code === "AI_REFUSED" ? "refused" : "failed",
         error_code: mapped.code,
+        flags: buildErrorFlags(mapped),
+        latency_ms: Date.now() - requestCreatedAt,
         finished_at: new Date().toISOString(),
       });
     }

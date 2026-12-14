@@ -1,6 +1,7 @@
 import {
   bedrockRegionPrefix,
   defaultBedrockModelsForRegion,
+  isBedrockVisionModel,
 } from "@get-on/ai";
 
 export type DiagnosticCategory =
@@ -442,6 +443,24 @@ export function collectConfigDiagnostics(options?: {
   const cfAiGateway = trimmed(env, "AI_GATEWAY_ID") || db?.aiSettings?.gateway_id || "";
   const workersAiReady = Boolean(workerReady || (cfAiAccount && cfAiToken));
 
+  const explicitBedrockImageModel = trimmed(env, "BEDROCK_MODEL_IMAGE");
+  const explicitImageProvider = trimmed(env, "AI_IMAGE_PROVIDER").toLowerCase();
+  const imageProvider =
+    explicitImageProvider === "fake"
+      ? "fake"
+      : explicitImageProvider === "workers-ai" || explicitImageProvider === "workers"
+        ? "workers-ai"
+        : explicitImageProvider === "bedrock"
+          ? "bedrock"
+          : aiProvider === "fake"
+            ? "fake"
+            : aiProvider === "workers-ai"
+              ? "workers-ai"
+              : !explicitBedrockImageModel &&
+                  (workersAiReady || bedrockRegion.toLowerCase() === "eu-north-1")
+                ? "workers-ai"
+                : "bedrock";
+
   // Primary AI Supplier check
   (() => {
     const missing: string[] = [];
@@ -466,7 +485,7 @@ export function collectConfigDiagnostics(options?: {
         details = `Amazon Bedrock (${bedrockApiMode}) is selected in ${bedrockRegion}, but the Bedrock API key is missing.`;
         remediation = "Set AWS_BEARER_TOKEN_BEDROCK (or BEDROCK_API_KEY) and BEDROCK_REGION.";
       } else {
-        details = `Amazon Bedrock active in ${bedrockRegion} via ${bedrockApiMode} (Bearer API key).`;
+        details = `Amazon Bedrock active in ${bedrockRegion} via ${bedrockApiMode} (Bearer API key).${imageProvider === "workers-ai" ? " Images routed via Workers AI (FLUX.1 Schnell)." : ""}`;
       }
     } else {
       // workers-ai
@@ -491,6 +510,7 @@ export function collectConfigDiagnostics(options?: {
       activeSummary: `${aiProvider}${aiProvider === "bedrock" ? ` (${bedrockRegion} · ${bedrockApiMode})` : ""} · ${!aiEnabledEnv || !dbAiEnabled ? "Disabled" : "Enabled"}`,
       envVars: [
         "AI_PROVIDER",
+        "AI_IMAGE_PROVIDER",
         "AI_ENABLED",
         "BEDROCK_REGION",
         "BEDROCK_API_MODE",
@@ -511,13 +531,17 @@ export function collectConfigDiagnostics(options?: {
     const fastModel = trimmed(env, "BEDROCK_MODEL_FAST") || regionalDefaults.fast;
     const visionModel =
       trimmed(env, "BEDROCK_MODEL_VISION") ||
-      trimmed(env, "BEDROCK_MODEL_QUALITY") ||
-      regionalDefaults.vision;
+      (isBedrockVisionModel(qualityModel) ? qualityModel : regionalDefaults.vision);
     const guardModel =
       trimmed(env, "BEDROCK_MODEL_GUARD") ||
       trimmed(env, "BEDROCK_MODEL_FAST") ||
       regionalDefaults.guard;
-    const imageModel = trimmed(env, "BEDROCK_MODEL_IMAGE") || regionalDefaults.image;
+    const imageModel =
+      imageProvider === "workers-ai"
+        ? "@cf/black-forest-labs/flux-1-schnell (Workers AI)"
+        : imageProvider === "fake"
+          ? "fake-image"
+          : explicitBedrockImageModel || regionalDefaults.image;
     const activeDbModels = db?.aiModelsCount ?? null;
 
     const mismatchDetails: string[] = [];
@@ -539,16 +563,28 @@ export function collectConfigDiagnostics(options?: {
     }
 
     const novaCanvasUnsupportedInRegion =
-      aiProvider === "bedrock" &&
+      imageProvider === "bedrock" &&
       aiImagesEnabledEnv &&
       /^amazon\.nova-canvas/i.test(imageModel) &&
       bedrockRegion.toLowerCase() === "eu-north-1";
+    const missingWorkersForImages =
+      imageProvider === "workers-ai" && aiImagesEnabledEnv && !workersAiReady;
+
+    const missing: string[] = [];
+    if (missingWorkersForImages) {
+      if (!workerOrigin) missing.push("AI_WORKER_URL / CF_AI_ACCOUNT_ID");
+      if (!workerSecretSet) missing.push("WORKER_SHARED_SECRET / CF_AI_API_TOKEN");
+    }
 
     let status: DiagnosticStatus = "ready";
     let remediation: string | null = null;
     if (mismatchDetails.length > 0 && aiProvider === "bedrock") {
       status = "error";
       remediation = `Update BEDROCK_MODEL_* env vars to match ${expectedPrefix}.* (or unset them to use ${bedrockRegion} defaults).`;
+    } else if (missingWorkersForImages) {
+      status = "error";
+      remediation =
+        "Image generation is routed to Cloudflare Workers AI (FLUX.1 Schnell), but Worker relay or CF_AI credentials are missing.";
     } else if (!aiImagesEnabledEnv) {
       status = "warning";
       remediation = "Set AI_IMAGES_ENABLED=true if AI image generation should be active.";
@@ -557,7 +593,7 @@ export function collectConfigDiagnostics(options?: {
     } else if (novaCanvasUnsupportedInRegion) {
       status = "warning";
       remediation =
-        "amazon.nova-canvas-v1:0 is not natively hosted in eu-north-1 (and does not take an eu. prefix). Set AI_IMAGES_ENABLED=false or switch BEDROCK_REGION if you need image generation.";
+        "amazon.nova-canvas-v1:0 is not natively hosted in eu-north-1 (and does not take an eu. prefix). Set AI_IMAGE_PROVIDER=workers-ai to use FLUX.1 Schnell, or AI_IMAGES_ENABLED=false.";
     }
 
     const providerBreakdown = db?.aiModelsByProvider
@@ -573,6 +609,7 @@ export function collectConfigDiagnostics(options?: {
       status,
       activeSummary: `${qualityModel.split(".").pop() ?? qualityModel} / ${fastModel.split(".").pop() ?? fastModel}`,
       envVars: [
+        "AI_IMAGE_PROVIDER",
         "BEDROCK_MODEL_QUALITY",
         "BEDROCK_MODEL_FAST",
         "BEDROCK_MODEL_VISION",
@@ -581,7 +618,7 @@ export function collectConfigDiagnostics(options?: {
         "AI_IMAGES_ENABLED",
         "ASSISTANT_ENABLED",
       ],
-      missingVars: [],
+      missingVars: missing,
       details: [
         `Region prefix: ${expectedPrefix}.`,
         `Quality: ${qualityModel} · Fast: ${fastModel} · Vision: ${visionModel} · Guard: ${guardModel} · Image: ${imageModel}${!aiImagesEnabledEnv ? " (Images disabled via AI_IMAGES_ENABLED=false)" : ""}${activeDbModels !== null ? ` · DB enabled models: ${activeDbModels}${providerBreakdown ? ` (${providerBreakdown})` : ""}` : ""}.`,
@@ -601,8 +638,9 @@ export function collectConfigDiagnostics(options?: {
   // Workers AI & Cloudflare Gateway Fallback check
   (() => {
     const partialCf = Boolean((cfAiAccount && !cfAiToken) || (!cfAiAccount && cfAiToken));
+    const needsWorkersAi = aiProvider === "workers-ai" || imageProvider === "workers-ai";
     const missing: string[] = [];
-    if (partialCf || aiProvider === "workers-ai") {
+    if (partialCf || needsWorkersAi) {
       if (!cfAiAccount && !workerReady) missing.push("CF_AI_ACCOUNT_ID");
       if (!cfAiToken && !workerReady) missing.push("CF_AI_API_TOKEN");
     }
@@ -611,13 +649,20 @@ export function collectConfigDiagnostics(options?: {
       id: "ai_workers_gateway",
       category: "ai",
       title: "Workers AI & Cloudflare AI Gateway",
-      status: missing.length > 0 ? (aiProvider === "workers-ai" ? "error" : "warning") : workersAiReady ? "ready" : "off",
-      activeSummary: cfAiGateway ? `Gateway ${cfAiGateway}` : workersAiReady ? "Configured" : "Not configured",
-      envVars: ["CF_AI_ACCOUNT_ID", "CF_AI_API_TOKEN", "AI_GATEWAY_ID", "AI_CREDIT_NEURONS", "AI_DAILY_CAP_CREDITS"],
+      status: missing.length > 0 ? (needsWorkersAi ? "error" : "warning") : workersAiReady ? "ready" : "off",
+      activeSummary:
+        imageProvider === "workers-ai" && aiProvider !== "workers-ai"
+          ? `Images: FLUX.1 Schnell (${workerReady ? "API worker" : "Direct CF"})`
+          : cfAiGateway
+            ? `Gateway ${cfAiGateway}`
+            : workersAiReady
+              ? "Configured"
+              : "Not configured",
+      envVars: ["AI_IMAGE_PROVIDER", "CF_AI_ACCOUNT_ID", "CF_AI_API_TOKEN", "AI_GATEWAY_ID", "AI_CREDIT_NEURONS", "AI_DAILY_CAP_CREDITS"],
       missingVars: missing,
       details: workersAiReady
-        ? `Cloudflare credentials available.${cfAiGateway ? ` Gateway ID: ${cfAiGateway}.` : " No gateway slug configured."}`
-        : "Workers AI credentials are not set (only needed when AI_PROVIDER=workers-ai).",
+        ? `${imageProvider === "workers-ai" ? "Active for AI image generation (@cf/black-forest-labs/flux-1-schnell). " : ""}Cloudflare credentials available (${workerReady ? `via signed API worker ${validHostFromUrl(workerOrigin)}` : "direct CF API"}).${cfAiGateway ? ` Gateway ID: ${cfAiGateway}.` : ""}`
+        : "Workers AI credentials are not set.",
       remediation: missing.length > 0 ? `Provide ${missing.join(" and ")}.` : null,
     });
   })();

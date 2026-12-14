@@ -117,12 +117,18 @@ export type AdminBillingOverview = {
 
 export type AdminAiModel = {
   id: string;
+  provider?: string | null;
   model_id: string | null;
   purposes: unknown[] | null;
+  context_tokens?: number | null;
+  max_output_tokens?: number | null;
+  neurons_per_m_input?: number | null;
+  neurons_per_m_output?: number | null;
   supports_json: boolean | null;
   supports_vision: boolean | null;
   fallback_id: string | null;
   enabled: boolean | null;
+  notes?: string | null;
 };
 
 export type AdminAiDay = {

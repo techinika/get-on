@@ -174,6 +174,53 @@ describe("Bedrock latency and token consumption analytics", () => {
     expect(siteGen?.totalTokens).toBe(4320);
     expect(siteGen?.chargedCredits).toBe(7);
   });
+
+  it("recognizes global Z.AI, Moonshot AI, and xAI Bedrock models and omits zero-request disabled rows", () => {
+    const overview = aggregateBedrockAnalytics({
+      window: "7d",
+      models: [
+        {
+          id: "bedrock-glm-5-4",
+          model_id: "global.zai.glm-5.4",
+          provider: "bedrock",
+          enabled: true,
+        },
+        {
+          id: "bedrock-grok-4-7",
+          model_id: "global.xai.grok-4.7",
+          provider: "bedrock",
+          enabled: false,
+        },
+      ],
+      rows: [
+        {
+          id: "r-zai",
+          task: "page.generate",
+          status: "succeeded",
+          model_ids: ["global.zai.glm-5.4"],
+          latency_ms: 950,
+          usage: { inputTokens: 800, outputTokens: 400, totalTokens: 1200, totalNeurons: 2880 },
+        },
+        {
+          id: "r-kimi",
+          task: "agent.chat",
+          status: "succeeded",
+          model_ids: ["global.moonshotai.kimi-k3.1"],
+          latency_ms: 700,
+          usage: { inputTokens: 200, outputTokens: 100, totalTokens: 300, totalNeurons: 900 },
+        },
+      ],
+    });
+
+    expect(overview.totals.requests).toBe(2);
+    expect(overview.byModel.some((m) => m.id === "bedrock-glm-5-4" && m.requests === 1)).toBe(
+      true,
+    );
+    expect(
+      overview.byModel.some((m) => m.awsModelId === "global.moonshotai.kimi-k3.1"),
+    ).toBe(true);
+    expect(overview.byModel.some((m) => m.id === "bedrock-grok-4-7")).toBe(false);
+  });
 });
 
 describe("free credit grant reason validation", () => {

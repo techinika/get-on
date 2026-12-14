@@ -79,8 +79,14 @@ function rfc3986Encode(value: string): string {
   );
 }
 
+function stripReasoningTags(text: string): string {
+  return text
+    .replace(/<(?:reasoning|think)>[\s\S]*?<\/(?:reasoning|think)>/gi, "")
+    .trim();
+}
+
 function stripCodeFence(text: string): string {
-  const trimmed = text.trim();
+  const trimmed = stripReasoningTags(text);
   const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   return match?.[1] ?? trimmed;
 }
@@ -102,6 +108,15 @@ function extractJsonObjectFromText(text: string): unknown {
     }
     throw new Error("Could not parse JSON");
   }
+}
+
+function isUnsupportedToolChoiceError(error: unknown): boolean {
+  if (!(error instanceof AiError)) return false;
+  const statusMatch = error.status === 400 || /validation/i.test(error.providerCode ?? "");
+  if (!statusMatch) return false;
+  return /tool(?:_|\s)?choice|toolconfig|tool\s+use|not\s+supported|unsupported/i.test(
+    error.message,
+  );
 }
 
 function imageFormatFromMime(mime: string): "png" | "jpeg" | "gif" | "webp" {
@@ -473,7 +488,7 @@ class ConverseStreamAccumulator {
     }
 
     return {
-      text: this.textParts.join("").trim(),
+      text: stripReasoningTags(this.textParts.join("")),
       toolCalls: this.completedTools.filter((call) => call.name.length > 0),
       usage: this.usage,
       stopReason: this.stopReason,
@@ -538,7 +553,7 @@ function parseJsonConversePayload(raw: Record<string, unknown>): ParsedConverseR
   }
 
   return {
-    text: textParts.join("").trim(),
+    text: stripReasoningTags(textParts.join("")),
     toolCalls,
     usage: usageFromBedrock(raw.usage),
     stopReason,
@@ -843,25 +858,67 @@ export class BedrockAiProvider implements AiProvider {
         ? (input.jsonSchema as Record<string, unknown>)
         : { type: "object", properties: {} };
 
-    const result = await this.converse(input.modelId, {
-      system,
-      messages,
-      maxTokens: input.maxTokens,
-      temperature: input.temperature,
-      timeoutMs: input.timeoutMs,
-      toolConfig: {
-        tools: [
-          {
-            toolSpec: {
-              name: toolName,
-              description: "Return valid structured JSON matching the schema exactly.",
-              inputSchema: { json: schema },
-            },
-          },
-        ],
-        toolChoice: { tool: { name: toolName } },
+    const tools = [
+      {
+        toolSpec: {
+          name: toolName,
+          description: "Return valid structured JSON matching the schema exactly.",
+          inputSchema: { json: schema },
+        },
       },
-    });
+    ];
+
+    let result: ParsedConverseResult;
+    try {
+      result = await this.converse(input.modelId, {
+        system,
+        messages,
+        maxTokens: input.maxTokens,
+        temperature: input.temperature,
+        timeoutMs: input.timeoutMs,
+        toolConfig: {
+          tools,
+          toolChoice: { tool: { name: toolName } },
+        },
+      });
+    } catch (error) {
+      if (!isUnsupportedToolChoiceError(error)) {
+        throw error;
+      }
+
+      const jsonInstruction = {
+        text: `You MUST call the "${toolName}" tool or reply ONLY with a single valid JSON object matching this JSON Schema: ${JSON.stringify(schema)}`,
+      };
+      try {
+        result = await this.converse(input.modelId, {
+          system: [...system, jsonInstruction],
+          messages,
+          maxTokens: input.maxTokens,
+          temperature: input.temperature,
+          timeoutMs: input.timeoutMs,
+          toolConfig: {
+            tools,
+            toolChoice: { auto: {} },
+          },
+        });
+      } catch (autoError) {
+        if (!isUnsupportedToolChoiceError(autoError)) {
+          throw autoError;
+        }
+        result = await this.converse(input.modelId, {
+          system: [
+            ...system,
+            {
+              text: `Reply ONLY with a single valid JSON object matching this JSON Schema (no markdown fences or commentary): ${JSON.stringify(schema)}`,
+            },
+          ],
+          messages,
+          maxTokens: input.maxTokens,
+          temperature: input.temperature,
+          timeoutMs: input.timeoutMs,
+        });
+      }
+    }
 
     const matchingCall =
       result.toolCalls.find((call) => call.name === toolName) ?? result.toolCalls[0];
@@ -1065,14 +1122,38 @@ export class BedrockAiProvider implements AiProvider {
       };
     }
 
-    const result = await this.converse(input.modelId, {
-      system,
-      messages,
-      maxTokens: input.maxTokens,
-      temperature: input.temperature,
-      timeoutMs: input.timeoutMs,
-      toolConfig,
-    });
+    let result: ParsedConverseResult;
+    try {
+      result = await this.converse(input.modelId, {
+        system,
+        messages,
+        maxTokens: input.maxTokens,
+        temperature: input.temperature,
+        timeoutMs: input.timeoutMs,
+        toolConfig,
+      });
+    } catch (error) {
+      if (
+        toolConfig &&
+        toolConfig.toolChoice &&
+        !("auto" in (toolConfig.toolChoice as Record<string, unknown>)) &&
+        isUnsupportedToolChoiceError(error)
+      ) {
+        result = await this.converse(input.modelId, {
+          system,
+          messages,
+          maxTokens: input.maxTokens,
+          temperature: input.temperature,
+          timeoutMs: input.timeoutMs,
+          toolConfig: {
+            ...toolConfig,
+            toolChoice: { auto: {} },
+          },
+        });
+      } else {
+        throw error;
+      }
+    }
 
     return {
       text: result.text,

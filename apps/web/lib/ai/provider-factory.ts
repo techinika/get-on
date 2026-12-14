@@ -1,13 +1,16 @@
 import { FakeAiProvider, type AiProvider } from "@get-on/ai";
 import { BedrockAiProvider } from "./bedrock";
-import { aiConfig, type AiConfig } from "./config";
+import { aiConfig, type AiConfig, type AiProviderName } from "./config";
 import { WorkersAiProvider } from "./provider";
 
-export function createAiProvider(config: AiConfig = aiConfig()): AiProvider {
-  if (config.provider === "fake") {
+export function createAiProviderForName(
+  providerName: AiProviderName,
+  config: AiConfig = aiConfig(),
+): AiProvider {
+  if (providerName === "fake") {
     return new FakeAiProvider();
   }
-  if (config.provider === "bedrock") {
+  if (providerName === "bedrock") {
     return new BedrockAiProvider({
       region: config.bedrock.region,
       bearerToken: config.bedrock.bearerToken,
@@ -21,4 +24,14 @@ export function createAiProvider(config: AiConfig = aiConfig()): AiProvider {
     workerUrl: config.workerUrl,
     workerSecret: config.workerSecret,
   });
+}
+
+export function createAiProvider(config: AiConfig = aiConfig()): AiProvider {
+  return createAiProviderForName(config.provider, config);
+}
+
+export function createImageAiProvider(
+  config: AiConfig = aiConfig(),
+): AiProvider {
+  return createAiProviderForName(config.imageProvider, config);
 }

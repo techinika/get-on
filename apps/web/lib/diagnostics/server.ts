@@ -3,8 +3,10 @@ import {
   transportForMessage,
   type EmailTransport,
 } from "@get-on/email";
+import { modelFor } from "@get-on/ai";
 import { createAiProvider } from "@/lib/ai/provider-factory";
 import { aiConfig, hasAiProviderCredentials } from "@/lib/ai/config";
+import { loadAiModels } from "@/lib/ai/settings";
 import { paymentProviderName } from "@/lib/billing/provider";
 import { isApiWorkerConfigured, resolveApiWorkerOrigin, signedWorkerFetch } from "@/lib/cloudflare/worker-client";
 import { readDomainsConfig } from "@/lib/domains/config";
@@ -606,16 +608,35 @@ async function probeAiSupplier(): Promise<ProbeResult> {
     };
   }
 
-  const probeModelId =
+  let probeModelId =
     config.provider === "bedrock"
       ? config.bedrock.models.quality
       : "@cf/meta/llama-3.1-8b-instruct";
-  const secondaryModelId =
+  let secondaryModelId: string | null =
     config.provider === "bedrock" &&
     config.bedrock.models.fast &&
     config.bedrock.models.fast !== probeModelId
       ? config.bedrock.models.fast
       : null;
+
+  if (config.provider === "bedrock" && isAdminSupabaseConfigured()) {
+    try {
+      const dbModels = await loadAiModels(createAdminClient(), config);
+      const activeWriter = modelFor("writer", { preferQuality: true }, dbModels);
+      const activeGuardOrFast =
+        modelFor("guard", {}, dbModels) ??
+        modelFor("writer", { preferCheap: true }, dbModels);
+      if (activeWriter?.modelId) {
+        probeModelId = activeWriter.modelId;
+      }
+      secondaryModelId =
+        activeGuardOrFast?.modelId && activeGuardOrFast.modelId !== probeModelId
+          ? activeGuardOrFast.modelId
+          : null;
+    } catch {
+      // Fall back to env config slots if DB model lookup fails
+    }
+  }
 
   try {
     const provider = createAiProvider(config);
@@ -627,7 +648,7 @@ async function probeAiSupplier(): Promise<ProbeResult> {
           content: 'Reply with only the single word "OK".',
         },
       ],
-      maxTokens: 16,
+      maxTokens: 128,
       temperature: 0,
       timeoutMs: 15_000,
     });
@@ -637,7 +658,7 @@ async function probeAiSupplier(): Promise<ProbeResult> {
       const fastResult = await provider.generateText({
         modelId: secondaryModelId,
         messages: [{ role: "user", content: 'Reply with only the single word "OK".' }],
-        maxTokens: 16,
+        maxTokens: 128,
         temperature: 0,
         timeoutMs: 15_000,
       });
@@ -649,6 +670,11 @@ async function probeAiSupplier(): Promise<ProbeResult> {
       result.usage?.totalTokens ??
       ((result.usage?.inputTokens ?? 0) + (result.usage?.outputTokens ?? 0));
 
+    const imageNote =
+      config.imageProvider === "workers-ai" && config.provider !== "workers-ai"
+        ? " · Images: Workers AI (@cf/black-forest-labs/flux-1-schnell)"
+        : "";
+
     return {
       probe: "ai",
       label: `AI Supplier (${config.provider})`,
@@ -658,10 +684,11 @@ async function probeAiSupplier(): Promise<ProbeResult> {
         config.provider === "fake"
           ? `Fake provider responded (${latencyMs} ms)`
           : `${result.modelId ?? probeModelId} responded (${latencyMs} ms)`,
-      detail: `Model ${result.modelId ?? probeModelId} succeeded${secondaryNote}${tokens > 0 ? ` · Tokens: ${tokens}` : ""}${config.provider === "bedrock" ? ` · Region: ${config.bedrock.region} · Mode: ${config.bedrock.apiMode}` : ""}.`,
+      detail: `Model ${result.modelId ?? probeModelId} succeeded${secondaryNote}${imageNote}${tokens > 0 ? ` · Tokens: ${tokens}` : ""}${config.provider === "bedrock" ? ` · Region: ${config.bedrock.region} · Mode: ${config.bedrock.apiMode}` : ""}.`,
       checkedAt,
       meta: {
         provider: config.provider,
+        imageProvider: config.imageProvider,
         modelId: result.modelId ?? probeModelId,
         tokens: tokens || 0,
       },
@@ -683,6 +710,9 @@ async function probeAiSupplier(): Promise<ProbeResult> {
       errRec.details && typeof errRec.details.reason === "string"
         ? errRec.details.reason
         : null;
+    const useCaseHint = /use case details/i.test(message)
+      ? "AWS Bedrock fix: Open Amazon Bedrock Console → Model catalog → click an Anthropic Claude model → Open in playground → submit the Anthropic use case details form."
+      : null;
 
     return {
       probe: "ai",
@@ -697,12 +727,14 @@ async function probeAiSupplier(): Promise<ProbeResult> {
         config.provider === "bedrock" ? `Region: ${config.bedrock.region}` : null,
         reason ? `Reason: ${reason}` : null,
         message,
+        useCaseHint,
       ]
         .filter(Boolean)
         .join(" · "),
       checkedAt,
       meta: {
         provider: config.provider,
+        imageProvider: config.imageProvider,
         modelId: probeModelId,
         errorCode: code,
         providerCode,

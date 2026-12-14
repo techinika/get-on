@@ -298,5 +298,66 @@ describe("AI image prompt and generation", () => {
     expect(r2Url).toContain("https://api.get-on.tech/storage/object?key=media%2Fproj-1%2F");
     expect(r2Init.method).toBe("PUT");
   });
+
+  it("routes images through Workers AI FLUX.1 Schnell when AI_PROVIDER=bedrock in eu-north-1", async () => {
+    vi.stubEnv("AI_PROVIDER", "bedrock");
+    vi.stubEnv("BEDROCK_REGION", "eu-north-1");
+    vi.stubEnv("AWS_BEARER_TOKEN_BEDROCK", "test-bedrock-bearer");
+    vi.stubEnv("AI_IMAGES_ENABLED", "");
+    vi.stubEnv("AI_IMAGE_PROVIDER", "");
+    vi.stubEnv("AI_WORKER_URL", "https://api.get-on.tech");
+    vi.stubEnv("WORKER_SHARED_SECRET", "worker-secret");
+
+    mockAdminState.aiModels = [
+      {
+        id: "bedrock-writer-pro",
+        provider: "bedrock",
+        model_id: "eu.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        purposes: ["writer", "brief", "vision"],
+        neurons_per_m_input: 3000,
+        neurons_per_m_output: 15000,
+        neurons_per_image: null,
+        context_tokens: 200000,
+        max_output_tokens: 16384,
+        supports_json: true,
+        supports_vision: true,
+        enabled: true,
+        fallback_id: "bedrock-writer-fast",
+        notes: null,
+        verified_at: null,
+      },
+    ];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/storage/object")) {
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          result: { image: `data:image/png;base64,${SAMPLE_PNG_BASE64}` },
+          mime: "image/png",
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const outcome = await runImageTask({
+      teamId: "team-1",
+      userId: "user-1",
+      projectId: "proj-1",
+      prompt: "Sunlit Nordic pottery studio",
+    });
+
+    expect(outcome.ok).toBe(true);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://api.get-on.tech/ai/images/generate");
+    const parsedBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+    expect(parsedBody.model).toBe("@cf/black-forest-labs/flux-1-schnell");
+  });
 });
 

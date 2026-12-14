@@ -1,4 +1,4 @@
-import { defaultBedrockModelsForRegion } from "@get-on/ai";
+import { defaultBedrockModelsForRegion, isBedrockVisionModel } from "@get-on/ai";
 import type { BedrockApiMode } from "./bedrock";
 
 export type AiProviderName = "fake" | "bedrock" | "workers-ai";
@@ -18,6 +18,7 @@ export type BedrockEnvConfig = {
 
 export type AiConfig = {
   provider: AiProviderName;
+  imageProvider: AiProviderName;
   enabled: boolean;
   imagesEnabled: boolean;
   accountId: string;
@@ -80,26 +81,28 @@ export function aiConfig(): AiConfig {
   const rawApiMode = (process.env.BEDROCK_API_MODE ?? "").trim().toLowerCase();
   const apiMode: BedrockApiMode =
     rawApiMode === "converse" ? "converse" : "converse-stream";
+  const explicitBedrockImageModel = (process.env.BEDROCK_MODEL_IMAGE ?? "").trim();
+
+  const qualityModel =
+    process.env.BEDROCK_MODEL_QUALITY?.trim() || regionalDefaults.quality;
+  const fastModel =
+    process.env.BEDROCK_MODEL_FAST?.trim() || regionalDefaults.fast;
 
   const bedrock: BedrockEnvConfig = {
     region: bedrockRegion,
     bearerToken: bedrockBearerToken,
     apiMode,
     models: {
-      quality:
-        process.env.BEDROCK_MODEL_QUALITY?.trim() || regionalDefaults.quality,
-      fast:
-        process.env.BEDROCK_MODEL_FAST?.trim() || regionalDefaults.fast,
+      quality: qualityModel,
+      fast: fastModel,
       vision:
         process.env.BEDROCK_MODEL_VISION?.trim() ||
-        process.env.BEDROCK_MODEL_QUALITY?.trim() ||
-        regionalDefaults.vision,
+        (isBedrockVisionModel(qualityModel) ? qualityModel : regionalDefaults.vision),
       guard:
         process.env.BEDROCK_MODEL_GUARD?.trim() ||
-        process.env.BEDROCK_MODEL_FAST?.trim() ||
+        fastModel ||
         regionalDefaults.guard,
-      image:
-        process.env.BEDROCK_MODEL_IMAGE?.trim() || regionalDefaults.image,
+      image: explicitBedrockImageModel || regionalDefaults.image,
     },
   };
 
@@ -111,8 +114,33 @@ export function aiConfig(): AiConfig {
         ? "workers-ai"
         : "bedrock";
 
+  const hasWorkersCreds = Boolean(
+    (workerUrl && workerSecret) || (accountId.trim() && apiToken.trim()),
+  );
+  const explicitImageProvider = (process.env.AI_IMAGE_PROVIDER ?? "")
+    .trim()
+    .toLowerCase();
+  const imageProvider: AiProviderName =
+    explicitImageProvider === "fake"
+      ? "fake"
+      : explicitImageProvider === "workers-ai" ||
+          explicitImageProvider === "workers"
+        ? "workers-ai"
+        : explicitImageProvider === "bedrock"
+          ? "bedrock"
+          : provider === "fake"
+            ? "fake"
+            : provider === "workers-ai"
+              ? "workers-ai"
+              : !explicitBedrockImageModel &&
+                  (hasWorkersCreds ||
+                    bedrockRegion.toLowerCase() === "eu-north-1")
+                ? "workers-ai"
+                : "bedrock";
+
   return {
     provider,
+    imageProvider,
     enabled: process.env.AI_ENABLED !== "false",
     imagesEnabled: process.env.AI_IMAGES_ENABLED !== "false",
     accountId,
@@ -127,13 +155,27 @@ export function aiConfig(): AiConfig {
   };
 }
 
+export function hasWorkersAiCredentials(config: AiConfig = aiConfig()): boolean {
+  return Boolean(
+    (config.workerUrl?.trim() && config.workerSecret?.trim()) ||
+      (config.accountId.trim() && config.apiToken.trim()),
+  );
+}
+
 export function hasAiProviderCredentials(config: AiConfig = aiConfig()): boolean {
   if (config.provider === "fake") return true;
   if (config.provider === "bedrock") {
     return Boolean(config.bedrock.bearerToken.trim());
   }
-  return Boolean(
-    (config.workerUrl?.trim() && config.workerSecret?.trim()) ||
-      (config.accountId.trim() && config.apiToken.trim()),
-  );
+  return hasWorkersAiCredentials(config);
+}
+
+export function hasImageProviderCredentials(
+  config: AiConfig = aiConfig(),
+): boolean {
+  if (config.imageProvider === "fake") return true;
+  if (config.imageProvider === "bedrock") {
+    return Boolean(config.bedrock.bearerToken.trim());
+  }
+  return hasWorkersAiCredentials(config);
 }
