@@ -774,6 +774,7 @@ export function DiagnosticsClient({ initialReport, defaultTestEmail }: Props) {
                       <th className="px-4 py-3 font-semibold">Task</th>
                       <th className="px-4 py-3 font-semibold">Status</th>
                       <th className="px-4 py-3 font-semibold">Error code</th>
+                      <th className="px-4 py-3 font-semibold">Detail</th>
                       <th className="px-4 py-3 font-semibold">Models</th>
                       <th className="px-4 py-3 font-semibold">Latency</th>
                       <th className="px-4 py-3 font-semibold">Time</th>
@@ -790,6 +791,9 @@ export function DiagnosticsClient({ initialReport, defaultTestEmail }: Props) {
                         </td>
                         <td className="px-4 py-3 font-mono text-xs text-danger-text">
                           {row.errorCode ?? "—"}
+                        </td>
+                        <td className="max-w-md px-4 py-3 text-xs text-danger-text">
+                          {row.detail ?? "—"}
                         </td>
                         <td className="px-4 py-3 font-mono text-xs text-text-muted">
                           {row.modelIds.length > 0 ? row.modelIds.join(", ") : "—"}

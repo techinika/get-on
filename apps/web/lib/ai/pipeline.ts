@@ -112,6 +112,33 @@ export function failure(error: unknown, requestId?: string): RunTextTaskFailure 
   };
 }
 
+function sanitizeErrorText(raw: string): string {
+  return raw
+    .replace(/Bearer\s+[A-Za-z0-9._+/=-]+/gi, "Bearer [redacted]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 280);
+}
+
+function buildErrorFlags(error: AiError): Record<string, string | number> {
+  const out: Record<string, string | number> = {};
+  if (typeof error.details.reason === "string" && error.details.reason) {
+    out.errorReason = error.details.reason;
+  }
+  if (error.providerCode) {
+    out.providerCode = sanitizeErrorText(error.providerCode);
+  }
+  if (typeof error.status === "number" && error.status > 0) {
+    out.errorStatus = error.status;
+  }
+  const causeMsg = error.cause instanceof Error ? error.cause.message : undefined;
+  const msg = error.message && error.message !== error.code ? error.message : causeMsg;
+  if (msg) {
+    out.errorMessage = sanitizeErrorText(msg);
+  }
+  return out;
+}
+
 function logTaskFailure(
   taskId: AiTaskId,
   requestId: string | undefined,
@@ -126,6 +153,7 @@ function logTaskFailure(
     code: ai.code,
     status: ai.status,
     providerCode: ai.providerCode,
+    message: ai.message !== ai.code ? sanitizeErrorText(ai.message) : undefined,
     reason:
       typeof ai.details.reason === "string" ? ai.details.reason : undefined,
   });
@@ -415,6 +443,7 @@ async function runTextTaskWithConfig(
   const config = aiConfig();
   const admin = createAdminClient();
   let requestId: string | undefined;
+  let requestCreatedAt: number | undefined;
   let task: TaskConfig | null = rawTask;
 
   try {
@@ -535,7 +564,10 @@ async function runTextTaskWithConfig(
       (!tunedParams.requirement.needsVision || fallbackCandidate.supportsVision)
         ? fallbackCandidate
         : null;
-    const guard = modelFor("guard", {}, models);
+    const guard =
+      modelFor("guard", {}, models) ??
+      modelFor("writer", { preferCheap: true }, models) ??
+      model;
 
     const maxOutputTokens = Math.min(
       tunedParams.maxOutputTokens,
@@ -634,6 +666,7 @@ async function runTextTaskWithConfig(
       throw mapDbError(createError);
     }
     requestId = String(created.id);
+    requestCreatedAt = Date.now();
 
     const hasInjection =
       hasInjectionAttempt(input.userInput) ||
@@ -894,6 +927,7 @@ async function runTextTaskWithConfig(
       await updateRequest(admin, requestId, {
         status: mapped.code === "AI_REFUSED" ? "refused" : "failed",
         error_code: mapped.code,
+        flags: buildErrorFlags(mapped),
         ...(activeModel.id !== model.id ? { model_ids: [model.id, activeModel.id] } : {}),
         ...(moderationOnlyUsage ? { usage: moderationOnlyUsage } : {}),
         latency_ms: Date.now() - startedAt,
@@ -1094,6 +1128,10 @@ async function runTextTaskWithConfig(
       await updateRequest(admin, requestId, {
         status: mapped.code === "AI_REFUSED" ? "refused" : "failed",
         error_code: mapped.code,
+        flags: buildErrorFlags(mapped),
+        ...(typeof requestCreatedAt === "number"
+          ? { latency_ms: Math.max(0, Date.now() - requestCreatedAt) }
+          : {}),
         finished_at: new Date().toISOString(),
       });
     }

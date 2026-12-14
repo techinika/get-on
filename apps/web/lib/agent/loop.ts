@@ -478,7 +478,10 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
   const fallbackModel = model.fallbackId
     ? models.find((candidate) => candidate.id === model.fallbackId && candidate.enabled) ?? null
     : null;
-  const guard = modelFor("guard", {}, models);
+  const guard =
+    modelFor("guard", {}, models) ??
+    modelFor("writer", { preferCheap: true }, models) ??
+    model;
 
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
 
@@ -666,16 +669,26 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
             metadata,
           );
         } catch (modError) {
-          const code = isAiError(modError) ? modError.code : "AI_PROVIDER_ERROR";
+          const mappedMod = isAiError(modError)
+            ? modError
+            : new AiError("AI_PROVIDER_ERROR", { cause: modError });
+          const errorDetail = agentErrorFlags(mappedMod, guard?.modelId);
+          console.error("[agent] moderation failed", {
+            requestId,
+            code: mappedMod.code,
+            ...errorDetail,
+          });
           await admin
             .from("ai_requests")
             .update({
               status: "failed",
-              error_code: code,
+              error_code: mappedMod.code,
+              flags: errorDetail,
+              latency_ms: Date.now() - stepStartedAt,
               finished_at: new Date().toISOString(),
             })
             .eq("id", requestId);
-          await releaseAllPending(code);
+          await releaseAllPending(mappedMod.code);
           throw modError;
         }
         moderationInputUsage = moderation.usage ?? {
@@ -727,11 +740,24 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
       });
       if (reserveError) {
         const mapped = mapReserveDbError(reserveError);
+        const errorDetail = {
+          errorReason: "ai_reserve_failed",
+          errorMessage: sanitizeDiagnosticText(
+            String((reserveError as { message?: string }).message ?? "Credit reservation failed"),
+          ),
+        };
+        console.error("[agent] ai_reserve failed", {
+          requestId,
+          code: mapped.code,
+          ...errorDetail,
+        });
         await admin
           .from("ai_requests")
           .update({
             status: "failed",
             error_code: mapped.code,
+            flags: errorDetail,
+            latency_ms: Date.now() - stepStartedAt,
             finished_at: new Date().toISOString(),
           })
           .eq("id", requestId);
@@ -881,6 +907,13 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
         }
       } catch (error) {
         const mapped = isAiError(error) ? error : new AiError("AI_PROVIDER_ERROR", { cause: error });
+        const errorDetail = agentErrorFlags(mapped, activeModel.modelId);
+        console.error("[agent] model execution failed", {
+          requestId,
+          code: mapped.code,
+          model: activeModel.id,
+          ...errorDetail,
+        });
         const failedUsage = buildRequestUsage({
           model: activeModel,
           moderationInputUsage,
@@ -896,6 +929,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
             error_code: mapped.code,
             model_ids: activeModel.id !== model.id ? [activeModel.id] : [model.id],
             usage: failedUsage,
+            flags: errorDetail,
             latency_ms: Date.now() - stepStartedAt,
             finished_at: new Date().toISOString(),
           })
@@ -1125,4 +1159,36 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
     };
   }
 }
+function sanitizeDiagnosticText(raw: string): string {
+  return raw
+    .replace(/Bearer\s+[A-Za-z0-9._+/=-]+/gi, "Bearer [redacted]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 280);
+}
 
+function agentErrorFlags(
+  error: AiError,
+  targetModelId?: string,
+): Record<string, string | number> {
+  const details: Record<string, string | number> = {};
+  if (typeof error.details.reason === "string" && error.details.reason) {
+    details.errorReason = error.details.reason;
+  }
+  if (error.providerCode) {
+    details.providerCode = sanitizeDiagnosticText(error.providerCode);
+  }
+  if (typeof error.status === "number" && error.status > 0) {
+    details.errorStatus = error.status;
+  }
+  if (targetModelId) {
+    details.targetModelId = targetModelId;
+  }
+  const causeMsg =
+    error.cause instanceof Error ? error.cause.message : undefined;
+  const msg = error.message && error.message !== error.code ? error.message : causeMsg;
+  if (msg) {
+    details.errorMessage = sanitizeDiagnosticText(msg);
+  }
+  return details;
+}

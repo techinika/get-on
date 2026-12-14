@@ -35,6 +35,7 @@ export type RecentAiError = {
   task: string;
   status: string;
   errorCode: string | null;
+  detail: string | null;
   modelIds: string[];
   latencyMs: number | null;
   createdAt: string;
@@ -95,6 +96,28 @@ function asNumberOrNull(value: unknown): number | null {
   if (value === null || value === undefined || value === "") return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? Math.round(parsed) : null;
+}
+
+function extractAiErrorDetail(flags: unknown): string | null {
+  if (!flags || typeof flags !== "object") return null;
+  const rec = flags as Record<string, unknown>;
+  const parts: string[] = [];
+  if (typeof rec.providerCode === "string" && rec.providerCode.trim()) {
+    parts.push(rec.providerCode.trim());
+  }
+  if (typeof rec.errorStatus === "number" && rec.errorStatus > 0) {
+    parts.push(`HTTP ${rec.errorStatus}`);
+  }
+  if (typeof rec.errorReason === "string" && rec.errorReason.trim()) {
+    parts.push(rec.errorReason.trim());
+  }
+  if (typeof rec.errorMessage === "string" && rec.errorMessage.trim()) {
+    parts.push(rec.errorMessage.trim());
+  }
+  if (typeof rec.targetModelId === "string" && rec.targetModelId.trim()) {
+    parts.push(`(${rec.targetModelId.trim()})`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 async function loadDbDiagnostics(): Promise<{
@@ -170,7 +193,7 @@ async function loadDbDiagnostics(): Promise<{
         .eq("enabled", true),
       admin
         .from("ai_requests")
-        .select("id, task, status, error_code, model_ids, latency_ms, created_at")
+        .select("id, task, status, error_code, model_ids, latency_ms, flags, created_at")
         .in("status", ["failed", "refused", "error"])
         .order("created_at", { ascending: false })
         .limit(20),
@@ -222,6 +245,7 @@ async function loadDbDiagnostics(): Promise<{
       task: String(row.task ?? "unknown"),
       status: String(row.status ?? "failed"),
       errorCode: typeof row.error_code === "string" && row.error_code ? row.error_code : null,
+      detail: extractAiErrorDetail(row.flags),
       modelIds: Array.isArray(row.model_ids) ? row.model_ids.map(String) : [],
       latencyMs: asNumberOrNull(row.latency_ms),
       createdAt: String(row.created_at ?? ""),
@@ -584,8 +608,14 @@ async function probeAiSupplier(): Promise<ProbeResult> {
 
   const probeModelId =
     config.provider === "bedrock"
-      ? config.bedrock.models.fast
+      ? config.bedrock.models.quality
       : "@cf/meta/llama-3.1-8b-instruct";
+  const secondaryModelId =
+    config.provider === "bedrock" &&
+    config.bedrock.models.fast &&
+    config.bedrock.models.fast !== probeModelId
+      ? config.bedrock.models.fast
+      : null;
 
   try {
     const provider = createAiProvider(config);
@@ -601,6 +631,19 @@ async function probeAiSupplier(): Promise<ProbeResult> {
       temperature: 0,
       timeoutMs: 15_000,
     });
+
+    let secondaryNote = "";
+    if (secondaryModelId) {
+      const fastResult = await provider.generateText({
+        modelId: secondaryModelId,
+        messages: [{ role: "user", content: 'Reply with only the single word "OK".' }],
+        maxTokens: 16,
+        temperature: 0,
+        timeoutMs: 15_000,
+      });
+      secondaryNote = ` · Fast/guard (${fastResult.modelId ?? secondaryModelId}) OK`;
+    }
+
     const latencyMs = Date.now() - startedAt;
     const tokens =
       result.usage?.totalTokens ??
@@ -615,7 +658,7 @@ async function probeAiSupplier(): Promise<ProbeResult> {
         config.provider === "fake"
           ? `Fake provider responded (${latencyMs} ms)`
           : `${result.modelId ?? probeModelId} responded (${latencyMs} ms)`,
-      detail: `Model ${result.modelId ?? probeModelId} succeeded${tokens > 0 ? ` · Tokens: ${tokens}` : ""}${config.provider === "bedrock" ? ` · Region: ${config.bedrock.region} · Mode: ${config.bedrock.apiMode}` : ""}.`,
+      detail: `Model ${result.modelId ?? probeModelId} succeeded${secondaryNote}${tokens > 0 ? ` · Tokens: ${tokens}` : ""}${config.provider === "bedrock" ? ` · Region: ${config.bedrock.region} · Mode: ${config.bedrock.apiMode}` : ""}.`,
       checkedAt,
       meta: {
         provider: config.provider,
@@ -626,23 +669,44 @@ async function probeAiSupplier(): Promise<ProbeResult> {
   } catch (error) {
     const latencyMs = Date.now() - startedAt;
     const message = error instanceof Error ? error.message : "AI probe failed";
-    const errRec = error as { code?: unknown; providerCode?: unknown; status?: unknown };
+    const errRec = error as {
+      code?: unknown;
+      providerCode?: unknown;
+      status?: unknown;
+      details?: Record<string, unknown>;
+    };
     const code = typeof errRec.code === "string" ? errRec.code : null;
     const providerCode =
       typeof errRec.providerCode === "string" ? errRec.providerCode : null;
+    const httpStatus = typeof errRec.status === "number" ? errRec.status : null;
+    const reason =
+      errRec.details && typeof errRec.details.reason === "string"
+        ? errRec.details.reason
+        : null;
 
     return {
       probe: "ai",
       label: `AI Supplier (${config.provider})`,
       status: "error",
       latencyMs,
-      summary: code ? `${code}${providerCode ? ` (${providerCode})` : ""}` : "Inference error",
-      detail: message,
+      summary: code
+        ? `${code}${providerCode ? ` (${providerCode})` : httpStatus ? ` (HTTP ${httpStatus})` : ""}`
+        : "Inference error",
+      detail: [
+        `Model: ${probeModelId}`,
+        config.provider === "bedrock" ? `Region: ${config.bedrock.region}` : null,
+        reason ? `Reason: ${reason}` : null,
+        message,
+      ]
+        .filter(Boolean)
+        .join(" · "),
       checkedAt,
       meta: {
         provider: config.provider,
         modelId: probeModelId,
         errorCode: code,
+        providerCode,
+        httpStatus,
       },
     };
   }

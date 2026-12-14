@@ -147,13 +147,30 @@ export async function loadAiModels(
   const rows = (data ?? []).map((row) => toModel(row as Record<string, unknown>));
 
   if (config.provider === "bedrock") {
-    const bedrockRows = rows.filter((model) => model.provider === "bedrock");
-    return bedrockRows.length > 0
-      ? bedrockRows.map((model) => ({
-          ...model,
-          modelId: adaptBedrockModelIdForRegion(model.modelId, config.bedrock.region),
-        }))
-      : bedrockModelSeeds(config.bedrock.models, config.bedrock.region);
+    const regionalSeeds = bedrockModelSeeds(config.bedrock.models, config.bedrock.region);
+    const bedrockRows = rows
+      .filter((model) => model.provider === "bedrock")
+      .map((model) => ({
+        ...model,
+        modelId: adaptBedrockModelIdForRegion(model.modelId, config.bedrock.region),
+      }));
+    if (bedrockRows.length === 0) return regionalSeeds;
+
+    const coveredPurposes = new Set(bedrockRows.flatMap((model) => model.purposes));
+    const merged = [...bedrockRows];
+    for (const seed of regionalSeeds) {
+      if (merged.some((existing) => existing.id === seed.id)) continue;
+      if (
+        seed.id === "bedrock-writer-fast" ||
+        seed.purposes.some((purpose) => !coveredPurposes.has(purpose))
+      ) {
+        merged.push(seed);
+        for (const purpose of seed.purposes) {
+          coveredPurposes.add(purpose);
+        }
+      }
+    }
+    return merged;
   }
 
   const workersRows = rows.filter((model) => model.provider !== "bedrock");

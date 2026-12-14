@@ -560,6 +560,12 @@ export function collectConfigDiagnostics(options?: {
         "amazon.nova-canvas-v1:0 is not natively hosted in eu-north-1 (and does not take an eu. prefix). Set AI_IMAGES_ENABLED=false or switch BEDROCK_REGION if you need image generation.";
     }
 
+    const providerBreakdown = db?.aiModelsByProvider
+      ? Object.entries(db.aiModelsByProvider)
+          .map(([k, v]) => `${k}: ${v}`)
+          .join(", ")
+      : "";
+
     checks.push({
       id: "ai_models_routing",
       category: "ai",
@@ -578,7 +584,7 @@ export function collectConfigDiagnostics(options?: {
       missingVars: [],
       details: [
         `Region prefix: ${expectedPrefix}.`,
-        `Quality: ${qualityModel} · Fast: ${fastModel} · Vision: ${visionModel} · Guard: ${guardModel} · Image: ${imageModel}${!aiImagesEnabledEnv ? " (Images disabled via AI_IMAGES_ENABLED=false)" : ""}${activeDbModels !== null ? ` · DB enabled models: ${activeDbModels}` : ""}.`,
+        `Quality: ${qualityModel} · Fast: ${fastModel} · Vision: ${visionModel} · Guard: ${guardModel} · Image: ${imageModel}${!aiImagesEnabledEnv ? " (Images disabled via AI_IMAGES_ENABLED=false)" : ""}${activeDbModels !== null ? ` · DB enabled models: ${activeDbModels}${providerBreakdown ? ` (${providerBreakdown})` : ""}` : ""}.`,
         mismatchDetails.length > 0
           ? `Region/prefix mismatch: ${mismatchDetails.join("; ")}.`
           : "",

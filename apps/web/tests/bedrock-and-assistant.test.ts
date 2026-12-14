@@ -218,6 +218,13 @@ describe("Amazon Bedrock AI integration", () => {
     expect(loaded.find((m) => m.id === "bedrock-image-canvas")?.modelId).toBe(
       "amazon.nova-canvas-v1:0",
     );
+    // Missing guard/fast slots should also be filled from regional Bedrock seeds
+    expect(modelFor("guard", {}, loaded)?.modelId).toBe(
+      "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
+    );
+    expect(modelFor("writer", { preferCheap: true }, loaded)?.modelId).toBe(
+      "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
+    );
   });
 
   it("decodes chunked ConverseStream binary eventstream responses for text, structured tool output, and tool chat", async () => {
