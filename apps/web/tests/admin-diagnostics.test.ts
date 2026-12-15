@@ -222,8 +222,8 @@ describe("collectConfigDiagnostics", () => {
     });
     const euCheck = euHybrid.checks.find((c) => c.id === "ai_models_routing");
     expect(euCheck?.status).toBe("ready");
-    expect(euCheck?.details).toContain("eu.anthropic.claude-sonnet-4-5-20250929-v1:0");
-    expect(euCheck?.details).toContain("eu.anthropic.claude-haiku-4-5-20251001-v1:0");
+    expect(euCheck?.details).toContain("global.moonshotai.kimi-k3.1");
+    expect(euCheck?.details).toContain("openai.gpt-oss-20b-1:0");
     expect(euCheck?.details).toContain("@cf/black-forest-labs/flux-1-schnell (Workers AI)");
   });
 

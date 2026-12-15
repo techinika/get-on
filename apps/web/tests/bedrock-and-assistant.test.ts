@@ -130,22 +130,29 @@ describe("Amazon Bedrock AI integration", () => {
     expect(bedrockRegionPrefix("us-east-1")).toBe("us");
 
     expect(defaultBedrockModelsForRegion("eu-north-1")).toEqual({
-      quality: "eu.anthropic.claude-sonnet-4-5-20250929-v1:0",
-      fast: "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
-      vision: "eu.anthropic.claude-sonnet-4-5-20250929-v1:0",
-      guard: "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
+      quality: "global.moonshotai.kimi-k3.1",
+      fast: "openai.gpt-oss-20b-1:0",
+      vision: "eu.amazon.nova-pro-v1:0",
+      guard: "openai.gpt-oss-20b-1:0",
       image: "amazon.nova-canvas-v1:0",
     });
 
     expect(
-      adaptBedrockModelIdForRegion("us.anthropic.claude-sonnet-4-5-20250929-v1:0", "eu-north-1"),
-    ).toBe("eu.anthropic.claude-sonnet-4-5-20250929-v1:0");
+      adaptBedrockModelIdForRegion("us.amazon.nova-pro-v1:0", "eu-north-1"),
+    ).toBe("eu.amazon.nova-pro-v1:0");
     expect(
-      adaptBedrockModelIdForRegion("anthropic.claude-haiku-4-5-20251001-v1:0", "eu-north-1"),
-    ).toBe("eu.anthropic.claude-haiku-4-5-20251001-v1:0");
+      adaptBedrockModelIdForRegion("amazon.nova-lite-v1:0", "eu-north-1"),
+    ).toBe("eu.amazon.nova-lite-v1:0");
     expect(
-      adaptBedrockModelIdForRegion("global.anthropic.claude-sonnet-4-5-20250929-v1:0", "eu-north-1"),
-    ).toBe("global.anthropic.claude-sonnet-4-5-20250929-v1:0");
+      adaptBedrockModelIdForRegion("mistral.pixtral-large-2502-v1:0", "eu-north-1"),
+    ).toBe("eu.mistral.pixtral-large-2502-v1:0");
+    expect(
+      adaptBedrockModelIdForRegion("moonshotai.kimi-k3.1", "eu-north-1"),
+    ).toBe("global.moonshotai.kimi-k3.1");
+    expect(
+      adaptBedrockModelIdForRegion("moonshotai.kimi-k2.5", "eu-north-1"),
+    ).toBe("moonshotai.kimi-k2.5");
+    expect(adaptBedrockModelIdForRegion("zai.glm-5", "eu-north-1")).toBe("zai.glm-5");
     expect(adaptBedrockModelIdForRegion("amazon.nova-canvas-v1:0", "eu-north-1")).toBe(
       "amazon.nova-canvas-v1:0",
     );
@@ -163,8 +170,9 @@ describe("Amazon Bedrock AI integration", () => {
     const cfg = aiConfig();
     expect(cfg.bedrock.region).toBe("eu-north-1");
     expect(cfg.imageProvider).toBe("workers-ai");
-    expect(cfg.bedrock.models.quality).toBe("eu.anthropic.claude-sonnet-4-5-20250929-v1:0");
-    expect(cfg.bedrock.models.fast).toBe("eu.anthropic.claude-haiku-4-5-20251001-v1:0");
+    expect(cfg.bedrock.models.quality).toBe("global.moonshotai.kimi-k3.1");
+    expect(cfg.bedrock.models.fast).toBe("openai.gpt-oss-20b-1:0");
+    expect(cfg.bedrock.models.vision).toBe("global.moonshotai.kimi-k3.1");
     expect(cfg.bedrock.models.image).toBe("amazon.nova-canvas-v1:0");
 
     // Verify loadAiModels normalizes existing US-prefixed DB rows for eu-north-1
@@ -176,19 +184,19 @@ describe("Amazon Bedrock AI integration", () => {
             order: async () => ({
               data: [
                 {
-                  id: "bedrock-writer-pro",
+                  id: "bedrock-nova-pro",
                   provider: "bedrock",
-                  model_id: "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                  model_id: "us.amazon.nova-pro-v1:0",
                   purposes: ["writer", "brief", "vision"],
-                  neurons_per_m_input: 3000,
-                  neurons_per_m_output: 15000,
+                  neurons_per_m_input: 800,
+                  neurons_per_m_output: 3200,
                   neurons_per_image: null,
-                  context_tokens: 200000,
-                  max_output_tokens: 16384,
+                  context_tokens: 300000,
+                  max_output_tokens: 10000,
                   supports_json: true,
                   supports_vision: true,
                   enabled: true,
-                  fallback_id: "bedrock-writer-fast",
+                  fallback_id: "bedrock-gpt-oss-20b",
                   notes: null,
                   verified_at: null,
                 },
@@ -217,18 +225,16 @@ describe("Amazon Bedrock AI integration", () => {
     } as unknown as Parameters<typeof loadAiModels>[0];
 
     const loaded = await loadAiModels(fakeAdmin, cfg);
-    expect(loaded.find((m) => m.id === "bedrock-writer-pro")?.modelId).toBe(
-      "eu.anthropic.claude-sonnet-4-5-20250929-v1:0",
+    expect(loaded.find((m) => m.id === "bedrock-nova-pro")?.modelId).toBe(
+      "eu.amazon.nova-pro-v1:0",
     );
     expect(modelFor("image", {}, loaded)?.modelId).toBe(
       "@cf/black-forest-labs/flux-1-schnell",
     );
-    // Missing guard/fast slots should also be filled from regional Bedrock seeds
-    expect(modelFor("guard", {}, loaded)?.modelId).toBe(
-      "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
-    );
+    // Missing guard/fast slots should also be filled from approved regional Bedrock seeds
+    expect(modelFor("guard", {}, loaded)?.modelId).toBe("openai.gpt-oss-20b-1:0");
     expect(modelFor("writer", { preferCheap: true }, loaded)?.modelId).toBe(
-      "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
+      "openai.gpt-oss-20b-1:0",
     );
 
     vi.stubEnv("AI_IMAGE_PROVIDER", "bedrock");
@@ -541,7 +547,7 @@ describe("Expanded assistant input limits (> 2000 chars)", () => {
     expect(gptCfg.bedrock.models.quality).toBe("openai.gpt-oss-120b-1:0");
     expect(gptCfg.bedrock.models.fast).toBe("openai.gpt-oss-20b-1:0");
     expect(gptCfg.bedrock.models.guard).toBe("openai.gpt-oss-20b-1:0");
-    expect(gptCfg.bedrock.models.vision).toBe("eu.anthropic.claude-sonnet-4-5-20250929-v1:0");
+    expect(gptCfg.bedrock.models.vision).toBe("eu.amazon.nova-pro-v1:0");
 
     const gptSeeds = bedrockModelSeeds(
       {
@@ -640,41 +646,58 @@ describe("Expanded assistant input limits (> 2000 chars)", () => {
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
-  it("registers all 28 suitable Bedrock catalog options with immediate non-Anthropic defaults in eu-north-1", async () => {
+  it("exposes only the 18 confirmed usable Bedrock models in eu-north-1", async () => {
     const euCatalog = bedrockCatalogSeeds("eu-north-1");
-    expect(euCatalog).toHaveLength(28);
-    expect(euCatalog.some((m) => /nova.*sonic|pegasus/i.test(m.modelId))).toBe(false);
+    expect(euCatalog).toHaveLength(18);
+    expect(euCatalog.map((m) => m.modelId)).toEqual([
+      "global.moonshotai.kimi-k3.1",
+      "openai.gpt-oss-20b-1:0",
+      "openai.gpt-oss-120b-1:0",
+      "zai.glm-5",
+      "zai.glm-4.7",
+      "zai.glm-4.7-flash",
+      "qwen.qwen3-coder-480b-a35b-v1:0",
+      "qwen.qwen3-235b-a22b-2507-v1:0",
+      "qwen.qwen3-coder-30b-a3b-v1:0",
+      "qwen.qwen3-32b-v1:0",
+      "moonshotai.kimi-k2.5",
+      "eu.mistral.pixtral-large-2502-v1:0",
+      "mistral.devstral-2-123b",
+      "deepseek.v3.2",
+      "deepseek.v3-v1:0",
+      "eu.amazon.nova-pro-v1:0",
+      "eu.amazon.nova-lite-v1:0",
+      "eu.amazon.nova-micro-v1:0",
+    ]);
+
+    expect(
+      euCatalog.some((m) =>
+        /anthropic|grok|gpt-6|gpt-5|glm-5\.3|glm-5\.4|ergo|nova.*sonic|pegasus/i.test(
+          m.modelId,
+        ),
+      ),
+    ).toBe(false);
 
     const enabledByDefault = euCatalog.filter((m) => m.enabled).map((m) => m.id).sort();
-    expect(enabledByDefault).toEqual(["bedrock-glm-5-4", "bedrock-gpt-6-luna"]);
+    expect(enabledByDefault).toEqual(["bedrock-gpt-oss-20b", "bedrock-kimi-k3-1"]);
 
-    expect(adaptBedrockModelIdForRegion("zai.glm-5.4", "eu-north-1")).toBe("global.zai.glm-5.4");
-    expect(adaptBedrockModelIdForRegion("openai.gpt-6.2-sol", "eu-north-1")).toBe("global.openai.gpt-6.2-sol");
-    expect(adaptBedrockModelIdForRegion("moonshotai.kimi-k3.1", "eu-north-1")).toBe("global.moonshotai.kimi-k3.1");
-    expect(adaptBedrockModelIdForRegion("xai.grok-4.7", "eu-north-1")).toBe("global.xai.grok-4.7");
-    expect(adaptBedrockModelIdForRegion("amazon.ergo-1.0", "eu-north-1")).toBe("global.amazon.ergo-1.0");
-    expect(adaptBedrockModelIdForRegion("anthropic.claude-sonnet-5-5", "eu-north-1")).toBe(
-      "eu.anthropic.claude-sonnet-5-5",
-    );
-    expect(adaptBedrockModelIdForRegion("anthropic.claude-fable-5-2", "eu-north-1")).toBe(
-      "eu.anthropic.claude-fable-5-2",
-    );
+    // Vision support check across multimodal vs text-only models
+    expect(isBedrockVisionModel("global.moonshotai.kimi-k3.1")).toBe(true);
+    expect(isBedrockVisionModel("moonshotai.kimi-k2.5")).toBe(true);
+    expect(isBedrockVisionModel("eu.mistral.pixtral-large-2502-v1:0")).toBe(true);
+    expect(isBedrockVisionModel("eu.amazon.nova-pro-v1:0")).toBe(true);
+    expect(isBedrockVisionModel("eu.amazon.nova-lite-v1:0")).toBe(true);
 
-    expect(isBedrockVisionModel("global.zai.glm-5.4")).toBe(true);
-    expect(isBedrockVisionModel("global.zai.glm-5.3")).toBe(false);
-    expect(isBedrockVisionModel("global.amazon.ergo-1.0")).toBe(false);
+    expect(isBedrockVisionModel("openai.gpt-oss-120b-1:0")).toBe(false);
+    expect(isBedrockVisionModel("openai.gpt-oss-20b-1:0")).toBe(false);
+    expect(isBedrockVisionModel("zai.glm-5")).toBe(false);
+    expect(isBedrockVisionModel("zai.glm-4.7")).toBe(false);
+    expect(isBedrockVisionModel("zai.glm-4.7-flash")).toBe(false);
+    expect(isBedrockVisionModel("qwen.qwen3-coder-480b-a35b-v1:0")).toBe(false);
+    expect(isBedrockVisionModel("mistral.devstral-2-123b")).toBe(false);
+    expect(isBedrockVisionModel("deepseek.v3.2")).toBe(false);
+    expect(isBedrockVisionModel("eu.amazon.nova-micro-v1:0")).toBe(false);
 
-    // Even when legacy Anthropic defaults are also enabled, quality uses GLM 5.4 and guard/cheap uses GPT-6 Luna
-    const legacyPlusCatalog = [...bedrockModelSeeds(undefined, "eu-north-1"), ...euCatalog];
-    expect(modelFor("writer", { preferQuality: true }, legacyPlusCatalog)?.modelId).toBe(
-      "global.zai.glm-5.4",
-    );
-    expect(modelFor("guard", {}, legacyPlusCatalog)?.modelId).toBe("global.openai.gpt-6-luna");
-    expect(modelFor("writer", { preferCheap: true }, legacyPlusCatalog)?.modelId).toBe(
-      "global.openai.gpt-6-luna",
-    );
-
-    // When DB already covers writer, brief, vision, and guard via non-Anthropic rows, disabled legacy Anthropic fast model is not injected
     vi.stubEnv("AI_PROVIDER", "bedrock");
     vi.stubEnv("BEDROCK_REGION", "eu-north-1");
     vi.stubEnv("AI_IMAGE_PROVIDER", "workers-ai");
@@ -711,9 +734,15 @@ describe("Expanded assistant input limits (> 2000 chars)", () => {
 
     const loaded = await loadAiModels(fakeAdmin, cfg);
     expect(loaded.some((m) => m.id === "bedrock-writer-fast")).toBe(false);
-    expect(modelFor("guard", {}, loaded)?.modelId).toBe("global.openai.gpt-6-luna");
+    expect(modelFor("guard", {}, loaded)?.modelId).toBe("openai.gpt-oss-20b-1:0");
+    expect(modelFor("writer", { preferCheap: true }, loaded)?.modelId).toBe(
+      "openai.gpt-oss-20b-1:0",
+    );
     expect(modelFor("writer", { preferQuality: true }, loaded)?.modelId).toBe(
-      "global.zai.glm-5.4",
+      "global.moonshotai.kimi-k3.1",
+    );
+    expect(modelFor("vision", { needsVision: true }, loaded)?.modelId).toBe(
+      "global.moonshotai.kimi-k3.1",
     );
   });
 });

@@ -18,6 +18,7 @@ import {
 
 type Admin = ReturnType<typeof createAdminClient>;
 
+const BEDROCK_CATALOG_REVISION = "v2-18-models";
 const catalogSyncByRegion = new Map<string, Promise<void>>();
 
 export async function ensureBedrockCatalogSynced(
@@ -27,7 +28,8 @@ export async function ensureBedrockCatalogSynced(
     return;
   }
   const normalizedRegion = region.trim().toLowerCase() || "us-east-1";
-  const existing = catalogSyncByRegion.get(normalizedRegion);
+  const cacheKey = `${normalizedRegion}:${BEDROCK_CATALOG_REVISION}`;
+  const existing = catalogSyncByRegion.get(cacheKey);
   if (existing) {
     return existing;
   }
@@ -35,7 +37,9 @@ export async function ensureBedrockCatalogSynced(
   const syncPromise = (async () => {
     try {
       const admin = createAdminClient();
-      const rows = bedrockCatalogSeeds(normalizedRegion).map((model) => ({
+      const catalog = bedrockCatalogSeeds(normalizedRegion);
+      const approvedIds = new Set(catalog.map((model) => model.id));
+      const rows = catalog.map((model) => ({
         id: model.id,
         provider: model.provider,
         model_id: model.modelId,
@@ -51,19 +55,64 @@ export async function ensureBedrockCatalogSynced(
         fallback_id: model.fallbackId,
         notes: model.notes,
       }));
-      const { error } = await admin
+      const { error: upsertError } = await admin
         .from("ai_models")
         .upsert(rows, { onConflict: "id", ignoreDuplicates: true });
-      if (error) {
-        throw error;
+      if (upsertError) {
+        throw upsertError;
+      }
+
+      const { data: existingBedrock, error: listError } = await admin
+        .from("ai_models")
+        .select("id, fallback_id")
+        .eq("provider", "bedrock");
+      if (listError) {
+        throw listError;
+      }
+
+      const staleFallbacks = (existingBedrock ?? [])
+        .filter(
+          (row) =>
+            approvedIds.has(String(row.id)) &&
+            typeof row.fallback_id === "string" &&
+            row.fallback_id.length > 0 &&
+            !approvedIds.has(row.fallback_id),
+        )
+        .map((row) => String(row.id));
+
+      for (const id of staleFallbacks) {
+        await admin
+          .from("ai_models")
+          .update({
+            fallback_id: id === "bedrock-gpt-oss-20b" ? null : "bedrock-gpt-oss-20b",
+          })
+          .eq("id", id);
+      }
+
+      const deprecatedIds = (existingBedrock ?? [])
+        .map((row) => String(row.id))
+        .filter((id) => !approvedIds.has(id));
+
+      if (deprecatedIds.length > 0) {
+        await admin
+          .from("ai_models")
+          .update({ fallback_id: null })
+          .in("id", deprecatedIds);
+        const { error: deleteError } = await admin
+          .from("ai_models")
+          .delete()
+          .in("id", deprecatedIds);
+        if (deleteError) {
+          throw deleteError;
+        }
       }
     } catch (error) {
-      catalogSyncByRegion.delete(normalizedRegion);
+      catalogSyncByRegion.delete(cacheKey);
       console.error("[ai] failed to sync Bedrock catalog to ai_models", error);
     }
   })();
 
-  catalogSyncByRegion.set(normalizedRegion, syncPromise);
+  catalogSyncByRegion.set(cacheKey, syncPromise);
   return syncPromise;
 }
 

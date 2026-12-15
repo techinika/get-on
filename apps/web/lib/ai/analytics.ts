@@ -277,16 +277,29 @@ export function aggregateBedrockAnalytics(input: {
   >();
   const aliasToCanonical = new Map<string, string>();
 
-  const seedModels = bedrockModelSeeds(input.configuredModels);
-  for (const seed of seedModels) {
-    catalogByCanonical.set(seed.id, {
-      id: seed.id,
-      awsModelId: seed.modelId,
-      enabled: seed.enabled,
-    });
-    aliasToCanonical.set(seed.id, seed.id);
-    if (!aliasToCanonical.has(seed.modelId)) {
-      aliasToCanonical.set(seed.modelId, seed.id);
+  const hasBedrockCatalog = (input.models ?? []).some((model) => {
+    const id = String(model.id ?? "").trim();
+    const awsModelId = String(model.model_id ?? model.modelId ?? id).trim();
+    const provider = String(model.provider ?? "").toLowerCase();
+    return (
+      provider === "bedrock" ||
+      BEDROCK_PREFIX_RE.test(id) ||
+      BEDROCK_PREFIX_RE.test(awsModelId)
+    );
+  });
+
+  if (!hasBedrockCatalog) {
+    const seedModels = bedrockModelSeeds(input.configuredModels);
+    for (const seed of seedModels) {
+      catalogByCanonical.set(seed.id, {
+        id: seed.id,
+        awsModelId: seed.modelId,
+        enabled: seed.enabled,
+      });
+      aliasToCanonical.set(seed.id, seed.id);
+      if (!aliasToCanonical.has(seed.modelId)) {
+        aliasToCanonical.set(seed.modelId, seed.id);
+      }
     }
   }
 

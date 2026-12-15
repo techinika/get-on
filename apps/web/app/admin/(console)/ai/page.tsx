@@ -22,7 +22,7 @@ import {
   parseAnalyticsWindow,
 } from "@/lib/ai/analytics";
 import { aiConfig } from "@/lib/ai/config";
-import { loadAiModelCatalog } from "@/lib/ai/settings";
+import { ensureBedrockCatalogSynced, loadAiModelCatalog } from "@/lib/ai/settings";
 import { AiCreditForm } from "./ai-credit-form";
 import { saveAiSettings, toggleAiModel, toggleAssistant } from "./actions";
 
@@ -151,6 +151,9 @@ export default async function AdminAiPage({
   const canRequestCredits = canStaff(staff.role, "ai.credits.request");
   const analyticsWindow = parseAnalyticsWindow(params.window);
   const config = aiConfig();
+  if (config.provider === "bedrock") {
+    await ensureBedrockCatalogSynced(config.bedrock.region).catch(() => undefined);
+  }
   const [overview, teamRows, bedrockAnalytics, recentGrants] =
     await Promise.all([
       getAiOverview(),
@@ -817,7 +820,7 @@ export default async function AdminAiPage({
 
       <Section
         title="Models"
-        description="Enable or disable models from your catalog. Active models control live routing right away; Anthropic models require the one-time AWS Bedrock use-case form before use."
+        description="Enable or disable models from your approved AWS Bedrock catalog. Active models control live routing right away."
       >
         <AppCard className="overflow-x-auto p-0">
           <table className="w-full min-w-[980px] text-sm">
@@ -847,8 +850,6 @@ export default async function AdminAiPage({
                   const modelIdText = String(row.model_id ?? "");
                   const isBedrock =
                     row.provider === "bedrock" || id.startsWith("bedrock-");
-                  const needsAnthropicForm =
-                    isBedrock && /\.anthropic\./i.test(modelIdText);
                   const rateLabel = formatTokenPriceRate(
                     row.neurons_per_m_input,
                     row.neurons_per_m_output,
@@ -863,9 +864,6 @@ export default async function AdminAiPage({
                           <Badge variant={isBedrock ? "info" : "neutral"}>
                             {isBedrock ? "Bedrock" : "Workers AI"}
                           </Badge>
-                          {needsAnthropicForm ? (
-                            <Badge variant="draft">Anthropic form</Badge>
-                          ) : null}
                         </div>
                         <p className="mt-0.5 break-all text-xs text-text-muted">
                           <code>{modelIdText}</code>
@@ -944,7 +942,7 @@ export default async function AdminAiPage({
           </table>
         </AppCard>
         <p className="mt-3 text-xs text-text-muted">
-          Excluded from catalog as unsuitable for site copy/chat: Amazon Nova 2.5 Sonic (speech-to-speech audio only) and TwelveLabs Pegasus v1.5 (video analysis only).
+          Showing only the 18 confirmed Amazon Bedrock models for your account (plus Workers AI image/fallback rows when configured).
         </p>
       </Section>
 

@@ -557,7 +557,7 @@ export function collectConfigDiagnostics(options?: {
         if (usedPrefix !== expectedPrefix) {
           mismatchDetails.push(`${slot} ("${modelId}" uses "${usedPrefix}." instead of "${expectedPrefix}.")`);
         }
-      } else if (/^anthropic\.claude-(?:sonnet-4|haiku-4|opus-4|3-7-sonnet|3-5-sonnet-20241022)/i.test(modelId)) {
+      } else if (/^(?:amazon\.nova-(?:micro|lite|pro)|mistral\.pixtral-large|anthropic\.claude-)/i.test(modelId)) {
         mismatchDetails.push(`${slot} ("${modelId}" needs "${expectedPrefix}." or "global." cross-region prefix)`);
       }
     }

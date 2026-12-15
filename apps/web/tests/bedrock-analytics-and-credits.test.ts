@@ -175,19 +175,19 @@ describe("Bedrock latency and token consumption analytics", () => {
     expect(siteGen?.chargedCredits).toBe(7);
   });
 
-  it("recognizes global Z.AI, Moonshot AI, and xAI Bedrock models and omits zero-request disabled rows", () => {
+  it("recognizes Z.AI, Moonshot AI, and Qwen3 Bedrock models and omits zero-request disabled and legacy seed rows", () => {
     const overview = aggregateBedrockAnalytics({
       window: "7d",
       models: [
         {
-          id: "bedrock-glm-5-4",
-          model_id: "global.zai.glm-5.4",
+          id: "bedrock-glm-5",
+          model_id: "zai.glm-5",
           provider: "bedrock",
           enabled: true,
         },
         {
-          id: "bedrock-grok-4-7",
-          model_id: "global.xai.grok-4.7",
+          id: "bedrock-qwen3-coder-480b",
+          model_id: "qwen.qwen3-coder-480b-a35b-v1:0",
           provider: "bedrock",
           enabled: false,
         },
@@ -197,7 +197,7 @@ describe("Bedrock latency and token consumption analytics", () => {
           id: "r-zai",
           task: "page.generate",
           status: "succeeded",
-          model_ids: ["global.zai.glm-5.4"],
+          model_ids: ["zai.glm-5"],
           latency_ms: 950,
           usage: { inputTokens: 800, outputTokens: 400, totalTokens: 1200, totalNeurons: 2880 },
         },
@@ -213,13 +213,14 @@ describe("Bedrock latency and token consumption analytics", () => {
     });
 
     expect(overview.totals.requests).toBe(2);
-    expect(overview.byModel.some((m) => m.id === "bedrock-glm-5-4" && m.requests === 1)).toBe(
+    expect(overview.byModel.some((m) => m.id === "bedrock-glm-5" && m.requests === 1)).toBe(
       true,
     );
     expect(
       overview.byModel.some((m) => m.awsModelId === "global.moonshotai.kimi-k3.1"),
     ).toBe(true);
-    expect(overview.byModel.some((m) => m.id === "bedrock-grok-4-7")).toBe(false);
+    expect(overview.byModel.some((m) => m.id === "bedrock-qwen3-coder-480b")).toBe(false);
+    expect(overview.byModel.some((m) => m.id === "bedrock-writer-pro")).toBe(false);
   });
 });
 
