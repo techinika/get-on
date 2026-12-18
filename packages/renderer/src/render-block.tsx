@@ -132,8 +132,8 @@ function getBlockId(block: unknown): string | undefined {
   return block && typeof block === 'object' && typeof (block as any).id === 'string' ? (block as any).id : undefined;
 }
 
-function Image({ image, className = 'gs-img', sizes = '(min-width:900px) 45vw,100vw', alt }: { image: RenderImage; className?: string; sizes?: string; alt?: string }) {
-  return <img className={className} src={image.src} srcSet={image.srcSet} sizes={sizes} width={image.width} height={image.height} alt={alt ?? image.alt ?? ''} loading="lazy" decoding="async" />;
+function Image({ image, className = 'gs-img', sizes = '(min-width:900px) 45vw,100vw', alt, priority=false }: { image: RenderImage; className?: string; sizes?: string; alt?: string;priority?:boolean }) {
+  return <img className={className} src={image.src} srcSet={image.srcSet} sizes={sizes} width={image.width} height={image.height} alt={alt ?? image.alt ?? ''} loading={priority?'eager':'lazy'} fetchPriority={priority?'high':undefined} decoding="async" />;
 }
 
 function Gallery({ items, columns, layout, ctx }: { items: any[]; columns: number; layout?: string; ctx: RenderContext }) {
@@ -669,7 +669,7 @@ function Hero({ block: b, sec, sClass, sStyle, rawId, ctx }: { block: any; sec: 
       {Array.isArray(p.highlights) && p.highlights.length ? <ul className="gs-highlights">{p.highlights.map((h: string, i: number) => <li key={i}>{h}</li>)}</ul> : null}
     </div>
   );
-  const media = image ? <div className={`gs-hero-media gs-img-style-${p.frame === 'arch' ? 'arch' : 'rounded'} gs-ratio-${(p.imageRatio ?? 'auto').replace(':','-')}`}><Image image={image} sizes="(min-width:900px)48vw,100vw" /></div> : <div className="gs-hero-art" aria-hidden="true" />;
+  const media = image ? <div className={`gs-hero-media gs-img-style-${p.frame === 'arch' ? 'arch' : 'rounded'} gs-ratio-${(p.imageRatio ?? 'auto').replace(':','-')}`}><Image priority image={image} sizes="(min-width:900px)48vw,100vw" /></div> : <div className="gs-hero-art" aria-hidden="true" />;
 
   if (layout === 'centered') {
     return <section className={`${sClass} gs-hero gs-hero-centered`} style={sStyle} id={sec.anchor || undefined} data-block-id={rawId}><div className={`${innerClass(sec, 'center')} gs-hero-inner`}>{text}{media}</div></section>;

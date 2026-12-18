@@ -1,8 +1,14 @@
 "use client";
 
 import * as React from "react";
+import dynamic from "next/dynamic";
+import type { AssistantDockProps } from "@/components/agent/assistant-dock";
 import { useRouter } from "next/navigation";
-import { addressFromName, normalizeAddress, validateAddress } from "@/lib/address";
+import {
+  addressFromName,
+  normalizeAddress,
+  validateAddress,
+} from "@/lib/address";
 import { friendlyError } from "@/lib/errors";
 import { parseDesignPrefs } from "@/lib/ai/design-prefs";
 import { StepAbout } from "./step-about";
@@ -24,6 +30,11 @@ import {
 import { WizardActions, WizardProgress, WizardTopBar } from "./wizard-chrome";
 
 const STORAGE_KEY = "get-on-wizard";
+const AssistantDock = dynamic(
+  () =>
+    import("@/components/agent/assistant-dock").then((m) => m.AssistantDock),
+  { ssr: false },
+);
 const ADDRESS_CHECK_DEBOUNCE_MS = 400;
 
 function clampStep(value: unknown): number {
@@ -115,17 +126,31 @@ function restoredState(): WizardState | null {
 }
 
 export function Wizard({
+  assistant,
   templates,
   initialTemplateSlug,
   planName = "Free",
   maxWebsites = 1,
 }: {
+  assistant?: Pick<
+    AssistantDockProps,
+    "role" | "userId" | "planId" | "teamName" | "credits"
+  >;
   templates: TemplateChoice[];
   initialTemplateSlug: string | null;
   planName?: string;
   maxWebsites?: number | null;
 }) {
   const router = useRouter();
+  const [chat, setChat] = React.useState<{ id: string; brief: string } | null>(
+    null,
+  );
+  const [chatOpen, setChatOpen] = React.useState(false);
+  const [chatTab, setChatTab] =
+    React.useState<AssistantDockProps["tab"]>("assistant");
+  const [chatWidth, setChatWidth] = React.useState(400);
+  const [opening, setOpening] = React.useState(false);
+  const [chatError, setChatError] = React.useState(false);
   const [state, setState] = React.useState<WizardState>(() => ({
     ...DEFAULT_STATE,
     startChoice: initialTemplateSlug ? "template" : DEFAULT_STATE.startChoice,
@@ -193,16 +218,22 @@ export function Wizard({
   React.useEffect(() => {
     if (!hydrated) return;
     const candidate = effectiveAddress;
-    if (!candidate || !validateAddress(candidate).ok || checkedKey === checkKey) return;
+    if (!candidate || !validateAddress(candidate).ok || checkedKey === checkKey)
+      return;
 
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      fetch(`/api/address?q=${encodeURIComponent(candidate)}`, { signal: controller.signal })
+      fetch(`/api/address?q=${encodeURIComponent(candidate)}`, {
+        signal: controller.signal,
+      })
         .then(async (response) => {
           if (controller.signal.aborted) return;
           const data: unknown = await response.json();
           if (controller.signal.aborted) return;
-          setState((prev) => ({ ...prev, addressStatus: toAddressStatus(data) }));
+          setState((prev) => ({
+            ...prev,
+            addressStatus: toAddressStatus(data),
+          }));
           setCheckedKey(checkKey);
         })
         .catch(() => {
@@ -234,6 +265,88 @@ export function Wizard({
   }
 
   const hasDesignStep = state.startChoice === "ai";
+  async function continueWithAssistant() {
+    const brief = JSON.stringify({
+      wizardBrief: {
+        name: state.name,
+        address: effectiveAddress,
+        businessType: state.businessType,
+        about: state.about,
+        style:
+          state.designPrefs.styles.join(", ") ||
+          state.designLookName ||
+          undefined,
+        designPrefs: state.designPrefs,
+        designBrief: state.designBrief,
+        designLookIndex: state.designLookIndex ?? undefined,
+        contact: state.contact,
+        includeContactForm: state.includeContactForm,
+        includeSubscribeForm: state.includeSubscribeForm,
+        showcase:state.showcase,
+        subscribeFields: state.subscribeFields,
+      },
+    });
+    if (chat?.brief === brief) {
+      setChatOpen(true);
+      return;
+    }
+    setOpening(true);
+    setChatError(false);
+    try {
+      const res = await fetch("/api/agent/conversations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: brief,
+      });
+      if (!res.ok) throw new Error();
+      const { conversation } = await res.json();
+      setChat({ id: conversation.id, brief });
+      setChatOpen(true);
+    } catch {
+      setChatError(true);
+    } finally {
+      setOpening(false);
+    }
+  }
+  const [quote, setQuote] = React.useState<{
+    budget: number;
+    plugins: string[];
+    pages: number;
+  } | null>(null);
+  const [quoteFailed, setQuoteFailed] = React.useState(false);
+  const [quoteAttempt, setQuoteAttempt] = React.useState(0);
+  const requestKey = React.useRef("");
+  React.useEffect(() => {
+    if (!hasDesignStep || state.step !== 7) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setQuote(null);
+      setQuoteFailed(false);
+      void fetch("/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          ...state,
+          logoData: undefined,
+          address: effectiveAddress,
+          quote: true,
+        }),
+      })
+        .then(async (response) => {
+          if (!response.ok) throw new Error();
+          const result = await response.json();
+          if (!controller.signal.aborted) setQuote(result);
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setQuoteFailed(true);
+        });
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [hasDesignStep, state, effectiveAddress, quoteAttempt]);
   const visibleSteps = hasDesignStep
     ? [1, 2, 3, 4, 5, 6, 7]
     : [1, 2, 3, 4, 6, 7];
@@ -246,6 +359,7 @@ export function Wizard({
     step === 6 && !hasDesignStep ? 4 : step - 1;
 
   const setStep = (step: number) => {
+    setQuote(null);
     setSubmitError(null);
     setState((prev) => ({ ...prev, step: clampStep(step) }));
   };
@@ -256,7 +370,7 @@ export function Wizard({
       : state.step === 2
         ? state.businessType.trim().length > 0
         : state.step === 7
-          ? !limitReached
+          ? !limitReached && (!hasDesignStep || quote !== null)
           : true;
 
   const handleContinue = () => {
@@ -281,11 +395,26 @@ export function Wizard({
 
   const selectSuggestion = (value: string) => {
     setSubmitError(null);
-    setState((prev) => ({ ...prev, customAddress: true, customAddressValue: value }));
+    setState((prev) => ({
+      ...prev,
+      customAddress: true,
+      customAddressValue: value,
+    }));
     setCheckNonce((nonce) => nonce + 1);
   };
 
   async function createProject() {
+    if (!requestKey.current) {
+      requestKey.current = crypto.randomUUID();
+      try {
+        const key = `${STORAGE_KEY}:request:${effectiveAddress}`;
+        requestKey.current =
+          window.sessionStorage.getItem(key) || requestKey.current;
+        window.sessionStorage.setItem(key, requestKey.current);
+      } catch {
+        /* Keep the same key in memory if storage is unavailable. */
+      }
+    }
     setSubmitting(true);
     setSubmitError(null);
     setLimitReached(false);
@@ -294,6 +423,8 @@ export function Wizard({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          requestKey: requestKey.current,
+          budget: quote?.budget,
           name: state.name.trim(),
           address: effectiveAddress,
           about: state.about,
@@ -309,7 +440,10 @@ export function Wizard({
           },
           includeContactForm: state.includeContactForm,
           includeSubscribeForm: state.includeSubscribeForm,
-          ...(state.includeSubscribeForm ? { subscribeFields: state.subscribeFields } : {}),
+          showcase:state.showcase,
+          ...(state.includeSubscribeForm
+            ? { subscribeFields: state.subscribeFields }
+            : {}),
           ...(state.startChoice === "ai"
             ? {
                 designPrefs: state.designPrefs,
@@ -330,6 +464,9 @@ export function Wizard({
       ) {
         try {
           window.sessionStorage.removeItem(STORAGE_KEY);
+          window.sessionStorage.removeItem(
+            `${STORAGE_KEY}:request:${effectiveAddress}`,
+          );
         } catch {
           // Ignore storage failures.
         }
@@ -346,7 +483,10 @@ export function Wizard({
         return;
       }
 
-      const code = isRecord(data) && typeof data.error === "string" ? data.error : "UNKNOWN";
+      const code =
+        isRecord(data) && typeof data.error === "string"
+          ? data.error
+          : "UNKNOWN";
 
       if (code === "SUBDOMAIN_TAKEN") {
         setState((prev) => ({
@@ -377,6 +517,28 @@ export function Wizard({
   return (
     <div className="flex min-h-screen flex-col bg-bg">
       <WizardTopBar onExit={saveAndExit} />
+      {assistant && chat && (
+        <AssistantDock
+          key={chat.id}
+          {...assistant}
+          initialConversationId={chat.id}
+          projectId={null}
+          projectName={state.name}
+          open={chatOpen}
+          enabled
+          tab={chatTab}
+          width={chatWidth}
+          onWidthChange={setChatWidth}
+          onTabChange={setChatTab}
+          onClose={() => setChatOpen(false)}
+          onGenerated={(id) => {
+            try {
+              window.sessionStorage.removeItem(STORAGE_KEY);
+            } catch {}
+            router.push(`/dashboard/projects/${id}`);
+          }}
+        />
+      )}
       <WizardProgress step={displayStep} totalSteps={displayTotal} />
 
       <main className="mx-auto w-full max-w-[560px] px-6 pb-24 pt-8 md:pb-16 md:pt-16">
@@ -388,6 +550,19 @@ export function Wizard({
             {meta.title}
           </h1>
           <p className="mt-2 text-base text-text-muted">{meta.sub}</p>
+          {assistant && (
+            <button
+              type="button"
+              onClick={continueWithAssistant}
+              disabled={opening || submitting}
+              className="mt-2 min-h-11 text-sm font-semibold text-primary underline"
+            >
+              Continue with the assistant
+            </button>
+          )}
+          {chatError && (
+            <p role="alert">Couldn’t open the assistant. Please try again.</p>
+          )}
 
           <div className="mt-8">
             {state.step === 1 ? (
@@ -417,7 +592,9 @@ export function Wizard({
             {state.step === 2 ? (
               <StepBusinessType
                 value={state.businessType}
-                onChange={(businessType) => setState((prev) => ({ ...prev, businessType }))}
+                onChange={(businessType) =>
+                  setState((prev) => ({ ...prev, businessType }))
+                }
               />
             ) : null}
 
@@ -437,7 +614,7 @@ export function Wizard({
                     startChoice,
                     templateSlug:
                       startChoice === "template"
-                        ? prev.templateSlug ?? templates[0]?.slug ?? null
+                        ? (prev.templateSlug ?? templates[0]?.slug ?? null)
                         : prev.templateSlug,
                   }))
                 }
@@ -468,7 +645,11 @@ export function Wizard({
                 onLooksChange={setDesignLooks}
                 onLooksStaleChange={setDesignLooksStale}
                 onSelectLook={(designLookIndex, designLookName) =>
-                  setState((prev) => ({ ...prev, designLookIndex, designLookName }))
+                  setState((prev) => ({
+                    ...prev,
+                    designLookIndex,
+                    designLookName,
+                  }))
                 }
               />
             ) : null}
@@ -476,11 +657,17 @@ export function Wizard({
             {state.step === 6 ? (
               <StepContact
                 contact={state.contact}
-                onContactChange={(contact) => setState((prev) => ({ ...prev, contact }))}
+                onContactChange={(contact) =>
+                  setState((prev) => ({ ...prev, contact }))
+                }
                 logoData={state.logoData}
                 logoError={state.logoError}
-                onLogoChange={(logoData) => setState((prev) => ({ ...prev, logoData }))}
-                onLogoError={(logoError) => setState((prev) => ({ ...prev, logoError }))}
+                onLogoChange={(logoData) =>
+                  setState((prev) => ({ ...prev, logoData }))
+                }
+                onLogoError={(logoError) =>
+                  setState((prev) => ({ ...prev, logoError }))
+                }
                 includeContactForm={state.includeContactForm}
                 onIncludeContactFormChange={(includeContactForm) =>
                   setState((prev) => ({ ...prev, includeContactForm }))
@@ -496,14 +683,18 @@ export function Wizard({
               />
             ) : null}
 
+            {state.step===6 && hasDesignStep && <label className="mt-5 flex min-h-11 items-center gap-2">
+              <input type="checkbox" checked={state.showcase??/showcase|product catalog|portfolio gallery/i.test(`${state.about} ${state.designBrief}`)} onChange={event=>{const showcase=event.target.checked;setState(prev=>({...prev,showcase}));}}/>
+              Show a collection of products or projects
+            </label>}
             {state.step === 7 ? (
               <StepReview
                 name={state.name.trim()}
                 address={effectiveAddress}
                 businessType={state.businessType}
                 startChoice={state.startChoice}
-                includeContactForm={state.includeContactForm}
-                includeSubscribeForm={state.includeSubscribeForm}
+                includeContactForm={quote?quote.plugins.includes("contact"):state.includeContactForm}
+                includeSubscribeForm={quote?quote.plugins.includes("subscribe"):state.includeSubscribeForm}
                 subscribeFields={state.subscribeFields}
                 designLookName={state.designLookName}
                 designBrief={state.designBrief}
@@ -514,6 +705,30 @@ export function Wizard({
                 onEditStep={setStep}
               />
             ) : null}
+            {state.step === 7 && hasDesignStep && (
+              <div role="status" className="mt-4 text-sm">
+                {quote ? (
+                  <p>
+                    {quote.pages} {quote.pages===1?"page":"pages"} · Up to {quote.budget} credits.{" "}
+                    {quote.plugins.length
+                      ? `Features: ${quote.plugins.join(", ")}. `
+                      : "No extra features. "}
+                    We’ll write your draft in the background.
+                    {((state.includeContactForm && !quote.plugins.includes("contact")) || (state.includeSubscribeForm && !quote.plugins.includes("subscribe")) || (state.showcase && !quote.plugins.includes("showcase"))) && " Some features aren’t available with your role or plan. You can change your selection before creating the draft."}
+                  </p>
+                ) : quoteFailed ? (
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() => setQuoteAttempt((n) => n + 1)}
+                  >
+                    Couldn’t estimate credits. Try again
+                  </button>
+                ) : (
+                  "Checking your design and credits…"
+                )}
+              </div>
+            )}
           </div>
 
           {meta.skippable ? (

@@ -1,13 +1,11 @@
-import Link from "next/link";
 import { Check } from "lucide-react";
 import { PLAN_DEFINITIONS } from "@/lib/plans";
 import { PLAN_COPY } from "@/lib/plan-copy";
 import { cn } from "@/lib/utils";
 import { buttonVariants } from "@/components/ui/button";
-import { getViewer } from "@/lib/viewer";
+import { PricingLink } from "./viewer";
 
-export async function LandingPricing() {
-  const viewer = await getViewer();
+export function LandingPricing() {
 
   return (
     <>
@@ -30,13 +28,6 @@ export async function LandingPricing() {
               const copy = PLAN_COPY[plan.id];
               const highlighted = plan.id === "basic";
 
-              const href = viewer
-                ? plan.id === "free"
-                  ? "/dashboard"
-                  : plan.id === "enterprise"
-                    ? "/request-demo?interest=enterprise"
-                    : "/dashboard/plan?upgrade=" + plan.id
-                  : copy.ctaHref ?? "/signup";
 
               return (
                 <div
@@ -62,12 +53,10 @@ export async function LandingPricing() {
                     <span className="text-base text-text-muted">/month</span>
                   </p>
 
-                  <Link
-                    href={href}
+                  <PricingLink
+                    href={copy.ctaHref??"/signup"} plan={plan.id} label={copy.cta}
                     className={cn(buttonVariants({ variant: copy.ctaVariant, size: "md" }), "mt-5 w-full")}
-                  >
-                    {viewer ? (plan.id === "free" ? "Go to dashboard" : plan.id === "enterprise" ? copy.cta : copy.cta) : copy.cta}
-                  </Link>
+                  />
 
                   <div className="my-6 border-t border-border" />
 

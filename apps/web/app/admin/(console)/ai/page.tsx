@@ -17,6 +17,7 @@ import { RequestApprovalLink } from "@/components/admin/request-approval-link";
 import { cn } from "@/lib/utils";
 import {
   ANALYTICS_WINDOWS,
+  generationHealth,
   loadBedrockAnalytics,
   loadRecentCreditGrants,
   parseAnalyticsWindow,
@@ -154,12 +155,13 @@ export default async function AdminAiPage({
   if (config.provider === "bedrock") {
     await ensureBedrockCatalogSynced(config.bedrock.region).catch(() => undefined);
   }
-  const [overview, teamRows, bedrockAnalytics, recentGrants] =
+  const [overview, teamRows, bedrockAnalytics, recentGrants, generation] =
     await Promise.all([
       getAiOverview(),
       canDirectCredits ? listTeams(500) : Promise.resolve([]),
       loadBedrockAnalytics(analyticsWindow),
       loadRecentCreditGrants(20),
+      generationHealth(analyticsWindow),
     ]);
   const { settings, daily, failures } = overview;
   const models = await loadAiModelCatalog(config, overview.models);
@@ -527,6 +529,13 @@ export default async function AdminAiPage({
         ) : null}
       </Section>
 
+      {generation && <Section title={`Website generation · ${analyticsWindow}`}>
+        <AppCard>
+          <p>{generation.finished} completed out of {generation.count} recent drafts · {generation.failed} stopped ({generation.partial} partly saved) · {generation.overdue} overdue</p>
+          <p>{generation.retries} automatic retries · 95th percentile: {formatMs(generation.p95)} · {generation.finished?(generation.credits/generation.finished).toFixed(1):"—"} credits per completed draft</p>
+          {generation.errors.map(([code,count])=><p key={code}>{code}: {count}</p>)}
+        </AppCard>
+      </Section>}
       <Section title="Settings">
         <AppCard className="p-6">
           <form action={saveAiSettings} className="flex flex-col gap-6">

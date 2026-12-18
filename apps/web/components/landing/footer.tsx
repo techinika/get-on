@@ -5,9 +5,11 @@ const linkColumns: { heading: string; links: { label: string; href: string }[] }
   {
     heading: "Product",
     links: [
-      { label: "How it works", href: "#how" },
-      { label: "Pricing", href: "#pricing" },
-      { label: "FAQ", href: "#faq" },
+      { label: "How it works", href: "/how-it-works" },
+      { label: "Pricing", href: "/pricing" },
+      { label: "Features", href: "/features" },
+      { label: "AI website builder", href: "/ai-website-builder" },
+      { label: "FAQ", href: "/#faq" },
     ],
   },
   {

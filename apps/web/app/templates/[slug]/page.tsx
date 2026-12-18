@@ -6,6 +6,7 @@ import { builtinImageMap, requireSystemTemplate, materializeTemplate } from "@ge
 import { TEMPLATE_CATALOG } from "@get-on/templates/catalog";
 import { templateBySlug } from "@/lib/templates/catalog";
 import { RenderPage, SiteFooter, SiteHeader, SiteRoot } from "@get-on/renderer";
+import "@get-on/renderer/styles.css";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 

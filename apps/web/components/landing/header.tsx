@@ -7,11 +7,12 @@ import { Logo } from "@/components/logo";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { Viewer } from "@/lib/viewer";
+import {useLandingAccount} from "./viewer";
 
 const navLinks = [
-  { href: "#how", label: "How it works" },
-  { href: "#pricing", label: "Pricing" },
-  { href: "#faq", label: "FAQ" },
+  { href: "/#how", label: "How it works" },
+  { href: "/#pricing", label: "Pricing" },
+  { href: "/#faq", label: "FAQ" },
 ];
 
 export type LandingHeaderProps = {
@@ -19,7 +20,9 @@ export type LandingHeaderProps = {
   viewer?: Viewer | null;
 };
 
-export function LandingHeader({ viewer = null }: LandingHeaderProps) {
+export function LandingHeader({ viewer: initial }: LandingHeaderProps) {
+  const account=useLandingAccount();
+  const viewer=initial??account;
   const [scrolled, setScrolled] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
 

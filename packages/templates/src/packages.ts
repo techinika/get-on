@@ -1013,7 +1013,7 @@ function buildPortfolioPages(): TemplatePageDef[] {
       path: "/notes",
       showInMenu: true,
       seoTitle: "Studio | {{businessName}}",
-      seoDescription: "Material philosophy",
+      seoDescription: "About {{businessName}} and the approach behind the work.",
       blocks: [
         {
           id: "dev-notes-text",
@@ -1483,7 +1483,7 @@ function buildHomeServicesPages(): TemplatePageDef[] {
       path: "/reviews",
       showInMenu: true,
       seoTitle: "Patient Reviews | {{businessName}}",
-      seoDescription: "Verified patient stories",
+      seoDescription: "Customer experiences with {{businessName}}.",
       blocks: [
         {
           id: "hs-testimonials",

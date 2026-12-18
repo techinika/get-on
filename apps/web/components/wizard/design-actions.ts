@@ -17,7 +17,7 @@ import {
 const inputSchema = z.object({
   name: z.string().trim().max(120),
   businessType: z.string().trim().max(80),
-  about: z.string().max(300),
+  about: z.string().max(3000),
   brief: z.string().max(400),
   prefs: z.unknown(),
 });
@@ -125,11 +125,12 @@ export async function previewWizardDesignLooks(input: {
           description: parsed.data.about,
           businessType: parsed.data.businessType,
         },
-        maxPages: 1,
+        maxPages: plan.maxPagesPerSite,
         compositionId: look.decision.compositionId,
       });
       const pages = applyWizardDesignToPages(materialized.pages, look.decision, {
         includeContactForm: false,
+        excluded:design.spec.sections.exclude,
       });
       const home = pages.find((page) => page.isHome) ?? pages[0];
       if (!home) throw new Error("NO_PREVIEW_PAGE");
@@ -153,7 +154,7 @@ export async function previewWizardDesignLooks(input: {
         ].filter((color): color is string => typeof color === "string"),
         hero: look.decision.heroLayout,
         header: look.decision.header.style ?? "classic",
-        pages: look.decision.pages.length,
+        pages: pages.length,
         accuracy: look.decision.report.accuracy,
         unsupported: look.decision.report.unsupported,
       } satisfies DesignLookPreview;

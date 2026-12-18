@@ -228,16 +228,7 @@ export async function activateSubscribePlugin(
       if (matched && matched !== "PLUGIN_ALREADY_ENABLED") {
         return { ok: false, code: matched };
       }
-      await admin
-        .from("plugin_installs")
-        .upsert(
-          { project_id: projectId, plugin_id: "subscribe", state: "active" },
-          { onConflict: "project_id,plugin_id" },
-        )
-        .then(
-          () => undefined,
-          () => undefined,
-        );
+      if (!matched) return { ok:false, code:"PLUGIN_FAILED" };
     }
     await syncSubscribeEnabledFlag(admin, projectId, true);
   }

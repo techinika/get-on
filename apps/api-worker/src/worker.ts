@@ -30,6 +30,7 @@ const DEFAULT_CRON_JOBS = [
 ];
 
 const CRON_JOB_MAP: Record<string, string[]> = {
+  "* * * * *": ["site.generate"],
   "*/5 * * * *": ["email.outbox", "email.retry", "domains.verify", "domains.poll", "ai.payloads"],
   "0 * * * *": ["domains.health", "ai.expire"],
   "0 1 * * *": DEFAULT_CRON_JOBS,
@@ -1569,7 +1570,7 @@ export function createApiWorker() {
           return jsonResponse(401, { ok: false, error: "UNAUTHORIZED" });
         }
 
-        let parsed: { jobs?: unknown; async?: unknown; payload?: unknown } = {};
+        let parsed: { jobs?: unknown; async?: unknown; payload?: unknown; delaySeconds?: unknown } = {};
         try {
           const text = await request.text();
           if (text.trim()) {
@@ -1593,6 +1594,7 @@ export function createApiWorker() {
           const now = new Date().toISOString();
           await env.JOBS_QUEUE.sendBatch(
             jobs.map((job) => ({
+              ...(job === "site.generate" && typeof parsed.delaySeconds === "number" ? { delaySeconds: Math.min(900, Math.max(0, Math.round(parsed.delaySeconds))) } : {}),
               body: {
                 job,
                 ...(payload ? { payload } : {}),
@@ -1603,6 +1605,7 @@ export function createApiWorker() {
           return jsonResponse(202, { ok: true, queued: jobs });
         }
 
+        if (jobs.includes("site.generate")) return jsonResponse(503, {ok:false,error:"QUEUE_NOT_CONFIGURED"});
         const result = await dispatchJobsToOrigin(env, jobs, payload);
         return new Response(result.body, {
           status: result.status,

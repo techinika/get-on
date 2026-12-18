@@ -10,7 +10,10 @@ export async function POST(
 ) {
   const actor = await getAgentActor();
   if (!actor) {
-    return NextResponse.json({ error: "Please sign in again." }, { status: 401 });
+    return NextResponse.json(
+      { error: "Please sign in again." },
+      { status: 401 },
+    );
   }
   if (!canUseAssistant(actor.role)) {
     return NextResponse.json(
@@ -32,22 +35,44 @@ export async function POST(
     .eq("id", id)
     .maybeSingle();
   if (error || !action) {
-    return NextResponse.json({ error: "That action could not be found." }, { status: 404 });
+    return NextResponse.json(
+      { error: "That action could not be found." },
+      { status: 404 },
+    );
   }
   if (action.user_id !== actor.userId || action.team_id !== actor.teamId) {
-    return NextResponse.json({ error: "You do not have permission to cancel this action." }, { status: 403 });
+    return NextResponse.json(
+      { error: "You do not have permission to cancel this action." },
+      { status: 403 },
+    );
   }
   if (action.status !== "pending") {
-    return NextResponse.json({ error: "This action has already been resolved." }, { status: 409 });
+    return NextResponse.json(
+      { error: "This action has already been resolved." },
+      { status: 409 },
+    );
   }
 
-  await admin
+  const { data: cancelled } = await admin
     .from("agent_pending_actions")
     .update({ status: "cancelled", resolved_at: new Date().toISOString() })
-    .eq("id", id);
+    .eq("id", id)
+    .eq("status", "pending")
+    .select("id")
+    .maybeSingle();
+  if (!cancelled)
+    return NextResponse.json(
+      { error: "This action has already been resolved." },
+      { status: 409 },
+    );
 
   try {
-    await finishOpenRunsForConversation(admin, String(action.conversation_id), "cancelled", "CANCELLED");
+    await finishOpenRunsForConversation(
+      admin,
+      String(action.conversation_id),
+      "cancelled",
+      "CANCELLED",
+    );
   } catch {
     // Best effort.
   }

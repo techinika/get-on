@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { runAiJobs } from "@/lib/ai/jobs";
+import { runGeneration } from "@/lib/ai/generation-worker";
 import { runDomainJob } from "@/lib/domains/admin-jobs";
 import type { JobMode } from "@/lib/domains/ops-store";
 import { processNotificationOutbox } from "@/lib/email/outbox";
@@ -10,6 +11,7 @@ import { isAdminSupabaseConfigured } from "@/lib/supabase/fallback";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
+export const maxDuration = 120;
 
 const CRON_DOMAIN_MODES: JobMode[] = [
   "verify",
@@ -94,6 +96,14 @@ async function handleCron(request: Request) {
   }
   const requested = requestedResult.jobs;
   const admin = createAdminClient();
+  if(requested?.includes("ai.expire")){
+    await admin.from("site_generation_jobs").update({status:"cancelled",batches:[],context:"",lease:null})
+      .in("status",["partial","failed"]).lt("updated_at",new Date(Date.now()-30*86400000).toISOString());
+  }
+  if (requested?.includes("site.generate")) {
+    const generation = await runGeneration(admin);
+    if(requested.length===1) return NextResponse.json({ok:true,generation});
+  }
 
   let ai = { monthly: 0, expired: 0, payloads: 0, failed: 0 };
   if (!requested || requested.includes("ai") || requested.includes("ai.all")) {

@@ -23,6 +23,7 @@ export type WizardState = {
   contact: { phone: string; email: string; address: string };
   includeContactForm: boolean;
   includeSubscribeForm: boolean;
+  showcase?: boolean;
   subscribeFields: { showName: boolean; showEmail: boolean; showPhone: boolean };
   logoData: string | null;
   logoError: string | null;

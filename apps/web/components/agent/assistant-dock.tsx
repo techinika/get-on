@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { GenerationProgress } from "./generation-progress";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
@@ -82,6 +83,8 @@ type PendingConfirmationState = {
 };
 
 export type AssistantDockProps = {
+  initialConversationId?:string;
+  onGenerated?:(projectId:string)=>void;
   open: boolean;
   tab: AssistantTab;
   width: number;
@@ -248,6 +251,7 @@ function pendingActionFrom(value: unknown): PendingConfirmationState | null {
 }
 
 export function AssistantDock({
+  initialConversationId,onGenerated,
   open,
   tab,
   width,
@@ -293,6 +297,7 @@ export function AssistantDock({
   const [error, setError] = React.useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [remoteBusy, setRemoteBusy] = React.useState(false);
+  const [chatProject,setChatProject]=React.useState<string|null>(null);
   const [liveBalance, setLiveBalance] = React.useState<{
     propCredits: number;
     value: number;
@@ -354,8 +359,8 @@ export function AssistantDock({
   }, [draft, draftKey]);
 
   const loadConversation = React.useCallback(
-    async (id: string) => {
-      setLoading(true);
+    async (id: string, polling=false) => {
+      if(!polling)setLoading(true);
       try {
         const response = await fetch(`/api/agent/conversations/${id}`);
         const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
@@ -365,7 +370,13 @@ export function AssistantDock({
           );
         }
         const rows = Array.isArray(data.messages) ? data.messages : [];
-        setRemoteBusy(false);
+        if(polling && (id!==conversationIdRef.current || sendingRef.current))return;
+        if(polling && data.busy===true)return;
+        if(data.runError && (rows.at(-1) as ChatMessage | undefined)?.role !== "assistant") setError("The assistant couldn't finish that request. Please try again.");
+        if(!data.busy)setStatusLabel("");
+        const conversation=data.conversation as {projectId?:string}|undefined;
+        setChatProject(conversation?.projectId??null);
+        setRemoteBusy(data.busy===true);
         setConversationId(id);
         setListResetKey((key) => key + 1);
         setMessages(
@@ -422,7 +433,7 @@ export function AssistantDock({
           });
         setConversations(list.slice(0, MAX_CONVERSATIONS));
         const saved = readStorage(activeKey);
-        const next = list.find((item) => item.id === saved) ?? list[0];
+        const next = list.find((item) => item.id === (initialConversationId??saved)) ?? list[0];
         if (next) {
           await loadConversation(next.id);
         } else {
@@ -443,7 +454,15 @@ export function AssistantDock({
     return () => {
       cancelled = true;
     };
-  }, [open, tab, enabled, canUse, activeKey, loadConversation]);
+  }, [open, tab, enabled, canUse, activeKey, loadConversation,initialConversationId]);
+
+  React.useEffect(()=>{
+    if(!open || !conversationId || !remoteBusy || sending) return;
+    const timer=window.setInterval(()=>{
+      if(!document.hidden && !sendingRef.current) void loadConversation(conversationId,true);
+    },3000);
+    return ()=>window.clearInterval(timer);
+  },[open,conversationId,remoteBusy,sending,loadConversation]);
 
   React.useEffect(() => {
     if (!open) loadedRef.current = false;
@@ -472,7 +491,6 @@ export function AssistantDock({
           });
           if (saved.role === "assistant") {
             setStreamingText("");
-            setRemoteBusy(false);
           }
         },
       )
@@ -492,7 +510,7 @@ export function AssistantDock({
             setStatusLabel("Assistant is answering");
             return;
           }
-          setRemoteBusy(false);
+          void loadConversation(conversationId,true);
           setStatusLabel("");
           if (status === "failed") {
             setError("The assistant could not answer. Please try again.");
@@ -504,7 +522,7 @@ export function AssistantDock({
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [open, conversationId, enabled, canUse]);
+  }, [open, conversationId, enabled, canUse,loadConversation]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -560,6 +578,7 @@ export function AssistantDock({
     abortRef.current?.abort();
     abortRef.current = null;
     setConversationId(null);
+    setChatProject(null);
     setMessages([]);
     setNextSteps([]);
     setPendingConfirmation(null);
@@ -607,6 +626,7 @@ export function AssistantDock({
     if (
       !text ||
       sending ||
+      remoteBusy ||
       needsCredits ||
       !enabled ||
       !canUse ||
@@ -658,7 +678,7 @@ export function AssistantDock({
 
       const response = await fetch(`/api/agent/conversations/${id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json",Prefer:"respond-async" },
         body: JSON.stringify({
           message: text,
           context: {
@@ -681,6 +701,7 @@ export function AssistantDock({
               : "The assistant could not answer.",
         );
       }
+      if(response.status===202){setRemoteBusy(true);setStatusLabel("Working in the background…");return;}
       if (!response.body) throw new Error("The assistant could not answer.");
 
       setStatusLabel("Thinking");
@@ -821,6 +842,7 @@ export function AssistantDock({
     try {
       const response = await fetch(`/api/agent/actions/${pendingConfirmation.id}/confirm`, {
         method: "POST",
+        headers:{Prefer:"respond-async"},
       });
       const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
       if (!response.ok) {
@@ -850,6 +872,9 @@ export function AssistantDock({
       setEditingBrief(false);
       setError(null);
       const confirmSteps = nextStepsFrom(data.nextSteps);
+      if(response.status===202 && data.runId){setRemoteBusy(true);return;}
+      const createdProject=data.project as {id?:string}|undefined;
+      if(createdProject?.id && onGenerated){onGenerated(createdProject.id);return;}
       setNextSteps(confirmSteps);
       if (conversationIdRef.current) {
         await loadConversation(conversationIdRef.current);
@@ -1137,6 +1162,7 @@ export function AssistantDock({
                 </div>
               }
               hasTrailingContent={Boolean(
+                chatProject ||
                 streamingText ||
                   pendingConfirmation ||
                   sending ||
@@ -1212,6 +1238,7 @@ export function AssistantDock({
                       <p className="whitespace-pre-wrap break-words">{streamingText}</p>
                     </div>
                   ) : null}
+                  {chatProject && <GenerationProgress key={chatProject} projectId={chatProject} chat/>}
                   {pendingConfirmation ? (
                     <div className="max-w-[88%] self-start rounded-[14px] bg-warning-soft p-3 mb-3 border border-warning-border">
                       <p className="text-sm font-semibold text-warning-text mb-1">
@@ -1348,7 +1375,7 @@ export function AssistantDock({
                 <button
                   type="button"
                   onClick={() => void send()}
-                  disabled={!draft.trim() || sending || needsCredits}
+                  disabled={!draft.trim() || sending || remoteBusy || needsCredits}
                   aria-label="Send message"
                   className="flex h-11 w-11 shrink-0 items-center justify-center rounded-input bg-primary text-on-primary transition-colors hover:bg-primary-hover disabled:pointer-events-none disabled:opacity-50"
                 >

@@ -51,6 +51,13 @@ const SKIP_KEYS = new Set([
   "network",
   "platform",
   "layout",
+  "tone",
+  "design",
+  "annualPrice",
+  "preset",
+  "aspect",
+  "variant",
+  "alignment",
   "columns",
   "align",
   "background",
@@ -154,7 +161,7 @@ function isText(value: string, includeEmpty: boolean): boolean {
   const trimmed = value.trim();
   if (!trimmed) return includeEmpty;
   if (trimmed.length > 1200) return false;
-  if (!/[A-Za-z]/.test(trimmed)) return false;
+  if (!/\p{L}/u.test(trimmed)) return false;
   if (trimmed.startsWith("{{")) return false;
   return true;
 }
@@ -446,4 +453,3 @@ export function applyTemplateSlots(
 
   return { pages: updated, changed };
 }
-

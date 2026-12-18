@@ -1219,6 +1219,12 @@ export class FakeAiProvider implements AiProvider {
   }
 
   async generateStructured(input: GenerateStructuredInput): Promise<AiResult<unknown>> {
+    if (input.schemaName === "site_generation" || input.schemaName === "template_fill") {
+      const text = input.messages.map((m) => m.content).join("\n");
+      const ids = new Set(Array.from(text.matchAll(/"id"\s*:\s*"([^"]+)"/g), (match) => match[1]!));
+      const slots = [...ids].map((id, i) => ({ id, text: `Sample copy ${i + 1}` }));
+      return { value: { slots }, usage: { inputTokens: 20, outputTokens: slots.length * 10 }, modelId: input.modelId };
+    }
     return { value: {}, usage: { inputTokens: 20, outputTokens: 12 }, modelId: input.modelId };
   }
 

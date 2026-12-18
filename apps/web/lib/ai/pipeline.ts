@@ -60,6 +60,8 @@ import {
 } from "@/lib/subscribe/store";
 import { isShowcasePluginEnabled } from "@/lib/showcase/store";
 
+import { repairSlots,slotProblems, type TemplateFillDraft } from "./template-schema";
+
 export type Admin = ReturnType<typeof createAdminClient>;
 
 export type RunTextTaskInput = {
@@ -70,6 +72,9 @@ export type RunTextTaskInput = {
   userInput: string;
   existingText?: string;
   idempotencyKey?: string;
+  expectedSlots?: string[];
+  // Server-only transaction boundary: moderated page changes and settlement.
+  commitBatch?: (data: TemplateFillDraft, requestId: string, credits: number) => Promise<number>;
   image?: { base64: string; mime: string };
   tuningOverride?: Partial<PromptTuningConfig>;
 };
@@ -442,6 +447,12 @@ async function runTextTaskWithConfig(
 ): Promise<RunTextTaskResult> {
   const config = aiConfig();
   const admin = createAdminClient();
+  const deadline = input.commitBatch ? Date.now() + 95000 : Infinity;
+  function remaining(ms: number) {
+    const budget = Math.min(ms, deadline - Date.now());
+    if (budget < 1000) throw new AiError("AI_TIMEOUT");
+    return budget;
+  }
   let requestId: string | undefined;
   let requestCreatedAt: number | undefined;
   let task: TaskConfig | null = rawTask;
@@ -706,7 +717,7 @@ async function runTextTaskWithConfig(
         provider,
         guard?.modelId,
         `${taskRulesWithTuning}\n\n${input.userInput}\n\n${input.existingText ?? ""}`,
-        AI_TASKS.moderate.timeoutMs,
+        remaining(AI_TASKS.moderate.timeoutMs),
         metadata,
       );
       moderationInputUsage = moderation.usage;
@@ -826,7 +837,7 @@ async function runTextTaskWithConfig(
               messages,
               maxTokens: targetMaxOut,
               temperature: tunedParams.temperature,
-              timeoutMs: callTimeoutMs,
+              timeoutMs: remaining(callTimeoutMs),
               metadata,
               jsonSchema: activeTask.jsonSchema,
               schemaName: activeTask.schemaName,
@@ -850,7 +861,7 @@ async function runTextTaskWithConfig(
           messages,
           maxTokens: targetMaxOut,
           temperature: tunedParams.temperature,
-          timeoutMs: callTimeoutMs,
+          timeoutMs: remaining(callTimeoutMs),
           metadata,
         });
         return { value: parseJsonValue(result.value), usage: result.usage };
@@ -867,17 +878,31 @@ async function runTextTaskWithConfig(
       }
 
       let combinedUsage = first.usage;
-      let validation = activeTask.validate(sanitiseDeep(first.value));
+      const validate = (value: unknown) => {
+        const result = activeTask.validate(sanitiseDeep(value));
+        if (result.ok && input.expectedSlots) {
+          const issues = slotProblems(input.expectedSlots, result.data as TemplateFillDraft);
+          if (issues.length) return { ok: false as const, issues };
+        }
+        return result;
+      };
+      let validation = validate(first.value);
       if (!validation.ok) {
+        const partial=input.expectedSlots?repairSlots(input.expectedSlots,sanitiseDeep(first.value)):null;
+        const targeted=partial && partial.kept.length && partial.missing.length ? partial : null;
         const repair = await callStructured([
           ...composed.messages,
           {
             role: "user",
-            content: `The previous answer did not fit the required format. Fix these problems and return only the corrected JSON: ${validation.issues.join("; ")}`,
+            content: targeted ? `Only return entries for these missing or invalid fields, once each: ${targeted.missing.join(", ")}. Keep the same response format.` : `The previous answer did not fit the required format. Fix these problems and return only the corrected JSON: ${validation.issues.join("; ")}`,
           },
         ]);
         combinedUsage = addUsage(combinedUsage, repair.usage);
-        validation = activeTask.validate(sanitiseDeep(repair.value));
+        const repaired=activeTask.validate(sanitiseDeep(repair.value));
+        if(targeted && repaired.ok){
+          const replacements=(repaired.data as TemplateFillDraft).slots.filter(s=>targeted.missing.includes(s.id));
+          validation=validate({slots:[...targeted.kept,...replacements]});
+        }else validation = validate(repair.value);
         if (!validation.ok) {
           throw new AiError("AI_BAD_RESULT", {
             details: { reason: "repair_failed" },
@@ -979,7 +1004,7 @@ async function runTextTaskWithConfig(
           provider,
           guard?.modelId,
           outputText,
-          AI_TASKS.moderate.timeoutMs,
+          remaining(AI_TASKS.moderate.timeoutMs),
           metadata,
         );
         moderationOutputUsage = outputModeration.usage;
@@ -1058,7 +1083,9 @@ async function runTextTaskWithConfig(
         : 0;
 
     let charged = 0;
-    if (reserved > 0) {
+    if (input.commitBatch) {
+      charged = await input.commitBatch(outputData as TemplateFillDraft, requestId, credits);
+    } else if (reserved > 0) {
       const { data: settled, error: settleError } = await admin.rpc(
         "ai_settle",
         { p_request: requestId, p_actual: credits },

@@ -5,6 +5,22 @@ import { aiConfig, type BedrockEnvConfig } from "./config";
 
 export type AnalyticsWindow = "24h" | "7d" | "30d";
 
+export async function generationHealth(window:AnalyticsWindow){
+  if(!isAdminSupabaseConfigured())return null;
+  const hours=ANALYTICS_WINDOWS.find(item=>item.id===window)?.hours??168;
+  const {data,error}=await createAdminClient().from("site_generation_jobs").select("status,completed,total,credits,retries,error_code,created_at,updated_at,available_at,archetype").gte("created_at",new Date(Date.now()-hours*3600000).toISOString()).order("created_at",{ascending:false}).limit(1000);
+  if(error || !data?.length)return null;
+  const finished=data.filter(row=>row.status==="completed");
+  const failures=data.filter(row=>["failed","partial"].includes(row.status));
+  const times=finished.map(row=>Date.parse(row.updated_at)-Date.parse(row.created_at)).sort((a,b)=>a-b);
+  const counts=new Map<string,number>();
+  for(const row of failures){const reason=`${row.archetype} · part ${row.completed+1} · ${row.error_code}`;counts.set(reason,(counts.get(reason)??0)+1);}
+  return {count:data.length,finished:finished.length,failed:failures.length,partial:failures.filter(row=>row.completed>0).length,
+    overdue:data.filter(row=>["running","queued"].includes(row.status)&&Date.parse(row.available_at)<Date.now()-60000).length,
+    retries:data.reduce((n,row)=>n+row.retries,0),p95:percentile(times,0.95),credits:finished.reduce((n,row)=>n+row.credits,0),
+    errors:[...counts].sort((a,b)=>b[1]-a[1]).slice(0,5)};
+}
+
 export const ANALYTICS_WINDOWS: Array<{
   id: AnalyticsWindow;
   label: string;

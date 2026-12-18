@@ -23,6 +23,7 @@ export type BuiltFile = {
 };
 
 export type PublishImage = {
+  variants?: Array<{width:number;bytes:Uint8Array}>;
   id: string;
   filename?: string;
   path?: string;
@@ -33,6 +34,13 @@ export type PublishImage = {
   mime?: string | null;
   bytes: Uint8Array;
 };
+
+type PublishedImage = {src:string;alt?:string;width?:number|null;height?:number|null;srcset?:string};
+function imageHints(image:PublishedImage,hero=false){
+  const dimensions=image.width && image.height && Number.isSafeInteger(image.width) && Number.isSafeInteger(image.height)?` width="${image.width}" height="${image.height}"`:"";
+  const sources=image.srcset?` srcset="${escapeHtml(image.srcset)}" sizes="(min-width: 960px) ${hero?"55vw":"50vw"}, 100vw"`:"";
+  return `${dimensions}${sources} decoding="async" ${hero?'loading="eager" fetchpriority="high"':'loading="lazy"'}`;
+}
 
 export type SocialLink = {
   network: string;
@@ -556,7 +564,7 @@ function renderVideoEmbedHtml(rawUrl: string, title = "Embedded video"): string 
 
 type RenderHtmlContext = {
   settings: SiteSettings;
-  images: Map<string, { src: string; alt?: string }>;
+  images: Map<string, PublishedImage>;
   pageHrefById: Map<string, string>;
   contactEnabled: boolean;
   subscribeEnabled: boolean;
@@ -997,7 +1005,7 @@ function renderShowcaseVisualHtml(
         : "";
   const img = imgId ? ctx.images.get(imgId) : undefined;
   const mediaInner = img
-    ? `<img src="${escapeHtml(img.src)}" alt="${escapeHtml(String(item.alt ?? title ?? img.alt ?? ""))}" class="${
+    ? `<img src="${escapeHtml(img.src)}"${imageHints(img)} alt="${escapeHtml(String(item.alt ?? title ?? img.alt ?? ""))}" class="${
         contain ? "gs-sc-img gs-sc-img--contain" : "gs-sc-img"
       }">`
     : `<div class="gs-sc-art" data-gs-tone-idx="${idx % 4}"><span class="gs-sc-art-label">${escapeHtml(
@@ -1388,7 +1396,7 @@ function renderCardItemHtml(
   if (indexLabel) parts.push(`<span class="gs-index-num">${escapeHtml(indexLabel)}</span>`);
   if (itemImg) {
     parts.push(
-      `<img src="${escapeHtml(itemImg.src)}" alt="${escapeHtml(String(item.alt ?? item.name ?? item.title ?? itemImg.alt ?? ""))}" class="gs-card-img">`,
+      `<img src="${escapeHtml(itemImg.src)}"${imageHints(itemImg)} alt="${escapeHtml(String(item.alt ?? item.name ?? item.title ?? itemImg.alt ?? ""))}" class="gs-card-img">`,
     );
   }
   parts.push(`<div class="gs-card-body"><div class="gs-card-head"><div>`);
@@ -1532,7 +1540,7 @@ function renderSmartBlockHtml(
   if (type === "image-text") {
     const reverseAttr = layout === "split-reverse" ? ' data-gs-reverse="true"' : "";
     const mediaHtml = img
-      ? `<div class="gs-split-media"><img src="${escapeHtml(img.src)}" alt="${escapeHtml(img.alt ?? heading)}"></div>`
+      ? `<div class="gs-split-media"><img src="${escapeHtml(img.src)}"${imageHints(img)} alt="${escapeHtml(img.alt ?? heading)}"></div>`
       : "";
     const textHtml = `<div>${eyebrow ? `<p class="gs-badge">${escapeHtml(eyebrow)}</p>` : ""}${
       heading ? `<h2>${escapeHtml(heading)}</h2>` : ""
@@ -1599,7 +1607,7 @@ function renderSmartBlockHtml(
     layout !== "statement";
 
   if (isSplitHero && img) {
-    const mediaHtml = `<div class="gs-hero-media"><img src="${escapeHtml(img.src)}" alt="${escapeHtml(img.alt ?? heading)}"></div>`;
+    const mediaHtml = `<div class="gs-hero-media"><img src="${escapeHtml(img.src)}"${imageHints(img,true)} alt="${escapeHtml(img.alt ?? heading)}"></div>`;
     const copyHtml = `<div class="gs-hero-copy">${copyParts.join("")}${actionsParts.join("")}</div>`;
     inner.push(
       `<div class="gs-hero-grid">${
@@ -1611,7 +1619,7 @@ function renderSmartBlockHtml(
     inner.push(...copyParts);
     if (img) {
       inner.push(
-        `<img src="${escapeHtml(img.src)}" alt="${escapeHtml(img.alt ?? heading)}" style="width:100%;max-height:420px;object-fit:cover;border-radius:var(--s-radius);margin-top:16px">`,
+        `<img src="${escapeHtml(img.src)}"${imageHints(img,type==="hero")} alt="${escapeHtml(img.alt ?? heading)}" style="width:100%;max-height:420px;object-fit:cover;border-radius:var(--s-radius);margin-top:16px">`,
       );
     }
     inner.push(...actionsParts);
@@ -1649,7 +1657,7 @@ function renderSmartBlockHtml(
         inner.push(`<div class="gs-tab-feature">`);
         if (tabImg) {
           inner.push(
-            `<img src="${escapeHtml(tabImg.src)}" alt="${escapeHtml(tabImg.alt ?? String(tab.label ?? ""))}" class="gs-tab-feature-img">`,
+            `<img src="${escapeHtml(tabImg.src)}"${imageHints(tabImg)} alt="${escapeHtml(tabImg.alt ?? String(tab.label ?? ""))}" class="gs-tab-feature-img">`,
           );
         }
         if (tabIntro) inner.push(`<p class="gs-tab-intro">${escapeHtml(tabIntro)}</p>`);
@@ -1839,7 +1847,7 @@ function renderV5NodeHtml(
       const img = id ? ctx.images.get(id) : undefined;
       if (!img) return "";
       const clsAttr = extraClasses ? ` class="${escapeHtml(extraClasses)}"` : "";
-      return `<img${idAttr}${dataAttr}${clsAttr} src="${escapeHtml(img.src)}" alt="${escapeHtml(
+      return `<img${idAttr}${dataAttr}${clsAttr} src="${escapeHtml(img.src)}"${imageHints(img)} alt="${escapeHtml(
         String(props.alt ?? img.alt ?? ""),
       )}">`;
     }
@@ -2492,7 +2500,8 @@ function schemaOrgTypeForBusiness(
     if (norm.includes("bakery") || norm.includes("pastry")) return "Bakery";
     if (norm.includes("cafe") || norm.includes("coffee")) return "CafeOrCoffeeShop";
     if (norm.includes("restaurant") || norm.includes("bistro") || norm.includes("diner") || norm.includes("food")) return "Restaurant";
-    if (norm.includes("bar") || norm.includes("pub") || norm.includes("brewery")) return "BarOrPub";
+    if (/\b(bar|pub|brewery)\b/.test(norm)) return "BarOrPub";
+    if (/\b(personal portfolio|freelancer)\b/.test(norm)) return "Person";
     if (norm.includes("salon") || norm.includes("beauty")) return "BeautySalon";
     if (norm.includes("hair") || norm.includes("barber")) return "HairSalon";
     if (norm.includes("spa")) return "DaySpa";
@@ -2574,6 +2583,12 @@ function buildJsonLd(input: {
     graph.push(org);
   }
 
+  if(input.pagePath!=="/" && !input.page.noindex){
+    graph.push({"@type":"BreadcrumbList",itemListElement:[
+      {"@type":"ListItem",position:1,name:siteName,item:`${input.siteOrigin}/`},
+      {"@type":"ListItem",position:2,name:input.page.title,item:input.canonical}
+    ]});
+  }
   const faqItems = collectFaqItemsFromPage(input.page);
   if (faqItems.length > 0) {
     graph.push({
@@ -2609,7 +2624,7 @@ export function renderHtml(input: {
   activePlugins?: string[];
   thirdPartyPlugins?: NormalizedSandboxPlugin[];
   nav: Array<{ label: string; href: string; pageId?: string }>;
-  images: Map<string, { src: string; alt?: string }>;
+  images: Map<string, PublishedImage>;
   logoUrl: string | null;
   ogImageUrl: string | null;
   contactEnabled?: boolean;
@@ -2863,7 +2878,7 @@ export function buildSite(input: BuildSiteInput): {
     return "webp";
   };
 
-  const imageMap = new Map<string, { src: string; alt?: string }>();
+  const imageMap = new Map<string, PublishedImage>();
   const imageByPath = new Map<string, { src: string; alt?: string }>();
   const firstRasterImageIds: string[] = [];
   for (const img of input.images ?? []) {
@@ -2875,7 +2890,14 @@ export function buildSite(input: BuildSiteInput): {
       contentType: mime,
       size: img.bytes.byteLength,
     };
-    const entry = { src: `/${filePath}`, alt: img.alt ?? "" };
+    const sources:string[]=[];
+    for(const variant of img.variants??[]){
+      const path=`media/${img.id}-${variant.width}w.webp`;
+      files[path]={body:variant.bytes,size:variant.bytes.byteLength,contentType:"image/webp"};
+      sources.push(`/${path} ${variant.width}w`);
+    }
+    if(sources.length && img.width)sources.push(`/${filePath} ${img.width}w`);
+    const entry = { src: `/${filePath}`, alt: img.alt ?? "",width:img.width,height:img.height,srcset:sources.join(", ") };
     imageMap.set(img.id, entry);
     if (img.path) {
       const cleanPath = img.path.trim().replace(/^\/+/, "");
@@ -2955,7 +2977,6 @@ export function buildSite(input: BuildSiteInput): {
 
   const allowIndexing = input.settings.seo?.allowIndexing !== false;
   const sitemapIncludeImages = input.settings.seo?.sitemapIncludeImages !== false;
-  const builtDateIso = (input.builtAt ?? new Date()).toISOString();
   const sitemapUrls: string[] = [];
 
   for (const page of input.pages) {
@@ -3002,7 +3023,7 @@ export function buildSite(input: BuildSiteInput): {
         }
       }
       sitemapUrls.push(
-        `  <url><loc>${escapeXml(canonical)}</loc><lastmod>${escapeXml(builtDateIso)}</lastmod>${imageTags.join("")}</url>`,
+        `  <url><loc>${escapeXml(canonical)}</loc>${imageTags.join("")}</url>`,
       );
     }
   }

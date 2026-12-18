@@ -8,15 +8,21 @@ import {
   verifyAgentProject,
 } from "@/lib/agent/conversations";
 import { getAssistantFeature } from "@/lib/agent/settings";
+import { updateCreateSiteBriefSchema } from "@/lib/agent/tools";
+import { parseDesignPrefs } from "@/lib/ai/design-prefs";
 
 const createSchema = z.object({
   projectId: z.string().uuid().nullable().optional(),
+  wizardBrief: updateCreateSiteBriefSchema.optional(),
 });
 
 export async function GET() {
   const actor = await getAgentActor();
   if (!actor) {
-    return NextResponse.json({ error: "Please sign in again." }, { status: 401 });
+    return NextResponse.json(
+      { error: "Please sign in again." },
+      { status: 401 },
+    );
   }
   if (!canUseAssistant(actor.role)) {
     return NextResponse.json(
@@ -49,7 +55,10 @@ export async function GET() {
 export async function POST(request: Request) {
   const actor = await getAgentActor();
   if (!actor) {
-    return NextResponse.json({ error: "Please sign in again." }, { status: 401 });
+    return NextResponse.json(
+      { error: "Please sign in again." },
+      { status: 401 },
+    );
   }
   if (!canUseAssistant(actor.role)) {
     return NextResponse.json(
@@ -64,7 +73,10 @@ export async function POST(request: Request) {
 
   const parsed = createSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
-    return NextResponse.json({ error: "That request is not valid." }, { status: 400 });
+    return NextResponse.json(
+      { error: "That request is not valid." },
+      { status: 400 },
+    );
   }
 
   try {
@@ -80,6 +92,15 @@ export async function POST(request: Request) {
       teamId: actor.teamId,
       userId: actor.userId,
       projectId,
+      wizardBrief:
+        !projectId && parsed.data.wizardBrief
+          ? {
+              ...parsed.data.wizardBrief,
+              designPrefs: parseDesignPrefs(
+                parsed.data.wizardBrief.designPrefs,
+              ),
+            }
+          : undefined,
     });
     return NextResponse.json({ conversation }, { status: 201 });
   } catch (error) {

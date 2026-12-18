@@ -588,7 +588,7 @@ const SmartBlock = React.memo(function SmartBlock({
           >
             {img ? (
               <div className="gs-split-media" data-gs-part="image">
-                <img src={img.src} alt={img.alt ?? heading ?? ""} />
+                <img src={img.src} width={img.width} height={img.height} loading="lazy" decoding="async" alt={img.alt ?? heading ?? ""} />
               </div>
             ) : null}
             <div>
@@ -670,7 +670,7 @@ const SmartBlock = React.memo(function SmartBlock({
             {layout === "card-over-image" ? (
               <>
                 <div className="gs-hero-media" data-gs-part="image">
-                  <img src={img.src} alt={img.alt ?? heading ?? ""} />
+                  <img src={img.src} width={img.width} height={img.height} loading="eager" fetchPriority="high" decoding="async" alt={img.alt ?? heading ?? ""} />
                 </div>
                 <div className="gs-hero-copy">
                   {eyebrow ? <p className="gs-badge" data-gs-part="eyebrow">{eyebrow}</p> : null}
@@ -690,7 +690,7 @@ const SmartBlock = React.memo(function SmartBlock({
                   {actions}
                 </div>
                 <div className="gs-hero-media" data-gs-part="image">
-                  <img src={img.src} alt={img.alt ?? heading ?? ""} />
+                  <img src={img.src} width={img.width} height={img.height} loading="eager" fetchPriority="high" decoding="async" alt={img.alt ?? heading ?? ""} />
                 </div>
               </>
             )}
@@ -916,7 +916,7 @@ const NodeView = React.memo(function NodeView({
       const id = typeof props.imageId === "string" ? props.imageId : "";
       const img = id && ctx?.getImage ? ctx.getImage(id) : null;
       return img ? (
-        <img {...commonProps} src={img.src} alt={String(props.alt ?? img.alt ?? "")} />
+        <img {...commonProps} src={img.src} width={img.width} height={img.height} loading="lazy" decoding="async" alt={String(props.alt ?? img.alt ?? "")} />
       ) : (
         <div {...commonProps} className={["gs-card", extraClasses].filter(Boolean).join(" ")}>
           Image placeholder

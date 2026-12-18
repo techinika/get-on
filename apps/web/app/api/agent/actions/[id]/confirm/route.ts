@@ -1,9 +1,17 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { canUseAssistant, getAgentActor } from "@/lib/agent/auth";
 import { executeSiteDraft } from "@/lib/agent/site-draft";
-import { createSiteFromBrief, type SiteBrief } from "@/lib/agent/site-generation";
-import { appendAgentMessage, finishOpenRunsForConversation } from "@/lib/agent/conversations";
+import {
+  createSiteFromBrief,
+  type SiteBrief,
+} from "@/lib/agent/site-generation";
+import {
+  appendAgentMessage,
+  finishOpenRunsForConversation,
+  startAgentRun,
+  finishAgentRun,
+} from "@/lib/agent/conversations";
 import { getAssistantFeature } from "@/lib/agent/settings";
 import { executePendingAgentTool } from "@/lib/agent/tools";
 import { friendlyError } from "@/lib/errors";
@@ -26,7 +34,12 @@ async function safeFinishRuns(
   errorCode: string | null = null,
 ): Promise<void> {
   try {
-    await finishOpenRunsForConversation(admin, conversationId, status, errorCode);
+    await finishOpenRunsForConversation(
+      admin,
+      conversationId,
+      status,
+      errorCode,
+    );
   } catch {
     // Non-fatal cleanup.
   }
@@ -66,12 +79,17 @@ export async function POST(
 
     const { data: action, error } = await admin
       .from("agent_pending_actions")
-      .select("id, conversation_id, tool_name, arguments, status, expires_at, user_id, team_id")
+      .select(
+        "id, conversation_id, tool_name, arguments, status, expires_at, user_id, team_id",
+      )
       .eq("id", id)
       .maybeSingle();
     if (error || !action) {
       return NextResponse.json(
-        { error: "AGENT_ACTION_NOT_FOUND", message: "That action could not be found." },
+        {
+          error: "AGENT_ACTION_NOT_FOUND",
+          message: "That action could not be found.",
+        },
         { status: 404 },
       );
     }
@@ -85,6 +103,24 @@ export async function POST(
       );
     }
     if (action.status !== "pending") {
+      if (
+        action.tool_name === "generate_site" &&
+        action.status === "executed"
+      ) {
+        const { data: job } = await admin
+          .from("site_generation_jobs")
+          .select("project_id,status")
+          .eq("team_id", actor.teamId)
+          .eq("user_id", actor.userId)
+          .eq("request_key", `action:${id}`)
+          .maybeSingle();
+        if (job)
+          return NextResponse.json({
+            project: { id: job.project_id },
+            ai: { status: job.status },
+            nextSteps: siteCreatedNextSteps(job.project_id).slice(0, 1),
+          });
+      }
       return NextResponse.json(
         {
           error: "AGENT_ACTION_RESOLVED",
@@ -94,8 +130,17 @@ export async function POST(
       );
     }
     if (new Date(action.expires_at) < new Date()) {
-      await admin.from("agent_pending_actions").update({ status: "expired" }).eq("id", id);
-      await safeFinishRuns(admin, String(action.conversation_id), "failed", "AGENT_ACTION_EXPIRED");
+      await admin
+        .from("agent_pending_actions")
+        .update({ status: "expired" })
+        .eq("id", id)
+        .eq("status", "pending");
+      await safeFinishRuns(
+        admin,
+        String(action.conversation_id),
+        "failed",
+        "AGENT_ACTION_EXPIRED",
+      );
       return NextResponse.json(
         {
           error: "AGENT_ACTION_EXPIRED",
@@ -109,14 +154,22 @@ export async function POST(
     if (toolName === "create_site") {
       const result = await executeSiteDraft(admin, id, actor);
       if (!result.ok) {
-        await safeFinishRuns(admin, String(action.conversation_id), "failed", result.code);
+        await safeFinishRuns(
+          admin,
+          String(action.conversation_id),
+          "failed",
+          result.code,
+        );
         return NextResponse.json(
           { error: result.code, message: confirmSiteErrorMessage(result.code) },
           { status: 409 },
         );
       }
       return NextResponse.json(
-        { project: result.project, nextSteps: siteCreatedNextSteps(result.project.id) },
+        {
+          project: result.project,
+          nextSteps: siteCreatedNextSteps(result.project.id),
+        },
         { status: 200 },
       );
     }
@@ -133,58 +186,46 @@ export async function POST(
             ? args
             : undefined;
       if (!brief) {
-        await safeFinishRuns(admin, String(action.conversation_id), "failed", "MISSING_BRIEF");
+        await safeFinishRuns(
+          admin,
+          String(action.conversation_id),
+          "failed",
+          "MISSING_BRIEF",
+        );
         return NextResponse.json(
-          { error: "MISSING_BRIEF", message: "This action is missing its website details." },
+          {
+            error: "MISSING_BRIEF",
+            message: "This action is missing its website details.",
+          },
           { status: 409 },
         );
       }
       const result = await createSiteFromBrief(
         admin,
         actor,
-        String(action.conversation_id),
+        id,
         brief as SiteBrief,
       );
       if (!result.ok) {
-        await safeFinishRuns(admin, String(action.conversation_id), "failed", result.code);
+        await safeFinishRuns(
+          admin,
+          String(action.conversation_id),
+          "failed",
+          result.code,
+        );
         return NextResponse.json(
-          { error: result.code, message: result.message, upgrade_hint: result.upgrade_hint },
+          { error: result.code, message: result.message },
           { status: 409 },
         );
-      }
-
-      await admin
-        .from("agent_pending_actions")
-        .update({ status: "executed", resolved_at: new Date().toISOString() })
-        .eq("id", id);
-
-      const fallbackNote =
-        result.ai.status === "fallback"
-          ? ` Note: AI copywriting fell back to a starter page (${friendlyError(result.ai.code ?? "UNKNOWN")}).`
-          : "";
-      const assistantText = `Your draft website “${result.project.name}” is ready at ${`https://${result.project.subdomain}.get-on.tech`}. It is not published yet — you can open it from your dashboard to keep editing, or ask me to publish it.${fallbackNote}`;
-      try {
-        await appendAgentMessage(admin, {
-          conversationId: String(action.conversation_id),
-          teamId: actor.teamId,
-          userId: null,
-          role: "assistant",
-          content: assistantText,
-          credits: result.credits,
-        });
-        await safeFinishRuns(admin, String(action.conversation_id), "succeeded");
-      } catch {
-        // Best effort to surface the result in the chat.
       }
 
       return NextResponse.json(
         {
           project: result.project,
-          credits: result.credits,
           ai: result.ai,
-          nextSteps: siteCreatedNextSteps(result.project.id),
+          nextSteps: siteCreatedNextSteps(result.project.id).slice(0, 1),
         },
-        { status: 200 },
+        { status: 202 },
       );
     }
 
@@ -196,14 +237,84 @@ export async function POST(
       toolName === "send_reply" ||
       toolName === "generate_page"
     ) {
-      const result = await executePendingAgentTool(admin, actor, {
-        id: String(action.id),
-        conversation_id: String(action.conversation_id),
-        tool_name: toolName,
-        arguments: action.arguments,
-      });
+      const execute = () =>
+        executePendingAgentTool(admin, actor, {
+          id: String(action.id),
+          conversation_id: String(action.conversation_id),
+          tool_name: toolName,
+          arguments: action.arguments,
+        });
+      if (request.headers.get("prefer") === "respond-async") {
+        const conversationId = String(action.conversation_id);
+        const run = await startAgentRun(admin, {
+          conversationId,
+          userId: actor.userId,
+          teamId: actor.teamId,
+        });
+        if (!run.ok)
+          return NextResponse.json(
+            {
+              error: run.code,
+              message: "The previous request is still running.",
+            },
+            { status: 409 },
+          );
+        const claim = await admin
+          .from("agent_pending_actions")
+          .update({ status: "confirmed" })
+          .eq("id", id)
+          .eq("status", "pending")
+          .gt("expires_at", new Date().toISOString())
+          .select("id")
+          .maybeSingle();
+        if (!claim.data) {
+          await finishAgentRun(admin, run.id, { status: "cancelled" });
+          return NextResponse.json(
+            {
+              error: "AGENT_ACTION_RESOLVED",
+              message: "This request is no longer pending.",
+            },
+            { status: 409 },
+          );
+        }
+        after(async () => {
+          let errorCode: string | null = "AGENT_FAILED";
+          try {
+            const result = await execute();
+            errorCode = result.ok ? null : result.code;
+            await appendAgentMessage(admin, {
+              conversationId,
+              teamId: actor.teamId,
+              userId: null,
+              role: "assistant",
+              content: result.message,
+              credits: result.ok ? result.credits : 0,
+            });
+          } finally {
+            await admin
+              .from("agent_pending_actions")
+              .update({
+                status: errorCode ? "failed" : "executed",
+                resolved_at: new Date().toISOString(),
+              })
+              .eq("id", id)
+              .eq("status", "confirmed");
+            await finishAgentRun(admin, run.id, {
+              status: errorCode ? "failed" : "succeeded",
+              errorCode,
+            });
+          }
+        });
+        return NextResponse.json({ runId: run.id }, { status: 202 });
+      }
+      const result = await execute();
       if (!result.ok) {
-        await safeFinishRuns(admin, String(action.conversation_id), "failed", result.code);
+        await safeFinishRuns(
+          admin,
+          String(action.conversation_id),
+          "failed",
+          result.code,
+        );
         return NextResponse.json(
           { error: result.code, message: result.message },
           { status: result.status ?? 409 },
@@ -224,7 +335,11 @@ export async function POST(
           content: result.message,
           credits: result.credits ?? 0,
         });
-        await safeFinishRuns(admin, String(action.conversation_id), "succeeded");
+        await safeFinishRuns(
+          admin,
+          String(action.conversation_id),
+          "succeeded",
+        );
       } catch {
         // Best effort to surface the result in the chat.
       }
@@ -242,7 +357,10 @@ export async function POST(
     }
 
     return NextResponse.json(
-      { error: "AGENT_ACTION_UNSUPPORTED", message: "This action is not supported." },
+      {
+        error: "AGENT_ACTION_UNSUPPORTED",
+        message: "This action is not supported.",
+      },
       { status: 409 },
     );
   } catch (unexpected) {

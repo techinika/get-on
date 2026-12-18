@@ -2,7 +2,7 @@
 
 import { Label, Textarea } from "@/components/ui/input";
 
-const MAX_ABOUT = 300;
+const MAX_ABOUT = 3000;
 
 export function StepAbout({
   value,

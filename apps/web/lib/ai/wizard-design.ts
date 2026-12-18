@@ -96,10 +96,12 @@ export function applyWizardDesignToPages(
     contactBlock?: Block | null;
     includeSubscribeForm?: boolean;
     subscribeBlock?: Block | null;
+    excluded?: string[];
   },
 ): MaterializedPage[] {
   const wanted = new Set(decision.pages);
   const includedTypes = new Set(decision.sectionPlan.map((item) => item.type));
+  const excluded=new Set(options.excluded?.map(s=>s.toLowerCase()));
   const pool = new Map<string, Block>();
   for (const page of pages) {
     for (const block of page.blocks) {
@@ -107,11 +109,12 @@ export function applyWizardDesignToPages(
     }
   }
   const withDesign = pages
-    .filter((page) => page.isHome || wanted.has(page.key))
+    .filter((page) => page.isHome || (!excluded.has(page.key) && (wanted.has(page.key) || pages.length<=decision.pages.length)))
     .map((page) => {
       let blocks = page.blocks
         .filter(
           (block) =>
+            !excluded.has(block.type) &&
             (options.includeContactForm || !isContactForm(block)) &&
             (options.includeSubscribeForm || !isSubscribeForm(block)),
         )
@@ -128,17 +131,20 @@ export function applyWizardDesignToPages(
         });
 
       if (page.isHome) {
-        blocks = blocks.filter((block) => includedTypes.has(block.type));
+        // Keep industry sections (menus, portfolios, etc.) that have no
+        // equivalent in the generic hero/features/CTA design vocabulary.
+        blocks = blocks.filter((block) => includedTypes.has(block.type) || !["testimonials","pricing","stats"].includes(block.type));
         for (const item of decision.sectionPlan) {
           if (
             item.type === "contact-form" ||
+            excluded.has(item.type) ||
             item.type === "subscribe-form" ||
             blocks.some((block) => block.type === item.type)
           ) {
             continue;
           }
           const source = pool.get(item.type);
-          if (source) blocks.push(cloneBlock(source));
+          if (source) blocks.splice(Math.max(1,blocks.length-1),0,cloneBlock(source));
         }
         if (
           options.includeContactForm &&

@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { Button } from "@/components/ui/button";
 
 /**
@@ -25,9 +26,9 @@ export function CookieConsent() {
       <div className="mx-auto flex w-full max-w-[1120px] flex-col gap-3 min-[768px]:flex-row min-[768px]:items-center min-[768px]:justify-between">
         <p className="max-w-[70ch] text-[15px] leading-6 text-text">
           We use cookies to keep the site working. We do not use advertising cookies. Read our{" "}
-          <a href="/cookies" className="font-semibold text-primary underline underline-offset-[3px]">
+          <Link href="/cookies" className="font-semibold text-primary underline underline-offset-[3px]">
             Cookie Policy
-          </a>
+          </Link>
           .
         </p>
         <div className="flex shrink-0 gap-2">

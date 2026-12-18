@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import "@get-on/renderer/styles.css";
 import type { ReactNode } from "react";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";

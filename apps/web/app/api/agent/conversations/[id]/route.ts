@@ -15,7 +15,10 @@ export async function GET(
 ) {
   const actor = await getAgentActor();
   if (!actor) {
-    return NextResponse.json({ error: "Please sign in again." }, { status: 401 });
+    return NextResponse.json(
+      { error: "Please sign in again." },
+      { status: 401 },
+    );
   }
   if (!canUseAssistant(actor.role)) {
     return NextResponse.json(
@@ -41,7 +44,7 @@ export async function GET(
       return NextResponse.json({ error: "Chat not found." }, { status: 404 });
     }
     const nowIso = new Date().toISOString();
-    const [messages, balance, pendingRes] = await Promise.all([
+    const [messages, balance, pendingRes, run, last] = await Promise.all([
       listAgentMessages(admin, conversation.id),
       getAgentBalance(admin, actor.teamId),
       admin
@@ -54,13 +57,31 @@ export async function GET(
         .order("created_at", { ascending: false })
         .limit(1)
         .maybeSingle(),
+      admin
+        .from("agent_runs")
+        .select("status,error_code,created_at")
+        .eq("conversation_id", conversation.id)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+      admin
+        .from("agent_messages")
+        .select("tool_output")
+        .eq("conversation_id", conversation.id)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
     ]);
 
     const pendingRow = pendingRes?.data as
       | {
           id: string;
           tool_name: string;
-          preview?: { name?: string; address?: string; summary?: string } | null;
+          preview?: {
+            name?: string;
+            address?: string;
+            summary?: string;
+          } | null;
           estimated_credits: number | null;
           expires_at: string;
         }
@@ -72,7 +93,8 @@ export async function GET(
           id: pendingRow.id,
           tool: pendingRow.tool_name,
           summary:
-            typeof pendingRow.preview?.summary === "string" && pendingRow.preview.summary.trim()
+            typeof pendingRow.preview?.summary === "string" &&
+            pendingRow.preview.summary.trim()
               ? pendingRow.preview.summary.trim()
               : pendingRow.preview?.name && pendingRow.preview?.address
                 ? `Create the website “${pendingRow.preview.name}” at ${pendingRow.preview.address}.get-on.tech`
@@ -82,14 +104,22 @@ export async function GET(
         }
       : null;
 
+    const savedSteps = last.data?.tool_output?.nextSteps;
     const nextSteps = pendingConfirmation
       ? []
-      : messages.length > 0
-        ? buildAgentNextSteps({ projectId: conversation.projectId })
-        : [];
+      : Array.isArray(savedSteps)
+        ? savedSteps
+        : messages.length > 0
+          ? buildAgentNextSteps({ projectId: conversation.projectId })
+          : [];
 
     return NextResponse.json({
       conversation,
+      busy:
+        !!run.data &&
+        ["queued", "running"].includes(run.data.status) &&
+        Date.parse(run.data.created_at) > Date.now() - 150000,
+      runError: run.data?.status === "failed" ? run.data.error_code : null,
       messages,
       balance,
       pendingConfirmation,

@@ -6,7 +6,9 @@ import { isSessionUsable } from "@/lib/security/session-check";
 const PROTECTED = ["/dashboard", "/onboarding"];
 
 export async function proxy(request: NextRequest) {
-  const { response, user, session } = await updateSession(request);
+  const { response, user, session } = request.nextUrl.pathname === "/"
+    ? { response: NextResponse.next(), user: null, session: null }
+    : await updateSession(request);
 
   const ref = request.nextUrl.searchParams.get("ref");
   const path = request.nextUrl.pathname;

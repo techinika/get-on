@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { LandingHeader } from "@/components/landing/header";
 import { LandingHero } from "@/components/landing/hero";
 import { LandingHowItWorks } from "@/components/landing/how-it-works";
@@ -6,17 +7,49 @@ import { LandingPricing } from "@/components/landing/pricing";
 import { LandingFaq } from "@/components/landing/faq";
 import { LandingFinalCta } from "@/components/landing/final-cta";
 import { LandingFooter } from "@/components/landing/footer";
-import { cookies } from "next/headers";
-import { createClient } from "@/lib/supabase/server";
-import { initialsFrom } from "@/lib/viewer";
-import type { Viewer } from "@/lib/viewer";
+import { LandingViewer } from "@/components/landing/viewer";
 
-export default async function Home() {
-  const viewer = await getViewer();
-
+export const metadata: Metadata = {
+  title: { absolute: "AI Website Builder for Small Businesses | Get-On" },
+  alternates: { canonical: "/" },
+};
+export default function Home() {
+  const url = new URL(process.env.NEXT_PUBLIC_SITE_URL || "https://get-on.tech")
+    .origin;
+  const graph = {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "Organization",
+        name: "Get-On",
+        url,
+        "@id": `${url}/#organization`,
+      },
+      {
+        "@type": "WebSite",
+        name: "Get-On",
+        url,
+        publisher: { "@id": `${url}/#organization` },
+      },
+      {
+        "@type": "SoftwareApplication",
+        name: "Get-On",
+        url,
+        applicationCategory: "BusinessApplication",
+        operatingSystem: "Web browser",
+        offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+      },
+    ],
+  };
   return (
-    <>
-      <LandingHeader viewer={viewer} />
+    <LandingViewer>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(graph).replace(/</g, "\\u003c"),
+        }}
+      />
+      <LandingHeader />
       <main>
         <LandingHero />
         <LandingHowItWorks />
@@ -26,39 +59,6 @@ export default async function Home() {
         <LandingFinalCta />
       </main>
       <LandingFooter />
-    </>
+    </LandingViewer>
   );
-}
-
-/**
- * The signed-in person, or null when nobody is signed in. The auth cookie is
- * checked first, so a visitor who is not signed in costs no request to the
- * auth server.
- */
-async function getViewer(): Promise<Viewer | null> {
-  const cookieStore = await cookies();
-  const signedIn = cookieStore
-    .getAll()
-    .some((cookie) => cookie.name.startsWith("sb-") && cookie.name.includes("auth-token"));
-  if (!signedIn) return null;
-
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return null;
-
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("full_name")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  const name = profile?.full_name ?? user.email ?? "Account";
-  return {
-    id: user.id,
-    name,
-    email: user.email ?? "",
-    initials: initialsFrom(profile?.full_name, user.email),
-  };
 }

@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { z } from "zod";
 import { aiErrorMessage } from "@get-on/ai";
 import { sanitiseText } from "@/lib/ai/guards";
@@ -38,7 +38,9 @@ const bodySchema = z.object({
 });
 
 function streamResponse(
-  run: (send: (event: AgentStreamEvent, data: unknown) => void) => Promise<void>,
+  run: (
+    send: (event: AgentStreamEvent, data: unknown) => void,
+  ) => Promise<void>,
 ): Response {
   const encoder = new TextEncoder();
   let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
@@ -104,7 +106,10 @@ export async function POST(
 ) {
   const actor = await getAgentActor();
   if (!actor) {
-    return NextResponse.json({ error: "Please sign in again." }, { status: 401 });
+    return NextResponse.json(
+      { error: "Please sign in again." },
+      { status: 401 },
+    );
   }
   if (!canUseAssistant(actor.role)) {
     return NextResponse.json(
@@ -119,12 +124,18 @@ export async function POST(
 
   const parsed = bodySchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
-    return NextResponse.json({ error: "That message is not valid." }, { status: 400 });
+    return NextResponse.json(
+      { error: "That message is not valid." },
+      { status: 400 },
+    );
   }
 
   const message = sanitiseText(parsed.data.message, 8000).trim();
   if (!message) {
-    return NextResponse.json({ error: "Please write a message first." }, { status: 400 });
+    return NextResponse.json(
+      { error: "Please write a message first." },
+      { status: 400 },
+    );
   }
 
   const { id } = await params;
@@ -160,7 +171,7 @@ export async function POST(
     );
   }
 
-  const [projectContext, teamResources] = await Promise.all([
+  const [projectContext, teamResources, saved] = await Promise.all([
     conversation.projectId
       ? getAgentProjectContext(
           admin,
@@ -174,10 +185,18 @@ export async function POST(
       actor.planId,
       conversation.projectId,
     ).catch(() => null),
+    admin
+      .from("agent_conversations")
+      .select("flow_state")
+      .eq("id", conversation.id)
+      .eq("team_id", actor.teamId)
+      .eq("user_id", actor.userId)
+      .maybeSingle(),
   ]);
 
   const baseContext: AgentPageContext = {
     route: "",
+    creationState: saved.data?.flow_state,
     pageTitle: conversation.title,
     projectName: projectContext?.projectName ?? conversation.title,
     teamName: actor.teamName,
@@ -198,16 +217,29 @@ export async function POST(
     };
   }
 
-  return streamResponse(async (send) => {
+  const background = request.headers.get("prefer") === "respond-async";
+  const userMessage = await appendAgentMessage(admin, {
+    conversationId: conversation.id,
+    teamId: actor.teamId,
+    userId: actor.userId,
+    role: "user",
+    content: message,
+  }).catch(() => null);
+  if (!userMessage) {
+    await finishAgentRun(admin, run.id, {
+      status: "failed",
+      errorCode: "AGENT_MESSAGE_FAILED",
+    });
+    return NextResponse.json(
+      { error: "We couldn’t save your message. Please try again." },
+      { status: 503 },
+    );
+  }
+  const answer = async (
+    send: (event: AgentStreamEvent, data: unknown) => void,
+  ) => {
     let runFinished = false;
     try {
-      const userMessage = await appendAgentMessage(admin, {
-        conversationId: conversation.id,
-        teamId: actor.teamId,
-        userId: actor.userId,
-        role: "user",
-        content: message,
-      });
       send("message", userMessage);
       send("status", { label: "Thinking" });
 
@@ -223,6 +255,14 @@ export async function POST(
       });
 
       if (!result.ok) {
+        if (background)
+          await appendAgentMessage(admin, {
+            conversationId: conversation.id,
+            teamId: actor.teamId,
+            userId: null,
+            role: "assistant",
+            content: result.message,
+          });
         await finishAgentRun(admin, run.id, {
           status: "failed",
           requestId: result.requestId ?? null,
@@ -254,6 +294,7 @@ export async function POST(
         userId: null,
         role: "assistant",
         content: result.text,
+        toolOutput: { nextSteps: result.nextSteps },
         credits: result.credits,
         requestId: result.requestId,
       });
@@ -283,5 +324,18 @@ export async function POST(
         });
       }
     }
-  });
+  };
+  // Keep the original authenticated request context for RLS-backed tools.
+  // Never put an access token or session cookie on a queue.
+  if (background) {
+    after(async () => {
+      try {
+        await answer(() => undefined);
+      } catch {
+        console.error("[agent] background turn failed", run.id);
+      }
+    });
+    return NextResponse.json({ runId: run.id }, { status: 202 });
+  }
+  return streamResponse(answer);
 }

@@ -1,3 +1,5 @@
+import { PLAN_CATALOGUE as catalogue } from "./catalogue";
+
 export const PLAN_IDS = ["free", "basic", "pro", "enterprise"] as const;
 export type PlanId = (typeof PLAN_IDS)[number];
 
@@ -46,27 +48,7 @@ export type PlanCatalogueEntry = {
 
 export const PLAN_CATALOGUE: Record<PlanId, PlanCatalogueEntry> = {
   free: {
-    id: "free",
-    name: "Free",
-    priceMonthlyCents: 0,
-    limits: {
-      maxWebsites: 1,
-      maxPagesPerSite: 4,
-      maxMembers: 1,
-      storageMb: 50,
-      aiMonthlyCredits: 25,
-      aiDailyActions: 20,
-      maxCustomDomainsPerSite: 0,
-      watermark: true,
-      backups: { autoFrequency: "weekly", autoKeep: 2, manualMax: 2, storageMb: 50 },
-      maxRedirects: 5,
-      exportsPerDay: 2,
-      siteZipAllowed: false,
-      siteZipPerDay: 0,
-      trackedLinksMax: 5,
-      maxPlugins: 1,
-      monthlyEmails: 50,
-    },
+    ...catalogue.free,
     features: {
       customDomain: false,
       removeWatermark: false,
@@ -76,27 +58,7 @@ export const PLAN_CATALOGUE: Record<PlanId, PlanCatalogueEntry> = {
     },
   },
   basic: {
-    id: "basic",
-    name: "Basic",
-    priceMonthlyCents: 799,
-    limits: {
-      maxWebsites: 3,
-      maxPagesPerSite: 15,
-      maxMembers: 3,
-      storageMb: 500,
-      aiMonthlyCredits: 200,
-      aiDailyActions: 100,
-      maxCustomDomainsPerSite: 1,
-      watermark: false,
-      backups: { autoFrequency: "weekly", autoKeep: 8, manualMax: 10, storageMb: 500 },
-      maxRedirects: 50,
-      exportsPerDay: 10,
-      siteZipAllowed: true,
-      siteZipPerDay: 3,
-      trackedLinksMax: 50,
-      maxPlugins: 5,
-      monthlyEmails: 500,
-    },
+    ...catalogue.basic,
     features: {
       customDomain: true,
       removeWatermark: true,
@@ -106,27 +68,7 @@ export const PLAN_CATALOGUE: Record<PlanId, PlanCatalogueEntry> = {
     },
   },
   pro: {
-    id: "pro",
-    name: "Pro",
-    priceMonthlyCents: 1999,
-    limits: {
-      maxWebsites: 10,
-      maxPagesPerSite: 50,
-      maxMembers: 10,
-      storageMb: 2048,
-      aiMonthlyCredits: 1000,
-      aiDailyActions: 500,
-      maxCustomDomainsPerSite: 3,
-      watermark: false,
-      backups: { autoFrequency: "daily", autoKeep: 30, manualMax: 25, storageMb: 2048 },
-      maxRedirects: 250,
-      exportsPerDay: 50,
-      siteZipAllowed: true,
-      siteZipPerDay: 15,
-      trackedLinksMax: 250,
-      maxPlugins: null,
-      monthlyEmails: 2500,
-    },
+    ...catalogue.pro,
     features: {
       customDomain: true,
       removeWatermark: true,
@@ -136,27 +78,7 @@ export const PLAN_CATALOGUE: Record<PlanId, PlanCatalogueEntry> = {
     },
   },
   enterprise: {
-    id: "enterprise",
-    name: "Enterprise",
-    priceMonthlyCents: 4999,
-    limits: {
-      maxWebsites: null,
-      maxPagesPerSite: null,
-      maxMembers: null,
-      storageMb: 10240,
-      aiMonthlyCredits: 5000,
-      aiDailyActions: 2000,
-      maxCustomDomainsPerSite: 10,
-      watermark: false,
-      backups: { autoFrequency: "daily", autoKeep: 90, manualMax: 100, storageMb: 10240 },
-      maxRedirects: 1000,
-      exportsPerDay: 200,
-      siteZipAllowed: true,
-      siteZipPerDay: 50,
-      trackedLinksMax: 1000,
-      maxPlugins: null,
-      monthlyEmails: 10000,
-    },
+    ...catalogue.enterprise,
     features: {
       customDomain: true,
       removeWatermark: true,

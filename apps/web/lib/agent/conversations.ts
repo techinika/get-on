@@ -110,6 +110,7 @@ export async function createAgentConversation(
     teamId: string;
     userId: string;
     projectId?: string | null;
+    wizardBrief?:object;
   },
 ): Promise<AgentConversation> {
   const { data, error } = await admin
@@ -118,6 +119,7 @@ export async function createAgentConversation(
       team_id: input.teamId,
       user_id: input.userId,
       project_id: input.projectId ?? null,
+      ...(input.wizardBrief?{title:"Create a website",flow_state:{flow:"create_site",step:"collect",brief:input.wizardBrief}}:{}),
     })
     .select("id, title, project_id, last_message_at, created_at")
     .single();
@@ -234,7 +236,7 @@ export async function startAgentRun(
     .single();
   if (error) {
     if (error.code === "23505") {
-      const staleCutoff = new Date(Date.now() - 65_000).toISOString();
+      const staleCutoff = new Date(Date.now() - 150_000).toISOString();
       const { data: expired } = await admin
         .from("agent_runs")
         .update({

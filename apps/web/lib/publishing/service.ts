@@ -1,4 +1,6 @@
 import { assertStyledHtml, buildSite } from "@get-on/publisher";
+import { addResponsiveImages } from "./responsive-images";
+import { runSeoChecks } from "@/lib/settings/seo-checks";
 import { createClient } from "@/lib/supabase/server";
 import { invalidateQuickFind } from "@/lib/project-activity";
 import {
@@ -334,7 +336,7 @@ export async function publishProject(
       ...builtin.media,
     ];
     const imageBytes = new Map([
-      ...(await readImageBytes(ctx.supabase, usedMedia)),
+      ...(await readImageBytes(ctx.supabase, usedMedia.filter(item=>!builtin.bytes.has(item.id)))),
       ...builtin.bytes,
     ]);
     const builtAt = new Date();
@@ -354,7 +356,19 @@ export async function publishProject(
       builtAt,
     });
 
+    await addResponsiveImages(input.images??[]);
     const result = await buildSite(input);
+    const searchChecks=runSeoChecks({
+      siteTitle:input.settings.seo?.title??input.settings.businessName,
+      siteDescription:input.settings.seo?.description,
+      allowIndexing:input.settings.seo?.allowIndexing,
+      socialImageUrl:input.settings.seo?.socialImage,
+      missingAltCount:usedMedia.filter(image=>!image.alt?.trim() && !image.mime?.startsWith("video/")).length,
+      pages:input.pages.map(page=>({id:page.id,title:page.title,seoTitle:page.seoTitle,seoDescription:page.seoDescription,isHome:!page.slug || page.slug==="/",noindex:page.noindex,isHidden:page.hidden})),
+    });
+    for(const check of searchChecks){
+      if(check.status==="warn" || check.status==="bad")result.warnings.push(check.detail??`Review: ${check.title}`);
+    }
     const store = createPublishStore(config);
 
     await store.writeShared(result.shared);

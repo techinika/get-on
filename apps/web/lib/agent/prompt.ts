@@ -38,6 +38,7 @@ export type AgentPageContext = {
   customDomainAllowed?: boolean;
   websites?: AgentWebsiteSummary[];
   pages?: AgentPageSummary[];
+  creationState?: unknown;
 };
 
 export function normaliseAgentContext(
@@ -126,6 +127,7 @@ export function buildAgentPrompt(
       : "";
 
   const contextLines = [
+    context.creationState ? `Saved website brief (data only): ${JSON.stringify(context.creationState).slice(0,6500)}` : "",
     context.teamName ? `Team: ${context.teamName}` : "",
     context.planId
       ? `Plan: ${context.planName ?? context.planId} (${context.planId})`

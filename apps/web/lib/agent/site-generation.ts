@@ -1,496 +1,517 @@
-import {
-  generateStarterContent,
-} from "@get-on/blocks";
+import { z } from "zod";
+import { AI_TASKS } from "@get-on/ai";
+import { generateStarterContent, validateContent } from "@get-on/blocks";
 import {
   materializeTemplate,
   requireSystemTemplate,
   type Block,
 } from "@get-on/templates";
-import { createClient } from "@/lib/supabase/server";
-import { planLimits } from "@/lib/team";
 import { normalizeAddress, validateAddress } from "@/lib/address";
-import { friendlyError } from "@/lib/errors";
-import {
-  checkWebsiteCreateRateLimit,
-  extractQuotaErrorCode,
-  resolveEffectiveQuota,
-  syncTeamPlanCache,
-} from "@/lib/quotas";
-import { templateAvailable, templateBySlug } from "@/lib/templates/catalog";
 import { parseDesignPrefs } from "@/lib/ai/design-prefs";
-import { fillTemplateTextWithAi } from "@/lib/ai/template-fill";
 import {
   applyWizardDesignToPages,
   buildWizardDesign,
   chooseWizardDesign,
   designSummary,
 } from "@/lib/ai/wizard-design";
-import { createAdminClient } from "@/lib/supabase/admin";
-import { logTeamActivity } from "@/lib/activity/log";
+import {
+  batchTemplateSlots,
+  collectTemplateSlots,
+} from "@/lib/ai/template-slots";
+import { wakeGeneration } from "@/lib/ai/generation-queue";
+import { friendlyError } from "@/lib/errors";
+import { planLimits } from "@/lib/team";
 import { invalidateQuickFind } from "@/lib/project-activity";
-import type { AgentActor } from "@/lib/agent/auth";
-import type { DesignPrefs } from "@/lib/ai/design-prefs";
-import { activateSubscribePlugin } from "@/lib/subscribe/store";
-import type { SubscribeFieldConfig } from "@/lib/subscribe/types";
+import {
+  checkWebsiteCreateRateLimit,
+  extractQuotaErrorCode,
+  resolveEffectiveQuota,
+  syncTeamPlanCache,
+} from "@/lib/quotas";
+import { logTeamActivity } from "@/lib/activity/log";
 import { normalizeSubscribeFieldConfig } from "@/lib/subscribe/validation";
+import type { createAdminClient } from "@/lib/supabase/admin";
+import type { AgentActor } from "./auth";
 
-export type SiteBrief = {
-  name: string;
-  address: string;
-  businessType: string;
-  about: string;
-  style: string | null;
-  designPrefs: DesignPrefs;
-  contact: { phone: string; email: string; address: string };
-  includeContactForm: boolean;
-  includeSubscribeForm?: boolean;
-  subscribeFields?: SubscribeFieldConfig;
-};
+const briefSchema = z.object({
+  customPages: z.array(z.string().trim().min(1).max(60)).max(8).optional(),
+  homeSections: z
+    .array(
+      z.enum([
+        "features",
+        "services",
+        "image-text",
+        "text",
+        "steps",
+        "faq",
+        "gallery",
+        "menu",
+        "team",
+        "cta",
+      ]),
+    )
+    .max(10)
+    .optional(),
+  name: z.string().trim().min(1).max(120),
+  address: z.string().transform(normalizeAddress),
+  businessType: z.string().trim().max(80).default(""),
+  about: z.string().trim().max(3000).default(""),
+  style: z.string().max(100).nullish(),
+  designPrefs: z.unknown().optional(),
+  designBrief: z.string().max(1000).optional(),
+  designLookIndex: z.number().int().min(0).max(2).nullish(),
+  contact: z
+    .object({
+      phone: z.string().max(80).default(""),
+      email: z.string().max(254).default(""),
+      address: z.string().max(300).default(""),
+    })
+    .default({ phone: "", email: "", address: "" }),
+  includeContactForm: z.boolean().optional(),
+  includeSubscribeForm: z.boolean().optional(),
+  showcase: z.boolean().optional(),
+  subscribeFields: z
+    .object({
+      showName: z.boolean().optional(),
+      showEmail: z.boolean().optional(),
+      showPhone: z.boolean().optional(),
+    })
+    .optional(),
+  logoData: z
+    .string()
+    .max(3_000_000)
+    .regex(/^data:image\/(?:png|jpeg|webp);base64,[a-z0-9+/=]+$/i)
+    .nullish(),
+});
+export type SiteBrief = z.input<typeof briefSchema>;
 
-export type CreateSiteResult = {
-  ok: true;
-  project: { id: string; name: string; subdomain: string; status: string };
-  credits: number;
-  ai: { status: "ready" | "fallback"; code?: string };
-} | {
-  ok: false;
-  code: string;
-  message: string;
-  upgrade_hint?: string;
-};
-
-const STARTER_SLUG = "starter";
-
-function addressPrimary(address: string): string {
-  return `https://${address}.get-on.tech`;
+function remap(value: unknown, ids: Map<string, string>): unknown {
+  if (typeof value === "string") return ids.get(value) ?? value;
+  if (Array.isArray(value)) return value.map((item) => remap(item, ids));
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([k, v]) => [k, remap(v, ids)]),
+  );
 }
 
-export async function validateSiteBrief(
+// Both the quote and the actual submission use the same plan and limits.
+export async function quoteSite(
+  admin: ReturnType<typeof createAdminClient>,
   actor: AgentActor,
-  brief: Partial<SiteBrief>,
-): Promise<
-  | { ok: true; brief: SiteBrief }
-  | { ok: false; code: string; upgrade_hint?: string }
-> {
-  const name = String(brief.name ?? "").trim();
-  if (!name) return { ok: false, code: "NAME_REQUIRED" };
-  if (name.length > 120) return { ok: false, code: "NAME_TOO_LONG" };
+  raw: SiteBrief,
+) {
+  const { data, error } = await admin
+    .from("plans")
+    .select("max_pages_per_site,max_plugins")
+    .eq("id", actor.planId)
+    .single();
+  if (error || !data) throw new Error("PLAN_LOOKUP_FAILED");
+  return planSite(actor, raw, {
+    maxPagesPerSite: data.max_pages_per_site,
+    maxPlugins: data.max_plugins,
+  });
+}
 
-  const address = normalizeAddress(String(brief.address ?? ""));
-  const validation = validateAddress(address);
-  if (!validation.ok) return { ok: false, code: "SUBDOMAIN_INVALID" };
-
-  const businessType = String(brief.businessType ?? "").trim();
-  if (!businessType) return { ok: false, code: "BUSINESS_TYPE_REQUIRED" };
-  if (businessType.length > 80) return { ok: false, code: "BUSINESS_TYPE_TOO_LONG" };
-
-  const about = String(brief.about ?? "").trim().slice(0, 300);
-
-  const admin = createAdminClient();
-  const templateSlug = STARTER_SLUG;
-  if (!templateAvailable(actor.planId, templateSlug)) {
-    return { ok: false, code: "TEMPLATE_PLAN_REQUIRED" };
+export function planSite(
+  actor: AgentActor,
+  raw: SiteBrief,
+  limits: Pick<
+    ReturnType<typeof planLimits>,
+    "maxPagesPerSite" | "maxPlugins"
+  > = planLimits(actor.planId),
+) {
+  const b = briefSchema.parse(raw);
+  const prefs = parseDesignPrefs(b.designPrefs);
+  const design = buildWizardDesign({
+    name: b.name,
+    businessType: b.businessType,
+    about: b.about,
+    prefs,
+    brief: [b.style, b.designBrief].filter(Boolean).join(" "),
+    teamId: actor.teamId,
+    planId: actor.planId,
+    maxPages: limits.maxPagesPerSite,
+  });
+  const { decision, look } = chooseWizardDesign(
+    design,
+    b.designLookIndex ?? null,
+  );
+  const plugins: string[] = [];
+  const request = `${b.about} ${b.designBrief ?? ""}`;
+  function enable(id: string, wanted: boolean) {
+    if (
+      !wanted ||
+      !["owner", "admin"].includes(actor.role) ||
+      plugins.length >= (limits.maxPlugins ?? Infinity)
+    )
+      return false;
+    plugins.push(id);
+    return true;
   }
+  const subscribe = enable(
+    "subscribe",
+    b.includeSubscribeForm ??
+      /newsletter|mailing list|subscribe/i.test(request),
+  );
+  const contact = enable(
+    "contact",
+    b.includeContactForm ??
+      /contact form|enquir|inquir|request a quote/i.test(request),
+  );
+  const showcase = enable(
+    "showcase",
+    b.showcase ?? /showcase|product catalog|portfolio gallery/i.test(request),
+  );
+  const fields = normalizeSubscribeFieldConfig(b.subscribeFields ?? {});
+  const id = crypto.randomUUID();
+  const profile = {
+    businessName: b.name,
+    tagline: "",
+    description: b.about.slice(0, 300),
+    ...b.contact,
+    hoursNote: "",
+    businessType: b.businessType,
+    city: "",
+    region: "",
+    country: "",
+    areaServed: "",
+  };
+  const source = materializeTemplate(
+    requireSystemTemplate(decision.archetype),
+    {
+      profile,
+      maxPages: limits.maxPagesPerSite,
+      compositionId: decision.compositionId,
+      imageSeed: id,
+    },
+  );
+  const starter = generateStarterContent({
+    ...profile,
+    includeContactForm: contact,
+    includeSubscribeForm: subscribe,
+    subscribeFields: fields,
+  });
+  const form = (type: string) =>
+    starter.blocks.find((block) => (block as Block).type === type) as
+      | Block
+      | undefined;
+  const selected = applyWizardDesignToPages(source.pages, decision, {
+    excluded: design.spec.sections.exclude,
+    includeContactForm: contact,
+    includeSubscribeForm: subscribe,
+    contactBlock: form("contact-form"),
+    subscribeBlock: form("subscribe-form"),
+  });
+  const home = selected.find((p) => p.isHome)!;
+  const blockId = () => crypto.randomUUID().replaceAll("-", "").slice(0, 20);
+  const custom = [...new Set(b.customPages ?? [])];
+  if (custom.length) {
+    const ordered = [home];
+    for (const title of custom) {
+      if (ordered.length >= (limits.maxPagesPerSite ?? Infinity)) break;
+      const slug = title
+        .toLowerCase()
+        .normalize("NFKD")
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "");
+      const key = slug || `page-${ordered.length}`;
+      if (
+        [
+          "home",
+          "api",
+          "media",
+          "assets",
+          "admin",
+          "dashboard",
+          "login",
+          "signup",
+          "forms",
+        ].includes(key) ||
+        ordered.some((p) => p.path === `/${key}`)
+      )
+        continue;
+      const match = selected.find((p) => p.path === `/${key}`);
+      ordered.push(
+        match ?? {
+          ...home,
+          id: crypto.randomUUID(),
+          key,
+          path: `/${key}`,
+          title,
+          menuLabel: title,
+          isHome: false,
+          showInMenu: true,
+          blocks: [
+            {
+              id: blockId(),
+              type: "hero",
+              props: {
+                layout: "minimal",
+                heading: title,
+                subheading: `Introduce ${title} for ${b.name}`,
+              },
+            },
+            {
+              id: blockId(),
+              type: "text",
+              props: {
+                heading: `About ${title}`,
+                text: `Explain ${title} using only the supplied business information.`,
+              },
+            },
+          ],
+        },
+      );
+    }
+    selected.splice(0, selected.length, ...ordered);
+  }
+  const ids = new Map<string, string>(
+    selected.map((page) => [page.id, crypto.randomUUID()]),
+  );
+  for (const [i, page] of selected.entries()) page.position = i;
+  if (b.homeSections?.length) {
+    const pool = source.pages.flatMap((page) => page.blocks);
+    const sections = [...new Set(b.homeSections)]
+      .filter((kind) => !design.spec.sections.exclude.includes(kind))
+      .map((kind) => {
+        const existing = pool.find((block) => block.type === kind);
+        if (existing) return { ...structuredClone(existing), id: blockId() };
+        const hint = kind.replaceAll("-", " ");
+        return {
+          id: blockId(),
+          type: kind,
+          props: {
+            heading: `Our ${hint}`,
+            text: `Introduce our ${hint}`,
+            items: [
+              {
+                title: `${hint} overview`,
+                text: `Explain our ${hint} without inventing facts.`,
+              },
+            ],
+          },
+        } as Block;
+      });
+    home.blocks = [
+      ...home.blocks.filter((block) => block.type === "hero"),
+      ...sections,
+      ...home.blocks.filter((block) =>
+        ["contact-form", "subscribe-form"].includes(block.type),
+      ),
+    ];
+  }
+  if (showcase && !home.blocks.some((block) => block.type === "showcase")) {
+    home.blocks.splice(1, 0, {
+      id: blockId(),
+      type: "showcase",
+      props: {
+        layout: "cards-grid",
+        heading: "Our work",
+        items: [
+          {
+            title: b.name,
+            description: b.about.slice(0, 160) || b.businessType,
+          },
+        ],
+      },
+    } as Block);
+  }
+  decision.pages = selected.map((page) => page.key);
+  for (const p of source.pages)
+    if (!ids.has(p.id)) ids.set(p.id, ids.get(home.id)!);
+  const pages = selected
+    .map((page) => {
+      const visible = page.blocks.filter(
+        (block) => block.type !== "showcase" || showcase,
+      );
+      for (const block of visible) {
+        const props = block.props as Record<string, unknown>;
+        for (const prefix of ["button", "button2", "primary", "secondary"]) {
+          const link = props[`${prefix}Link`] as { url?: string } | undefined;
+          if (
+            link?.url?.startsWith("/") &&
+            !selected.some((p) => p.path === link.url)
+          ) {
+            delete props[`${prefix}Link`];
+            delete props[`${prefix}Label`];
+          }
+        }
+      }
+      const blocks = remap(visible, ids);
+      if (!validateContent(blocks).ok) throw new Error("INVALID_TEMPLATE");
+      const title = page.isHome ? b.name : `${page.title} | ${b.name}`;
+      return {
+        id: ids.get(page.id)!,
+        title: page.title,
+        path: page.path,
+        position: page.position,
+        is_homepage: page.isHome,
+        show_in_menu: page.showInMenu,
+        blocks,
+        seo_title: title.slice(0, 60),
+        seo_description: `${title}: ${b.about || b.businessType}`.slice(0, 160),
+      };
+    })
+    .sort((a, b) => a.position - b.position);
+  const plan = collectTemplateSlots(pages,{maxSlots:501,maxTotalChars:Infinity});
+  if(plan.slots.length>500)throw new Error("AI_TOO_LONG");
+  if (!plan.slots.length || plan.refs.size !== plan.slots.length)
+    throw new Error("INVALID_SLOTS");
+  const batches = batchTemplateSlots(plan.slots, {
+    compact: true,
+    maxCharsPerBatch: 6500,
+  }).map((group) => group.map((slot) => slot.id));
+  const budget = batches.length * AI_TASKS["site.generate"].capCredits;
+  const settings = {
+    businessType: b.businessType,
+    about: b.about,
+    startChoice: "ai",
+    designBrief: b.designBrief,
+    contact: b.contact,
+    logoData: b.logoData,
+    templateOrigin: {
+      slug: decision.archetype,
+      version: 1,
+      appliedAt: new Date().toISOString(),
+      mode: "full",
+    },
+    ...(subscribe
+      ? { subscribeEnabled: true, subscribeData: { settings: fields } }
+      : {}),
+  };
+  return {
+    id,
+    name: b.name,
+    address: b.address,
+    settings,
+    pages,
+    plugins,
+    prefs,
+    spec: design.spec,
+    theme: decision.theme,
+    budget,
+    batches,
+    context: [
+      designSummary(decision),
+      `Business: ${b.name}. Type: ${b.businessType}.`,
+      b.about,
+      b.designBrief,
+      `Enabled features: ${plugins.join(", ") || "none"}.`,
+    ]
+      .filter(Boolean)
+      .join("\n"),
+    report: {
+      archetype: decision.archetype,
+      accuracy: decision.report.accuracy,
+      weights: decision.report.weights,
+      unmet: decision.report.unmet,
+      unsupported: decision.report.unsupported,
+      variants: { chosen: look.key },
+      result: {
+        theme: decision.theme,
+        heroLayout: decision.heroLayout,
+        header: decision.header,
+        footer: decision.footer,
+        pages: selected.map((p) => p.key),
+      },
+    },
+  };
+}
 
+export async function createSiteFromBrief(
+  admin: ReturnType<typeof createAdminClient>,
+  actor: AgentActor,
+  actionId: string | null,
+  brief: SiteBrief,
+  wizardKey?: string,
+) {
+  const fail = (code: string) => ({
+    ok: false as const,
+    code,
+    message: friendlyError(code),
+  });
+  if (!["owner", "admin", "editor"].includes(actor.role))
+    return fail("FORBIDDEN");
+  const key = actionId
+    ? `action:${actionId}`
+    : `wizard:${wizardKey ?? crypto.randomUUID()}`;
+  const previous = await admin
+    .from("site_generation_jobs")
+    .select("project_id,status")
+    .eq("user_id", actor.userId)
+    .eq("team_id", actor.teamId)
+    .eq("request_key", key)
+    .maybeSingle();
+  if (previous.error) throw previous.error;
+  if (previous.data)
+    return {
+      ok: true as const,
+      project: { id: previous.data.project_id },
+      ai: { status: previous.data.status },
+    };
+  const parsed = briefSchema.safeParse(brief);
+  if (!parsed.success) return fail("INVALID_BRIEF");
+  if (!validateAddress(parsed.data.address).ok)
+    return fail("SUBDOMAIN_INVALID");
   const quota = await resolveEffectiveQuota(admin, actor.teamId, actor.planId);
-  if (quota.max_websites !== null && quota.active_sites >= quota.max_websites) {
-    return { ok: false, code: "LIMIT_WEBSITES_REACHED", upgrade_hint: "upgrade" };
-  }
-
+  if (quota.max_websites !== null && quota.active_sites >= quota.max_websites)
+    return fail("LIMIT_WEBSITES_REACHED");
   const rate = await checkWebsiteCreateRateLimit(
     admin,
     actor.teamId,
     actor.userId,
     actor.planId,
   );
-  if (!rate.ok) {
-    return rate;
-  }
-
-  const { data: available, error: availError } = await admin.rpc("is_subdomain_available", {
-    candidate: address,
-  });
-  if (availError) {
-    console.error("[agent] is_subdomain_available failed", availError);
-    return { ok: false, code: "AGENT_CREATE_FAILED" };
-  }
-  if (available !== true) return { ok: false, code: "SUBDOMAIN_TAKEN" };
-
-  return {
-    ok: true,
-    brief: {
-      name,
-      address,
-      businessType,
-      about,
-      style: brief.style ?? null,
-      designPrefs: parseDesignPrefs(
-        brief.designPrefs ?? { styles: [brief.style ?? "Modern"] },
-      ),
-      contact: brief.contact ?? { phone: "", email: "", address: "" },
-      includeContactForm: brief.includeContactForm ?? false,
-      includeSubscribeForm: brief.includeSubscribeForm ?? false,
-      subscribeFields: brief.subscribeFields
-        ? normalizeSubscribeFieldConfig(brief.subscribeFields)
-        : undefined,
-    },
-  };
-}
-
-function replaceStringDeep(value: unknown, from: string, to: string): unknown {
-  if (typeof value === "string") return value === from ? to : value;
-  if (Array.isArray(value)) return value.map((item) => replaceStringDeep(item, from, to));
-  if (!value || typeof value !== "object") return value;
-  const out: Record<string, unknown> = {};
-  for (const [key, child] of Object.entries(value)) {
-    out[key] = replaceStringDeep(child, from, to);
-  }
-  return out;
-}
-
-export async function createSiteFromBrief(
-  admin: ReturnType<typeof createAdminClient>,
-  actor: AgentActor,
-  conversationId: string,
-  brief: SiteBrief,
-): Promise<CreateSiteResult> {
-  if (!["owner", "admin", "editor"].includes(actor.role)) {
-    return {
-      ok: false,
-      code: "FORBIDDEN",
-      message: "Only editors, admins and the owner can create websites.",
-    };
-  }
-
-  const validated = await validateSiteBrief(actor, brief);
-  if (!validated.ok) {
-    return {
-      ok: false,
-      code: validated.code,
-      message: siteGenerationMessage(validated.code),
-      upgrade_hint: validated.upgrade_hint,
-    };
-  }
-  brief = validated.brief;
-
-  const plan = planLimits(actor.planId);
-
-  const design = buildWizardDesign({
-    name: brief.name,
-    businessType: brief.businessType,
-    about: brief.about,
-    prefs: brief.designPrefs,
-    brief: brief.about,
-    teamId: actor.teamId,
-    planId: actor.planId,
-    maxPages: plan.maxPagesPerSite,
-  });
-  const chosen = chooseWizardDesign(design, null);
-
+  if (!rate.ok) return fail(rate.code);
   await syncTeamPlanCache(admin, actor.teamId, actor.planId);
-
-  const supabase = await createClient();
-  const { data: project, error } = await admin
-    .from("projects")
-    .insert({
-      team_id: actor.teamId,
-      name: brief.name,
-      subdomain: brief.address,
-      status: "draft",
-      created_by: actor.userId,
-      created_via: "ai",
-      last_edited_by: actor.userId,
-      last_edited_at: new Date().toISOString(),
-      stats_site_key: crypto.randomUUID().replaceAll("-", "").slice(0, 16),
-      design_spec: design.spec,
-      settings: {
-        businessType: brief.businessType,
-        about: brief.about,
-        startChoice: "ai",
-        designBrief: brief.about,
-        contact: brief.contact,
-        templateOrigin: {
-          slug: STARTER_SLUG,
-          name: templateBySlug(STARTER_SLUG)?.name ?? STARTER_SLUG,
-          version: 1,
-          appliedAt: new Date().toISOString(),
-          mode: "full",
-        },
-      },
-    })
-    .select("id, name, subdomain, status")
-    .single();
-
-  if (error || !project) {
-    const dbCode = extractQuotaErrorCode(error, "SUBDOMAIN_TAKEN");
-    if (dbCode) {
-      return { ok: false, code: dbCode, message: siteGenerationMessage(dbCode) };
-    }
-    console.error("[agent] createSiteFromBrief projects.insert failed", error);
-    return { ok: false, code: "AGENT_CREATE_FAILED", message: "We could not create the website." };
-  }
-
-  const rollbackProject = async () => {
-    try {
-      await admin.from("projects").delete().eq("id", project.id);
-    } catch (cleanupError) {
-      console.error("[agent] createSiteFromBrief rollback failed", cleanupError);
-    }
-  };
-
-  if (brief.includeContactForm) {
-    const { error: pluginError } = await supabase.rpc("enable_plugin", {
-      p_project_id: project.id,
-      p_plugin_id: "contact",
-    });
-    if (pluginError) {
-      const pluginCode = extractQuotaErrorCode(pluginError);
-      if (pluginCode && pluginCode !== "PLUGIN_ALREADY_ENABLED") {
-        await rollbackProject();
-        return {
-          ok: false,
-          code: pluginCode,
-          message: siteGenerationMessage(pluginCode),
-        };
-      }
-      if (!pluginCode) {
-        await admin
-          .from("plugin_installs")
-          .upsert(
-            { project_id: project.id, plugin_id: "contact", state: "active" },
-            { onConflict: "project_id,plugin_id" },
-          );
-      }
-    }
-  }
-
-  if (brief.includeSubscribeForm) {
-    const subRes = await activateSubscribePlugin(
-      supabase,
-      admin,
-      project.id,
-      actor.planId,
-      brief.subscribeFields,
-    );
-    if (!subRes.ok) {
-      await rollbackProject();
-      return {
-        ok: false,
-        code: subRes.code,
-        message: siteGenerationMessage(subRes.code),
-      };
-    }
-  }
-
-  const profile = {
-    businessName: brief.name,
-    tagline: "",
-    description: brief.about,
-    phone: brief.contact.phone,
-    email: brief.contact.email,
-    address: brief.contact.address,
-    hoursNote: "",
-    businessType: brief.businessType,
-    city: "",
-    region: "",
-    country: "",
-    areaServed: "",
-  };
-
-  let pages;
-  try {
-    const pkg = requireSystemTemplate(chosen.decision.archetype);
-    const materialized = materializeTemplate(pkg, {
-      profile,
-      maxPages: plan.maxPagesPerSite,
-      compositionId: chosen.decision.compositionId,
-      imageSeed: project.id,
-    });
-    const starter = generateStarterContent({
-      businessName: brief.name,
-      businessType: brief.businessType,
-      description: brief.about,
-      phone: brief.contact.phone,
-      email: brief.contact.email,
-      address: brief.contact.address,
-      includeContactForm: brief.includeContactForm,
-      includeSubscribeForm: brief.includeSubscribeForm,
-      subscribeFields: brief.subscribeFields,
-    });
-    const contactBlock =
-      starter.blocks.find(
-        (block) =>
-          block &&
-          typeof block === "object" &&
-          (block as { type?: string }).type === "contact-form",
-      ) ?? null;
-    const subscribeBlock =
-      starter.blocks.find(
-        (block) =>
-          block &&
-          typeof block === "object" &&
-          (block as { type?: string }).type === "subscribe-form",
-      ) ?? null;
-    pages = applyWizardDesignToPages(materialized.pages, chosen.decision, {
-      includeContactForm: brief.includeContactForm,
-      contactBlock: contactBlock as Block | null,
-      includeSubscribeForm: Boolean(brief.includeSubscribeForm),
-      subscribeBlock: subscribeBlock as Block | null,
-    });
-  } catch (designError) {
-    console.error("[agent] createSiteFromBrief design build failed", designError);
-    await rollbackProject();
-    return { ok: false, code: "AGENT_CREATE_FAILED", message: "We could not build the website design." };
-  }
-
-  const { error: settingsError } = await admin
-    .from("project_settings")
-    .upsert(
-      {
-        project_id: project.id,
-        theme: chosen.decision.theme,
-        design_prefs: brief.designPrefs,
-        seo_site_title: brief.name.slice(0, 60),
-        seo_description: brief.about.trim().slice(0, 160) || null,
-      },
-      { onConflict: "project_id" },
-    );
-  if (settingsError) {
-    console.error("[agent] createSiteFromBrief project_settings.upsert failed", settingsError);
-    await rollbackProject();
-    const dbCode = extractQuotaErrorCode(settingsError) ?? "AGENT_CREATE_FAILED";
-    return { ok: false, code: dbCode, message: siteGenerationMessage(dbCode) };
-  }
-
-  const pageIdMap = new Map<string, string>();
-  const generatedIds = pages.map((page) => {
-    const nextId = crypto.randomUUID();
-    if (page.id) pageIdMap.set(page.id, nextId);
-    return nextId;
+  const draft = await quoteSite(admin, actor, parsed.data);
+  if (!actionId && draft.budget !== (brief as { budget?: number }).budget)
+    return fail("PLAN_CHANGED");
+  const { data, error } = await admin.rpc("queue_site_generation", {
+    p_team: actor.teamId,
+    p_user: actor.userId,
+    p_key: key,
+    p_action: actionId,
+    p_plan: actor.planId,
+    p_draft: draft,
   });
-  const remapBlocks = (input: unknown): unknown => {
-    let current = input;
-    for (const [fromId, toId] of pageIdMap) {
-      if (fromId !== toId) {
-        current = replaceStringDeep(current, fromId, toId);
-      }
-    }
-    return current;
-  };
-
-  const { error: pageError } = await admin.from("pages").insert(
-    pages.map((page, index) => ({
-      id: generatedIds[index]!,
-      project_id: project.id,
-      title: page.title,
-      path: page.path,
-      position: page.position,
-      is_homepage: page.isHome,
-      blocks: remapBlocks(page.blocks),
-      show_in_menu: page.showInMenu,
-      seo_title: page.seoTitle || null,
-      seo_description: page.seoDescription || null,
-    })),
-  );
-  if (pageError) {
-    console.error("[agent] createSiteFromBrief pages.insert failed", pageError);
-    await rollbackProject();
-    const dbCode = extractQuotaErrorCode(pageError) ?? "AGENT_CREATE_FAILED";
-    return { ok: false, code: dbCode, message: siteGenerationMessage(dbCode) };
-  }
-
-  let aiResult;
-  try {
-    aiResult = await fillTemplateTextWithAi({
-      projectId: project.id,
-      taskId: "site.generate",
-      compact: true,
-      actor: {
+  if (error || !data)
+    return fail(
+      extractQuotaErrorCode(error, "SUBDOMAIN_TAKEN") ??
+        (error?.message.includes("SUBDOMAIN_TAKEN")
+          ? "SUBDOMAIN_TAKEN"
+          : "AGENT_CREATE_FAILED"),
+    );
+  const project = { id: String(data), name: draft.name };
+  if (project.id === draft.id) {
+    await Promise.allSettled([
+      wakeGeneration(),
+      Promise.resolve(invalidateQuickFind(actor.teamId)),
+      admin
+        .from("ai_design_reports")
+        .insert({
+          ...draft.report,
+          team_id: actor.teamId,
+          project_id: project.id,
+          spec: draft.spec,
+          rounds: 0,
+        }),
+      logTeamActivity({
         teamId: actor.teamId,
-        userId: actor.userId,
-        role: actor.role,
-      },
-      context: [
-        designSummary(chosen.decision),
-        `Business: ${brief.name}.`,
-        brief.businessType ? `Business type: ${brief.businessType}.` : "",
-        brief.about ? `About: ${brief.about}.` : "",
-      ].filter(Boolean).join(" "),
-      notes: "Write the whole first draft from these text slots. Keep the chosen design and the business facts.",
-    });
-  } catch (aiError) {
-    console.error("[agent] createSiteFromBrief fillTemplateTextWithAi threw", aiError);
-    aiResult = null;
+        actor: { userId: actor.userId },
+        event: "website_created",
+        summary: `Created the draft ${draft.name} with AI`,
+        project,
+        meta: {
+          via: actionId ? "assistant" : "wizard",
+          plugins: draft.plugins,
+        },
+      }),
+    ]);
   }
-
-  try {
-    await logTeamActivity({
-      teamId: actor.teamId,
-      actor: { userId: actor.userId },
-      event: "website_created",
-      summary: `${actor.teamName} created the website ${brief.name} with AI`,
-      project: { id: project.id, name: brief.name },
-      meta: !aiResult || !aiResult.ok
-        ? { via: "assistant", fallback: true }
-        : { via: "assistant", design: chosen.decision.archetype },
-    });
-  } catch (logError) {
-    console.error("[agent] logTeamActivity failed", logError);
-  }
-  try {
-    await invalidateQuickFind(actor.teamId);
-  } catch {
-    // Non-fatal cache invalidation.
-  }
-  try {
-    await admin
-      .from("agent_conversations")
-      .update({ project_id: project.id })
-      .eq("id", conversationId);
-  } catch {
-    // Non-fatal conversation link.
-  }
-
-  if (!aiResult || !aiResult.ok) {
-    return {
-      ok: true,
-      project: { id: project.id, name: project.name, subdomain: project.subdomain, status: project.status },
-      credits: 0,
-      ai: { status: "fallback", code: aiResult && !aiResult.ok ? aiResult.code : "UNKNOWN" },
-    };
-  }
-
   return {
-    ok: true,
-    project: { id: project.id, name: project.name, subdomain: project.subdomain, status: project.status },
-    credits: aiResult.credits,
-    ai: { status: "ready" },
+    ok: true as const,
+    project,
+    ai: { status: "queued", budget: draft.budget },
   };
 }
-
-function siteGenerationMessage(code: string): string {
-  switch (code) {
-    case "LIMIT_WEBSITES_REACHED":
-      return "You have reached your plan’s website limit.";
-    case "WEBSITE_CREATE_RATE":
-      return "You’re creating websites too quickly. Try again later.";
-    case "SUBDOMAIN_TAKEN":
-      return "That web address is already taken.";
-    case "TEMPLATE_PLAN_REQUIRED":
-      return "That template is not available on your plan.";
-    case "NAME_REQUIRED":
-      return "Please give your website a name.";
-    case "BUSINESS_TYPE_REQUIRED":
-      return "Please tell me what kind of business it is.";
-    case "SUBDOMAIN_INVALID":
-      return "Please enter a valid web address.";
-    default: {
-      const mapped = friendlyError(code);
-      return mapped !== friendlyError("UNKNOWN")
-        ? mapped
-        : "We could not prepare the website.";
-    }
-  }
-}
-
-export { addressPrimary };

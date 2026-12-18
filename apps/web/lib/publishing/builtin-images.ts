@@ -3,23 +3,20 @@ import path from "node:path";
 import { templateImageById } from "@get-on/templates";
 import { usedImageIds, type SourceMedia, type SourcePage } from "./build-input";
 
-function candidates(src: string): string[] {
-  const relative = src.replace(/^\/+/, "");
-  return [
-    path.join(process.cwd(), "public", relative),
-    path.join(process.cwd(), "apps", "web", "public", relative),
-  ];
-}
-
 async function readPublicFile(src: string): Promise<Uint8Array | null> {
-  for (const file of candidates(src)) {
+  const match = /^\/template-art\/([\w-]+\/[\w-]+\.webp)$/.exec(src);
+  if (!match) return null;
+  const relative = match[1]!;
+  try {
+    return new Uint8Array(await fs.readFile(path.join(process.cwd(), "public/template-art", relative)));
+  } catch {
+    // Monorepo commands can run from the workspace root.
     try {
-      return new Uint8Array(await fs.readFile(file));
+      return new Uint8Array(await fs.readFile(path.join(process.cwd(), "apps/web/public/template-art", relative)));
     } catch {
-      // Try the next likely root.
+      return null;
     }
   }
-  return null;
 }
 
 /**

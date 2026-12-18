@@ -31,6 +31,8 @@ import {
   type RichNode,
 } from "@get-on/blocks";
 import { PLUGIN_MANIFESTS } from "@get-on/plugins";
+import { quoteSite } from "./site-generation";
+import { DESIGN_STYLES, DESIGN_SECTIONS, parseDesignPrefs } from "@/lib/ai/design-prefs";
 import { TEMPLATE_CATALOG } from "@get-on/templates/catalog";
 import { activateSubscribePlugin } from "@/lib/subscribe/store";
 import type { SubscribeFieldConfig } from "@/lib/subscribe/types";
@@ -66,6 +68,8 @@ function flowMissing(brief: Record<string, unknown>): string[] {
 function toSiteBrief(brief: Record<string, unknown>): SiteBrief {
   return {
     name: String(brief.name ?? "").trim(),
+    customPages:Array.isArray(brief.customPages)?brief.customPages:undefined,
+    homeSections:Array.isArray(brief.homeSections)?brief.homeSections:undefined,
     address: normalizeAddress(String(brief.address ?? "").trim()),
     businessType: String(brief.businessType ?? "").trim(),
     about: String(brief.about ?? "").trim(),
@@ -81,8 +85,11 @@ function toSiteBrief(brief: Record<string, unknown>): SiteBrief {
           address: String((brief.contact as Record<string, unknown>).address ?? ""),
         }
       : { phone: "", email: "", address: "" },
-    includeContactForm: Boolean(brief.includeContactForm),
-    includeSubscribeForm: Boolean(brief.includeSubscribeForm),
+    includeContactForm: typeof brief.includeContactForm === "boolean" ? brief.includeContactForm : undefined,
+    includeSubscribeForm: typeof brief.includeSubscribeForm === "boolean" ? brief.includeSubscribeForm : undefined,
+    showcase: typeof brief.showcase === "boolean" ? brief.showcase : undefined,
+    designBrief: typeof brief.designBrief === "string" ? brief.designBrief : undefined,
+    designLookIndex: typeof brief.designLookIndex === "number" ? brief.designLookIndex : undefined,
     ...(brief.subscribeFields && typeof brief.subscribeFields === "object"
       ? {
           subscribeFields: normalizeSubscribeFieldConfig(
@@ -94,6 +101,8 @@ function toSiteBrief(brief: Record<string, unknown>): SiteBrief {
 }
 
 type SiteBrief = {
+  customPages?:string[];
+  homeSections?:UpdateCreateSiteBriefInput["homeSections"];
   name: string;
   address: string;
   businessType: string;
@@ -101,7 +110,10 @@ type SiteBrief = {
   style: string | null;
   designPrefs: Record<string, unknown>;
   contact: { phone: string; email: string; address: string };
-  includeContactForm: boolean;
+  includeContactForm?: boolean;
+  showcase?: boolean;
+  designBrief?: string;
+  designLookIndex?: number;
   includeSubscribeForm?: boolean;
   subscribeFields?: SubscribeFieldConfig;
 };
@@ -213,10 +225,15 @@ async function queuePendingAgentAction<
 /* ---------------------------------------------------------------- */
 
 export const updateCreateSiteBriefSchema = z.object({
+  customPages:z.array(z.string().trim().min(1).max(60)).max(8).optional(),
+  homeSections:z.array(z.enum(["features","services","image-text","text","steps","faq","gallery","menu","team","cta"])).max(10).optional(),
   name: z.string().max(120).optional(),
   address: z.string().max(80).optional(),
   businessType: z.string().max(80).optional(),
-  about: z.string().max(300).optional(),
+  about: z.string().max(3000).optional(),
+  showcase: z.boolean().optional(),
+  designBrief: z.string().max(1000).optional(),
+  designLookIndex: z.number().int().min(0).max(2).optional(),
   style: z.string().optional().nullable(),
   designPrefs: z.record(z.string(), z.unknown()).optional().nullable(),
   contact: z
@@ -240,7 +257,7 @@ export const updateCreateSiteBrief: ToolExecutor<
   { missing: string[]; next: string | null; brief: Record<string, unknown>; complete: boolean }
 > = {
   name: "update_create_site_brief",
-  description: "Save the details the user wants for their new website (name, web address, business type, about, style).",
+  description: "Save or revise any part of the website brief, including custom layout, colors, sections, services, audience, goals and contact details. Select contact forms, newsletter signup or showcase when needed. Use false to opt out.",
   schema: updateCreateSiteBriefSchema,
   jsonSchema: {
     type: "object",
@@ -250,7 +267,17 @@ export const updateCreateSiteBrief: ToolExecutor<
       businessType: JSON_SCHEMA_STRING,
       about: JSON_SCHEMA_STRING,
       style: JSON_SCHEMA_STRING,
-      designPrefs: JSON_SCHEMA_OBJECT,
+      showcase: {type:"boolean"},designBrief:JSON_SCHEMA_STRING,designLookIndex:{type:"integer",minimum:0,maximum:2},
+      customPages:{type:"array",description:"Ordered page names after Home. Use for a custom site map, respecting the plan.",items:JSON_SCHEMA_STRING},
+      homeSections:{type:"array",description:"Custom homepage order between the main heading and forms.",items:{type:"string",enum:["features","services","image-text","text","steps","faq","gallery","menu","team","cta"]}},
+      designPrefs: {type:"object",properties:{
+        styles:{type:"array",items:{type:"string",enum:[...DESIGN_STYLES]}},
+        include:{type:"array",items:{type:"string",enum:[...DESIGN_SECTIONS]}},
+        exclude:{type:"array",items:{type:"string",enum:[...DESIGN_SECTIONS]}},
+        primary:{type:"string",description:"Hex color #RRGGBB"},accent:JSON_SCHEMA_STRING,
+        fontName:JSON_SCHEMA_STRING,fontFeel:JSON_SCHEMA_STRING,hero:JSON_SCHEMA_STRING,
+        background:{type:"string",enum:["auto","light","dark"]},density:{type:"string",enum:["compact","comfortable","airy"]},corners:{type:"string",enum:["sharp","soft","round"]},buttonShape:{type:"string",enum:["square","soft","round","pill"]}
+      }},
       contact: {
         type: "object",
         properties: {
@@ -305,10 +332,15 @@ export const updateCreateSiteBrief: ToolExecutor<
       if (validateAddress(address).ok) cleaned.address = address;
     }
     if (merged.businessType) cleaned.businessType = String(merged.businessType).trim().slice(0, 80);
-    if (merged.about) cleaned.about = String(merged.about).trim().slice(0, 300);
+    if (merged.about) cleaned.about = String(merged.about).trim().slice(0, 3000);
+    cleaned.showcase=merged.showcase;
+    cleaned.homeSections=merged.homeSections;
+    cleaned.customPages=merged.customPages;
+    cleaned.designBrief=merged.designBrief;
+    cleaned.designLookIndex=merged.designLookIndex;
     if (merged.style !== undefined) cleaned.style = merged.style;
-    if (merged.designPrefs !== undefined) cleaned.designPrefs = merged.designPrefs;
-    if (merged.contact !== undefined) cleaned.contact = merged.contact;
+    if (merged.designPrefs !== undefined) cleaned.designPrefs = parseDesignPrefs({...currentBrief.designPrefs as object,...fields.designPrefs});
+    if (merged.contact !== undefined) cleaned.contact = {...currentBrief.contact as object,...fields.contact};
     if (merged.includeContactForm !== undefined) cleaned.includeContactForm = merged.includeContactForm;
     if (merged.includeSubscribeForm !== undefined) cleaned.includeSubscribeForm = merged.includeSubscribeForm;
     if (merged.subscribeFields !== undefined) cleaned.subscribeFields = merged.subscribeFields;
@@ -421,7 +453,9 @@ export const generateSite: ToolExecutor<
       return { ok: false, code: preview.code, message: previewMessage(preview.code) };
     }
 
-    const estimatedCredits = AI_TASKS["site.generate"].capCredits;
+    const plan = await quoteSite(admin,actor,siteBrief);
+    const estimatedCredits = plan.budget;
+    const summary=`Create “${siteBrief.name}” at ${siteBrief.address}.get-on.tech with ${plan.pages.length} page(s)${plan.plugins.length ? ` and ${plan.plugins.join(", ")}` : ""}.`;
     const sitePreview: CreateSiteDraftPreview = {
       ...preview.preview,
       credits: estimatedCredits,
@@ -439,7 +473,7 @@ export const generateSite: ToolExecutor<
         user_id: actor.userId,
         tool_name: "generate_site",
         arguments: { brief: siteBrief },
-        preview: sitePreview,
+        preview: {...sitePreview,summary},
         risk: "medium",
         estimated_credits: estimatedCredits,
         status: "pending",
@@ -462,7 +496,7 @@ export const generateSite: ToolExecutor<
       confirmation: {
         id: String(data.id),
         tool: "generate_site",
-        summary: `Create the website “${siteBrief.name}” at ${siteBrief.address}.get-on.tech`,
+        summary,
         estimatedCredits,
         expiresAt,
       },

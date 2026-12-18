@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { GenerationProgress } from "@/components/agent/generation-progress";
 import { notFound, redirect } from "next/navigation";
 import { Eye, Pencil } from "lucide-react";
 import Link from "next/link";
@@ -195,6 +196,7 @@ export default async function OverviewPage({ params, searchParams }: Params) {
         }
       />
 
+      <GenerationProgress key={project.id} projectId={project.id}/>
       {query.ai === "ready" ? (
         <InfoBox variant="success" className="mb-6">
           We wrote your first page with AI. You can change anything.

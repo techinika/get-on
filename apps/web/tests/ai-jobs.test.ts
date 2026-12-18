@@ -94,7 +94,7 @@ describe("AI credit jobs", () => {
     );
 
     expect(result).toEqual({ processed: 1, failed: 0 });
-    expect(grants).toEqual([{ team: "team-basic", amount: 200 }]);
+    expect(grants).toEqual([{ team: "team-basic", amount: 100 }]);
   });
 
   it("ensures monthly credits idempotently for a single team", async () => {

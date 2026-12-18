@@ -28,7 +28,7 @@ vi.mock("@/lib/agent/settings", () => ({
 }));
 
 vi.mock("@/lib/team", () => ({
-  planLimits: async () => ({
+  planLimits: () => ({
     id: "free",
     name: "Free",
     priceMonthlyUsd: 0,
@@ -94,11 +94,20 @@ vi.mock("@/lib/supabase/server", () => ({
 
 vi.mock("@/lib/supabase/admin", () => ({
   createAdminClient: () => ({
-    rpc: async (name: string) => {
+    rpc: async (name: string,args:{p_draft: {id:string;pages:Record<string,unknown>[]}}) => {
+      if(name==="queue_site_generation"){
+        if(mockState.pageInsertError)return {error:mockState.pageInsertError,data:null};
+        mockState.insertedProjects.push(args.p_draft);
+        mockState.insertedPages.push(...args.p_draft.pages);
+        return {data:args.p_draft.id,error:null};
+      }
       if (name === "is_subdomain_available") return { data: true, error: null };
       return { data: null, error: null };
     },
     from: (table: string) => {
+      if(table==="plans")return {select:()=>({eq:()=>({single:async()=>({data:{max_plugins:1,max_pages_per_site:4}})})})};
+      if(table==="site_generation_jobs")return {select:()=>({eq(){return this;},maybeSingle:async()=>({data:null})})};
+      if(table==="ai_design_reports")return {insert:async()=>({})};
       if (table === "projects") {
         return {
           insert: (row: Record<string, unknown>) => {
@@ -224,14 +233,15 @@ describe("createSiteFromBrief and assistant confirm error resilience", () => {
 
     expect(result.ok).toBe(true);
     expect(mockState.insertedProjects).toHaveLength(1);
-    expect(mockState.insertedProjects[0]?.created_via).toBe("ai");
+    expect(result).toMatchObject({ai:{status:"queued"}});
+    expect(mockState.insertedProjects[0]?.plugins).toEqual(["contact"]);
     expect(mockState.insertedPages.length).toBeGreaterThan(0);
     for (const page of mockState.insertedPages) {
       expect(String(page.id)).toMatch(UUID_RE);
     }
   });
 
-  it("rolls back the created project when inserting pages fails", async () => {
+  it("does not issue a separate delete when the creation transaction fails", async () => {
     mockState.pageInsertError = { message: "invalid input syntax for type uuid" };
 
     const result = await siteGeneration.createSiteFromBrief(
@@ -251,7 +261,7 @@ describe("createSiteFromBrief and assistant confirm error resilience", () => {
     );
 
     expect(result).toMatchObject({ ok: false, code: "AGENT_CREATE_FAILED" });
-    expect(mockState.deletedProjects).toHaveLength(1);
+    expect(mockState.deletedProjects).toHaveLength(0);
   });
 
   it("returns structured JSON errors from confirm route when required fields or runtime calls fail", async () => {

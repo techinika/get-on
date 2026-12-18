@@ -156,6 +156,7 @@ export async function fillTemplateTextWithAi(input: {
           ? `${userPrompt}\n\nPart ${index + 1} of ${batches.length}.`
           : userPrompt,
       existingText,
+      expectedSlots: batch.map((slot) => slot.id),
     });
     if (!result.ok) {
       if (!firstFailure) firstFailure = result;
@@ -230,6 +231,8 @@ export async function fillTemplateTextWithAi(input: {
             .eq("id", page.id)
             .eq("project_id", input.projectId)
             .eq("revision", expectedRevision)
+            .select("id")
+            .single()
         ).error
       : (
           await writer.rpc("save_page_content", {

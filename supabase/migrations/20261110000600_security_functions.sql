@@ -90,6 +90,9 @@ end;
 $$;
 
 -- Role check helpers for RLS policies
+-- These SQL functions are validated at creation time, before model-admin.
+alter table public.profiles add column if not exists role text
+  check (role in ('super_admin', 'admin', 'owner', 'customer_success'));
 
 create or replace function public.is_super_admin()
 returns boolean
