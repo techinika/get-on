@@ -210,7 +210,7 @@ export async function executeSiteDraft(
       subdomain: address,
       status: "draft",
       created_by: actor.userId,
-      created_via: "assistant",
+      created_via: "template",
       last_edited_by: actor.userId,
       last_edited_at: new Date().toISOString(),
       stats_site_key: crypto.randomUUID().replaceAll("-", "").slice(0, 16),

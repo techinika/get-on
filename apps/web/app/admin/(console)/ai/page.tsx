@@ -942,7 +942,7 @@ export default async function AdminAiPage({
           </table>
         </AppCard>
         <p className="mt-3 text-xs text-text-muted">
-          Showing only the 18 confirmed Amazon Bedrock models for your account (plus Workers AI image/fallback rows when configured).
+          Showing your Amazon Bedrock catalog (Anthropic Claude 5.x, OpenAI GPT-5/6 &amp; OSS, Moonshot Kimi, Z.AI GLM, Qwen3, Mistral, DeepSeek, and Amazon Nova, plus Workers AI image/fallback rows when configured).
         </p>
       </Section>
 

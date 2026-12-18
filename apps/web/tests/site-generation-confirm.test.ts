@@ -224,6 +224,7 @@ describe("createSiteFromBrief and assistant confirm error resilience", () => {
 
     expect(result.ok).toBe(true);
     expect(mockState.insertedProjects).toHaveLength(1);
+    expect(mockState.insertedProjects[0]?.created_via).toBe("ai");
     expect(mockState.insertedPages.length).toBeGreaterThan(0);
     for (const page of mockState.insertedPages) {
       expect(String(page.id)).toMatch(UUID_RE);

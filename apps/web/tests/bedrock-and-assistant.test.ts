@@ -646,35 +646,23 @@ describe("Expanded assistant input limits (> 2000 chars)", () => {
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
-  it("exposes only the 18 confirmed usable Bedrock models in eu-north-1", async () => {
+  it("exposes all 39 approved Bedrock models including best Anthropic Claude 5.x and OpenAI GPT-5/GPT-6 models", async () => {
     const euCatalog = bedrockCatalogSeeds("eu-north-1");
-    expect(euCatalog).toHaveLength(18);
-    expect(euCatalog.map((m) => m.modelId)).toEqual([
-      "global.moonshotai.kimi-k3.1",
-      "openai.gpt-oss-20b-1:0",
-      "openai.gpt-oss-120b-1:0",
-      "zai.glm-5",
-      "zai.glm-4.7",
-      "zai.glm-4.7-flash",
-      "qwen.qwen3-coder-480b-a35b-v1:0",
-      "qwen.qwen3-235b-a22b-2507-v1:0",
-      "qwen.qwen3-coder-30b-a3b-v1:0",
-      "qwen.qwen3-32b-v1:0",
-      "moonshotai.kimi-k2.5",
-      "eu.mistral.pixtral-large-2502-v1:0",
-      "mistral.devstral-2-123b",
-      "deepseek.v3.2",
-      "deepseek.v3-v1:0",
-      "eu.amazon.nova-pro-v1:0",
-      "eu.amazon.nova-lite-v1:0",
-      "eu.amazon.nova-micro-v1:0",
-    ]);
+    expect(euCatalog).toHaveLength(39);
+    expect(euCatalog.some((m) => m.id === "bedrock-claude-sonnet-5-5" && m.modelId === "eu.anthropic.claude-sonnet-5-5")).toBe(true);
+    expect(euCatalog.some((m) => m.id === "bedrock-claude-opus-5-5" && m.modelId === "eu.anthropic.claude-opus-5-5")).toBe(true);
+    expect(euCatalog.some((m) => m.id === "bedrock-claude-haiku-5-5" && m.modelId === "eu.anthropic.claude-haiku-5-5")).toBe(true);
+    expect(euCatalog.some((m) => m.id === "bedrock-claude-fable-5-2" && m.modelId === "eu.anthropic.claude-fable-5-2")).toBe(true);
+    expect(euCatalog.some((m) => m.id === "bedrock-gpt-6-3-astra" && m.modelId === "global.openai.gpt-6.3-astra")).toBe(true);
+    expect(euCatalog.some((m) => m.id === "bedrock-gpt-6-luna" && m.modelId === "global.openai.gpt-6-luna")).toBe(true);
+    expect(euCatalog.some((m) => m.id === "bedrock-gpt-5-5" && m.modelId === "global.openai.gpt-5.5")).toBe(true);
+
+    expect(adaptBedrockModelIdForRegion("openai.gpt-6.3-astra", "eu-north-1")).toBe("global.openai.gpt-6.3-astra");
+    expect(adaptBedrockModelIdForRegion("anthropic.claude-sonnet-5-5", "eu-north-1")).toBe("eu.anthropic.claude-sonnet-5-5");
 
     expect(
       euCatalog.some((m) =>
-        /anthropic|grok|gpt-6|gpt-5|glm-5\.3|glm-5\.4|ergo|nova.*sonic|pegasus/i.test(
-          m.modelId,
-        ),
+        /grok|glm-5\.3|glm-5\.4|ergo|nova.*sonic|pegasus/i.test(m.modelId),
       ),
     ).toBe(false);
 
@@ -682,6 +670,8 @@ describe("Expanded assistant input limits (> 2000 chars)", () => {
     expect(enabledByDefault).toEqual(["bedrock-gpt-oss-20b", "bedrock-kimi-k3-1"]);
 
     // Vision support check across multimodal vs text-only models
+    expect(isBedrockVisionModel("eu.anthropic.claude-sonnet-5-5")).toBe(true);
+    expect(isBedrockVisionModel("global.openai.gpt-6.3-astra")).toBe(true);
     expect(isBedrockVisionModel("global.moonshotai.kimi-k3.1")).toBe(true);
     expect(isBedrockVisionModel("moonshotai.kimi-k2.5")).toBe(true);
     expect(isBedrockVisionModel("eu.mistral.pixtral-large-2502-v1:0")).toBe(true);

@@ -18,7 +18,7 @@ import {
 
 type Admin = ReturnType<typeof createAdminClient>;
 
-const BEDROCK_CATALOG_REVISION = "v2-18-models";
+const BEDROCK_CATALOG_REVISION = "v3-39-models";
 const catalogSyncByRegion = new Map<string, Promise<void>>();
 
 export async function ensureBedrockCatalogSynced(
