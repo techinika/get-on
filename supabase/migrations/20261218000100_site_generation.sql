@@ -3,7 +3,7 @@ insert into public.plugin_catalog(id,status,free_ok,sort) values
   ('subscribe','available',true,2), ('showcase','available',true,3)
 on conflict (id) do nothing;
 
-create table public.site_generation_jobs (
+create table if not exists public.site_generation_jobs (
   id uuid primary key default gen_random_uuid(),
   request_key text not null,
   team_id uuid not null references public.teams on delete cascade,
@@ -32,11 +32,11 @@ create table public.site_generation_jobs (
 alter table public.site_generation_jobs enable row level security;
 revoke all on public.site_generation_jobs from anon,authenticated;
 grant all on public.site_generation_jobs to service_role;
-create index generation_due on public.site_generation_jobs(available_at) where status in ('queued','running');
+create index if not exists generation_due on public.site_generation_jobs(available_at) where status in ('queued','running');
 
 -- Commit the draft, plugin entitlements, action claim and outbox together. Only
 -- the trusted server can supply materialized (validated) template data.
-create function public.queue_site_generation(p_team uuid,p_user uuid,p_key text,p_action uuid,p_plan text,p_draft jsonb)
+create or replace function public.queue_site_generation(p_team uuid,p_user uuid,p_key text,p_action uuid,p_plan text,p_draft jsonb)
 returns uuid language plpgsql set search_path=public as $$
 declare
   v_id uuid := (p_draft->>'id')::uuid;
@@ -87,7 +87,7 @@ begin
   return v_id;
 end $$;
 
-create function public.claim_site_generation() returns setof public.site_generation_jobs language plpgsql set search_path=public as $$
+create or replace function public.claim_site_generation() returns setof public.site_generation_jobs language plpgsql set search_path=public as $$
 declare j site_generation_jobs%rowtype; r uuid;
 begin
   select * into j from site_generation_jobs where status in ('queued','running') and available_at<=now()
@@ -110,7 +110,7 @@ end $$;
 
 -- A batch is either saved AND charged or neither. A stale consumer can never
 -- overwrite a later worker or a customer's editor revision.
-create function public.commit_site_batch(p_job uuid,p_lease uuid,p_request uuid,p_actual int,p_pages jsonb,p_checks jsonb)
+create or replace function public.commit_site_batch(p_job uuid,p_lease uuid,p_request uuid,p_actual int,p_pages jsonb,p_checks jsonb)
 returns int language plpgsql set search_path=public as $$
 declare j site_generation_jobs%rowtype; x jsonb; cost int; done boolean; rev int;
 begin
