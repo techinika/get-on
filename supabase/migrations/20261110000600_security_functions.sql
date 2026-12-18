@@ -1,5 +1,17 @@
 -- Security hardening: session verification functions for RLS and helpers.
 
+-- Keep reruns compatible with current PostgREST, where session_id is in
+-- the JWT JSON rather than an individual request.jwt.claim.* setting.
+create or replace function public.current_session_id()
+returns uuid
+language sql
+stable
+set search_path = public
+as $$
+  select nullif(coalesce(auth.jwt() ->> 'session_id',
+    current_setting('request.jwt.claim.session_id', true)), '')::uuid;
+$$;
+
 create or replace function public.session_verified()
 returns boolean
 language sql
@@ -11,7 +23,7 @@ as $$
     select 1
     from public.session_security ss
     join public.profiles p on p.id = ss.user_id
-    where ss.session_id = (nullif(current_setting('request.jwt.claim.session_id', true), ''))::uuid
+    where ss.session_id = public.current_session_id()
       and ss.user_id = auth.uid()
       and ss.verified_at is not null
       and ss.revoked_at is null
@@ -31,8 +43,10 @@ as $$
   select exists (
     select 1
     from public.session_security ss
-    where ss.session_id = (nullif(current_setting('request.jwt.claim.session_id', true), ''))::uuid
+    where ss.session_id = public.current_session_id()
       and ss.user_id = auth.uid()
+      and ss.revoked_at is null
+      and ss.verified_at is not null
       and ss.step_up_until is not null
       and ss.step_up_until > now() - p_max_age
   );
@@ -48,8 +62,9 @@ as $$
   select exists (
     select 1
     from public.session_security ss
-    where ss.session_id = (nullif(current_setting('request.jwt.claim.session_id', true), ''))::uuid
+    where ss.session_id = public.current_session_id()
       and ss.user_id = auth.uid()
+      and ss.revoked_at is null
       and ss.elevated_until is not null
       and ss.elevated_until > now()
   );

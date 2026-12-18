@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { isAiError } from "@get-on/ai";
 import { sha256Hex, verifyWorkerRequest } from "@get-on/site-server";
 import { WorkersAiProvider } from "@/lib/ai/provider";
+import { buildErrorFlags, parseJsonValue } from "@/lib/ai/pipeline";
 
 const config = {
   accountId: "account",
@@ -18,6 +19,20 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe("structured text fallback", () => {
+  it("marks malformed JSON as repairable without logging the page copy", () => {
+    expect(parseJsonValue('```json\n{"blocks":[]}\n```')).toEqual({blocks:[]});
+    try {
+      parseJsonValue('private page content');
+      throw new Error("Malformed output was accepted");
+    } catch (error) {
+      if (!isAiError(error)) throw error;
+      expect(error.code).toBe("AI_BAD_RESULT");
+      expect(buildErrorFlags(error)).toEqual({errorReason:"invalid_json"});
+    }
+  });
 });
 
 describe("Workers AI provider", () => {
@@ -350,6 +365,5 @@ describe("Workers AI provider", () => {
     );
   });
 });
-
 
 

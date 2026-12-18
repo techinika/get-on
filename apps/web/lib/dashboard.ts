@@ -69,7 +69,7 @@ export const getShellData = cache(async (): Promise<ShellData | null> => {
   if (!user) return null;
 
   const cookieStore = await cookies();
-  const [{ data: profile }, { data: memberships }, { data: assistantPrefs }] =
+  const [{ data: profile, error: profileError }, { data: memberships, error: membershipsError }, { data: assistantPrefs }] =
     await Promise.all([
       supabase.from("profiles").select("full_name").eq("id", user.id).maybeSingle(),
       supabase
@@ -87,12 +87,12 @@ export const getShellData = cache(async (): Promise<ShellData | null> => {
 
   const rows = (memberships ?? []) as MembershipRow[];
   const teamIds = rows.map((row) => row.team_id);
-  const { data: teamRows } = teamIds.length
+  const { data: teamRows, error: teamsError } = teamIds.length
     ? await supabase
         .from("teams")
         .select("id, name, plan_id, is_personal")
         .in("id", teamIds)
-    : { data: [] as TeamRow[] };
+    : { data: [] as TeamRow[], error: null };
 
   const resolverClient = isAdminSupabaseConfigured()
     ? createAdminClient()
@@ -123,8 +123,14 @@ export const getShellData = cache(async (): Promise<ShellData | null> => {
   });
 
   if (teams.length === 0) {
-    console.warn("[dashboard] signed-in user has no active team", {
+    const verification = await supabase.rpc("session_verified");
+    console.warn("[dashboard] signed-in user has no visible active team", {
       userId: user.id,
+      sessionVerifiedByDatabase: verification.data ?? null,
+      verificationError: verification.error?.code,
+      profileError: profileError?.code,
+      membershipsError: membershipsError?.code,
+      teamsError: teamsError?.code,
       memberships: rows.length,
       teams: teamRows?.length ?? 0,
       profileFound: Boolean(profile),

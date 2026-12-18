@@ -148,6 +148,7 @@ function logTaskFailure(
   taskId: AiTaskId,
   requestId: string | undefined,
   error: unknown,
+  stage: string,
 ): void {
   const ai = isAiError(error)
     ? error
@@ -155,12 +156,12 @@ function logTaskFailure(
   console.error("[ai] task failed", {
     task: taskId,
     requestId,
+    stage,
     code: ai.code,
-    status: ai.status,
-    providerCode: ai.providerCode,
-    message: ai.message !== ai.code ? sanitizeErrorText(ai.message) : undefined,
-    reason:
-      typeof ai.details.reason === "string" ? ai.details.reason : undefined,
+    ...(ai.status ? { status: ai.status } : {}),
+    ...(ai.providerCode ? { providerCode: sanitizeErrorText(ai.providerCode) } : {}),
+    ...(ai.message !== ai.code ? { message: sanitizeErrorText(ai.message) } : {}),
+    reason: ai.details.reason ?? (ai.cause instanceof Error ? ai.cause.name : ai.code),
   });
 }
 
@@ -398,10 +399,15 @@ export async function moderateText(
   };
 }
 
-function parseJsonValue(value: string): unknown {
+export function parseJsonValue(value: string): unknown {
   const trimmed = value.trim();
   const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  return JSON.parse(match?.[1] ?? trimmed);
+  try {
+    return JSON.parse(match?.[1] ?? trimmed);
+  } catch {
+    // A SyntaxError can include private generated text. Return a safe, repairable error.
+    throw new AiError("AI_BAD_RESULT", { details: { reason: "invalid_json" } });
+  }
 }
 
 function sanitiseDeep(value: unknown): unknown {
@@ -455,6 +461,7 @@ async function runTextTaskWithConfig(
   }
   let requestId: string | undefined;
   let requestCreatedAt: number | undefined;
+  let stage = "preflight";
   let task: TaskConfig | null = rawTask;
 
   try {
@@ -678,6 +685,7 @@ async function runTextTaskWithConfig(
     }
     requestId = String(created.id);
     requestCreatedAt = Date.now();
+    stage = "input_moderation";
 
     const hasInjection =
       hasInjectionAttempt(input.userInput) ||
@@ -740,6 +748,7 @@ async function runTextTaskWithConfig(
       }
     }
 
+    stage = "reserve";
     const { error: reserveError } = await admin.rpc("ai_reserve", {
       p_team: input.teamId,
       p_user: input.userId,
@@ -830,6 +839,7 @@ async function runTextTaskWithConfig(
       }
 
       const callStructured = async (messages: AiMessage[]) => {
+        stage = "structured_generation";
         if (targetModel.supportsJson) {
           try {
             const result = await provider.generateStructured({
@@ -856,9 +866,12 @@ async function runTextTaskWithConfig(
             }
           }
         }
+        stage = "structured_text_fallback";
         const result = await provider.generateText({
           modelId: targetModel.modelId,
-          messages,
+          messages: messages.map((message, index) => index === 0 && message.role === "system"
+            ? { ...message, content: `${message.content}\nReturn only a JSON object matching this schema: ${JSON.stringify(activeTask.jsonSchema)}` }
+            : message),
           maxTokens: targetMaxOut,
           temperature: tunedParams.temperature,
           timeoutMs: remaining(callTimeoutMs),
@@ -879,6 +892,7 @@ async function runTextTaskWithConfig(
 
       let combinedUsage = first.usage;
       const validate = (value: unknown) => {
+        stage = "validate_output";
         const result = activeTask.validate(sanitiseDeep(value));
         if (result.ok && input.expectedSlots) {
           const issues = slotProblems(input.expectedSlots, result.data as TemplateFillDraft);
@@ -917,6 +931,7 @@ async function runTextTaskWithConfig(
     };
 
     try {
+      stage = "generation";
       const taskTimeoutMs = AI_TASKS[task.taskId].timeoutMs;
       const primaryTimeoutMs = fallbackModel
         ? Math.min(taskTimeoutMs, 65000)
@@ -933,7 +948,8 @@ async function runTextTaskWithConfig(
         const canRetryFallback =
           Boolean(fallbackModel) &&
           (mappedPrimary.code === "AI_TIMEOUT" ||
-            mappedPrimary.code === "AI_PROVIDER_ERROR");
+            mappedPrimary.code === "AI_PROVIDER_ERROR" ||
+            (task.taskId === "page.generate" && mappedPrimary.code === "AI_BAD_RESULT"));
         if (!canRetryFallback || !fallbackModel) {
           throw primaryError;
         }
@@ -947,7 +963,7 @@ async function runTextTaskWithConfig(
       }
     } catch (error) {
       const mapped = isAiError(error) ? error : new AiError("AI_PROVIDER_ERROR", { cause: error });
-      logTaskFailure(task.taskId, requestId, mapped);
+      logTaskFailure(task.taskId, requestId, mapped, stage);
       await releaseRequest(admin, requestId);
       await updateRequest(admin, requestId, {
         status: mapped.code === "AI_REFUSED" ? "refused" : "failed",
@@ -964,6 +980,7 @@ async function runTextTaskWithConfig(
       return failure(mapped, requestId);
     }
 
+    stage = "output_review";
     const rawIn = providerUsage.inputTokens;
     const rawOut = providerUsage.outputTokens;
     const generationUsage: AiUsage = {
@@ -1041,7 +1058,7 @@ async function runTextTaskWithConfig(
           guardModel: guard,
           creditNeurons: settings.creditNeurons,
         });
-        logTaskFailure(task.taskId, requestId, mapped);
+        logTaskFailure(task.taskId, requestId, mapped, "output_moderation");
         await releaseRequest(admin, requestId);
         await updateRequest(admin, requestId, {
           status: "failed",
@@ -1082,6 +1099,7 @@ async function runTextTaskWithConfig(
           )
         : 0;
 
+    stage = "settle";
     let charged = 0;
     if (input.commitBatch) {
       charged = await input.commitBatch(outputData as TemplateFillDraft, requestId, credits);
@@ -1149,7 +1167,7 @@ async function runTextTaskWithConfig(
     const mapped = isAiError(error)
       ? error
       : new AiError("AI_PROVIDER_ERROR", { cause: error });
-    if (task) logTaskFailure(task.taskId, requestId, mapped);
+    if (task) logTaskFailure(task.taskId, requestId, mapped, stage);
     if (requestId) {
       await releaseRequest(admin, requestId);
       await updateRequest(admin, requestId, {

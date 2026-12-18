@@ -85,8 +85,8 @@ export async function POST(request: Request, { params }: Params) {
 
   const rawWidth = Number(form?.get("width") ?? 0);
   const rawHeight = Number(form?.get("height") ?? 0);
-  const width = Number.isFinite(rawWidth) && rawWidth > 0 ? Math.round(rawWidth) : null;
-  const height = Number.isFinite(rawHeight) && rawHeight > 0 ? Math.round(rawHeight) : null;
+  const width = rawWidth >= 1 && rawWidth <= 2_147_483_647 ? Math.round(rawWidth) : null;
+  const height = rawHeight >= 1 && rawHeight <= 2_147_483_647 ? Math.round(rawHeight) : null;
   const name = `${projectId}/${crypto.randomUUID()}-${slug(file.name)}.${ext}`;
 
   if (!hasWorkerCredentials()) {
@@ -122,8 +122,11 @@ export async function POST(request: Request, { params }: Params) {
     .single();
 
   if (insertError || !media) {
-    console.error("[media] db insert failed:", insertError?.message);
     await deleteR2Objects([`media/${name}`]).catch(() => undefined);
+    if (insertError?.message.includes("LIMIT_STORAGE_REACHED")) {
+      return NextResponse.json({ error: "STORAGE_LIMIT_REACHED" }, { status: 413 });
+    }
+    console.error("[media] db insert failed:", insertError?.code, insertError?.message);
     return NextResponse.json({ error: "UNKNOWN" }, { status: 500 });
   }
 

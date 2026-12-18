@@ -87,12 +87,16 @@ export async function savePageContent(input: {
   }
 
   const supabase = await createClient();
-  const { data: page } = await supabase
+  const { data: page, error: pageError } = await supabase
     .from("pages")
     .select("id, project_id, blocks")
     .eq("id", input.pageId)
     .eq("project_id", input.projectId)
     .maybeSingle();
+  if (pageError) {
+    console.error("[editor] draft lookup failed", { pageId: input.pageId, code: pageError.code });
+    return { ok: false, code: "UNKNOWN", message: "Couldn’t load the current draft. Try saving again." };
+  }
   if (!page) return { ok: false, code: "FORBIDDEN", message: "We could not find that page." };
 
   const stored = page.blocks as { schemaVersion?: number } | null;
@@ -135,7 +139,12 @@ export async function savePageContent(input: {
     if (error.message.includes("CONTENT_TOO_LARGE") || error.message.includes("TOO_MANY")) {
       return { ok: false, code: "TOO_LARGE", message: "This page is too big. Remove something and try again." };
     }
+    console.error("[editor] draft save failed", { pageId: input.pageId, code: error.code, expectedRevision: input.expectedRevision });
     return { ok: false, code: "UNKNOWN", message: "Your changes could not be saved. Try again." };
+  }
+
+  if (!Number.isSafeInteger(data) || data <= input.expectedRevision) {
+    return { ok: false, code: "UNKNOWN", message: "Couldn’t confirm the saved revision. Keep this page open." };
   }
 
   revalidatePath(`/dashboard/projects/${input.projectId}/pages/${input.pageId}`);

@@ -100,7 +100,8 @@ export function EditorShell({
   const device = useEditorStore((state) => state.device);
   const canUndo = useEditorStore((state) => state.past.length > 0);
   const canRedo = useEditorStore((state) => state.future.length > 0);
-  const booted = React.useRef(false);
+  const loadedPage = React.useRef<string | null>(null);
+  const activePage = React.useRef<string | null>(null);
   const savingPromiseRef = React.useRef<Promise<boolean> | null>(null);
   const [pageTitle, setPageTitle] = React.useState(title);
   const [pagePath, setPagePath] = React.useState(path);
@@ -203,13 +204,14 @@ export function EditorShell({
           content: snapshot,
           expectedRevision: current.revision,
         });
+        if (activePage.current !== pageId) return false;
         if (result.ok) {
           const latest = useEditorStore.getState();
           if (latest.content === snapshot) {
             latest.markSaved(snapshot, result.revision);
             return true;
           }
-          useEditorStore.setState({ revision: result.revision, saveState: "unsaved" });
+          useEditorStore.setState({ savedContent: snapshot, revision: result.revision, saveState: "unsaved" });
           continue;
         }
         if (result.code === "REVISION_CONFLICT") {
@@ -224,12 +226,23 @@ export function EditorShell({
         useEditorStore.getState().setSaveState("error", result.message);
         return false;
       }
-    })();
-
-    savingPromiseRef.current = task.finally(() => {
-      if (savingPromiseRef.current === task) savingPromiseRef.current = null;
+    })().catch(() => {
+      if (activePage.current === pageId) {
+        const online = navigator.onLine;
+        useEditorStore.getState().setSaveState(online ? "error" : "offline", online
+          ? "Couldn’t confirm the save. Try saving again."
+          : "Offline. Reconnect to save your draft.");
+      }
+      return false;
     });
-    return savingPromiseRef.current;
+
+    // Share only the in-flight save. finally() creates a different promise.
+    savingPromiseRef.current = task;
+    try {
+      return await task;
+    } finally {
+      if (savingPromiseRef.current === task) savingPromiseRef.current = null;
+    }
   }, [pageId, projectId]);
 
   const navigateWithSave = React.useCallback(
@@ -252,20 +265,25 @@ export function EditorShell({
     if (aiBusy || aiBrief.trim().length === 0) return;
     setAiBusy(true);
     setAiMessage(null);
-    const result = await generateEditorPage({
-      projectId,
-      brief: aiBrief.trim(),
-      tuningOverride: tuningState,
-    });
-    setAiBusy(false);
-    if (!result.ok) {
-      setAiMessage(result.message);
-      return;
+    try {
+      const result = await generateEditorPage({
+        projectId,
+        brief: aiBrief.trim(),
+        tuningOverride: tuningState,
+      });
+      if (activePage.current !== pageId) return;
+      if (!result.ok) {
+        setAiMessage(result.message);
+        return;
+      }
+      useEditorStore.getState().insertNodesAt(result.nodes);
+      setAiOpen(false);
+      setAiBrief("");
+    } catch {
+      setAiMessage("We couldn’t generate the page. Your edits are still here.");
+    } finally {
+      setAiBusy(false);
     }
-    useEditorStore.getState().insertNodesAt(result.nodes);
-    setAiOpen(false);
-    setAiBrief("");
-    setAiMessage(null);
   }
 
   const handleApplyArchetypeTheme = React.useCallback(
@@ -281,14 +299,27 @@ export function EditorShell({
   );
 
   React.useEffect(() => {
-    const store = useEditorStore.getState();
-    store.setContent(initialContent, { history: false });
-    useEditorStore.setState({ savedContent: initialContent, revision, saveState: "saved", past: [], future: [], lastError: null });
-    booted.current = true;
-  }, [initialContent, revision]);
+    activePage.current = pageId;
+    return () => {
+      activePage.current = null;
+      savingPromiseRef.current = null;
+    };
+  }, [pageId]);
 
   React.useEffect(() => {
-    const onOffline = () => useEditorStore.getState().setSaveState("offline");
+    const store = useEditorStore.getState();
+    // Revalidation can return the last saved snapshot while the user is typing.
+    if (loadedPage.current === pageId && (store.saveState !== "saved" || revision <= store.revision)) return;
+    loadedPage.current = pageId;
+    store.setContent(initialContent, { history: false });
+    useEditorStore.setState({ savedContent: initialContent, revision, saveState: "saved", past: [], future: [], lastError: null });
+  }, [pageId, initialContent, revision]);
+
+  React.useEffect(() => {
+    const onOffline = () => {
+      const state = useEditorStore.getState();
+      if (state.saveState === "unsaved" || state.saveState === "error") state.setSaveState("offline");
+    };
     const onOnline = () => {
       if (useEditorStore.getState().saveState === "offline") useEditorStore.getState().setSaveState("unsaved");
     };
@@ -303,7 +334,7 @@ export function EditorShell({
   React.useEffect(() => {
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
       const state = useEditorStore.getState();
-      if (state.saveState === "unsaved" || state.saveState === "saving" || state.saveState === "error") {
+      if (state.saveState !== "saved") {
         event.preventDefault();
         event.returnValue = "";
       }
@@ -313,7 +344,7 @@ export function EditorShell({
   }, []);
 
   React.useEffect(() => {
-    if (!booted.current) return;
+    if (saveState !== "unsaved") return;
     const state = useEditorStore.getState();
     if (state.saveState !== "unsaved") return;
     if (!navigator.onLine) {
@@ -324,7 +355,7 @@ export function EditorShell({
       void saveNow();
     }, 1200);
     return () => window.clearTimeout(timer);
-  }, [content, saveNow]);
+  }, [content, saveState, saveNow]);
 
   React.useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
